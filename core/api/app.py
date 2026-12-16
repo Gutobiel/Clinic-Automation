@@ -49,6 +49,11 @@ class RunJobRequest(BaseModel):
     max_analysis_polls: int = 8
 
 
+class RetryDeferredRequest(BaseModel):
+    portal_key: str | None = None
+    force_reset_breaker: bool = False
+
+
 def create_app(
     settings: AppSettings | None = None,
     orchestrator: GuideOrchestrator | None = None,
@@ -235,6 +240,26 @@ def create_app(
     @app.post("/api/v1/jobs/recheck-analysis")
     async def recheck_analysis() -> dict[str, Any]:
         return await orch.recheck_in_analysis_jobs()
+
+    @app.get("/api/v1/circuit-breakers")
+    async def list_circuit_breakers(tenant_slug: str | None = None) -> dict[str, Any]:
+        slug = tenant_slug or app_settings.tenant_slug
+        breakers = orch.store.list_portal_breakers(slug)
+        return {"tenant_slug": slug, "breakers": breakers}
+
+    @app.post("/api/v1/circuit-breakers/{portal_key}/reset")
+    async def reset_circuit_breaker(portal_key: str, tenant_slug: str | None = None) -> dict[str, Any]:
+        slug = tenant_slug or app_settings.tenant_slug
+        orch.store.close_portal_breaker(slug, portal_key)
+        return {"status": "reset", "tenant_slug": slug, "portal_key": portal_key}
+
+    @app.post("/api/v1/jobs/retry-deferred")
+    async def retry_deferred(req: RetryDeferredRequest | None = None) -> dict[str, Any]:
+        body = req or RetryDeferredRequest()
+        return await orch.retry_deferred_portal_jobs(
+            portal_key=body.portal_key,
+            force_reset_breaker=body.force_reset_breaker,
+        )
 
     @app.get("/api/v1/summary")
     async def summary(tenant_slug: str | None = None, appointment_date: str | None = None) -> dict[str, Any]:

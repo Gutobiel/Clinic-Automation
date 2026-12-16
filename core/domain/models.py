@@ -15,6 +15,7 @@ class GuideJobStatus(str, Enum):
     PORTAL_RUNNING = "PORTAL_RUNNING"
     AWAITING_HUMAN_2FA = "AWAITING_HUMAN_2FA"
     CREDENTIAL_LOCKED = "CREDENTIAL_LOCKED"
+    PORTAL_UNSTABLE_DEFERRED = "PORTAL_UNSTABLE_DEFERRED"
     IN_ANALYSIS = "IN_ANALYSIS"
     DENIED = "DENIED"
     AUTHORIZED = "AUTHORIZED"
@@ -35,6 +36,9 @@ class PortalRoute(BaseModel):
     procedure_codes: list[str] = Field(default_factory=list)
     procedure_batches: list[list[str]] = Field(default_factory=list)
     requires_medical_order_attachment: bool = False
+    medical_order_reason: str | None = None
+    guide_type: Literal["Consulta", "SP/SADT"] = "Consulta"
+    flow_hint: dict[str, Any] | None = None
     requires_capture_and_execute_step: bool = False
     max_items_per_guide: int = 10
 
@@ -69,10 +73,20 @@ class BrowserActionDecision(BaseModel):
 
 
 class PortalExecutionResult(BaseModel):
-    final_status: Literal["AUTHORIZED", "IN_ANALYSIS", "DENIED", "AWAITING_HUMAN_2FA", "CREDENTIAL_LOCKED", "FAILED"]
+    final_status: Literal[
+        "AUTHORIZED",
+        "IN_ANALYSIS",
+        "DENIED",
+        "AWAITING_HUMAN_2FA",
+        "CREDENTIAL_LOCKED",
+        "PORTAL_UNSTABLE",
+        "FAILED",
+    ]
+    portal_unstable: bool = False
     guide_number: str | None = None
     auth_password: str | None = None
     validity_date: str | None = None
+    authorization_date: str | None = None
     protocol_number: str | None = None
     denial_reason: str | None = None
     pdf_local_path: str | None = None
@@ -93,6 +107,7 @@ class GuideJob(BaseModel):
     patient_phone: str = ""
     insurance_name: str = ""
     card_number: str = ""
+    card_validity: str = ""
     doctor_name: str = ""
     doctor_crm: str = ""
     doctor_cbo: str = ""
@@ -105,6 +120,7 @@ class GuideJob(BaseModel):
     guide_number: str | None = None
     auth_password: str | None = None
     validity_date: str | None = None
+    authorization_date: str | None = None
     drive_patient_folder_id: str | None = None
     drive_pdf_file_id: str | None = None
     denial_reason: str | None = None

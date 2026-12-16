@@ -28,6 +28,25 @@ CAPTCHA_OR_2FA_PATTERNS = re.compile(
 )
 
 
+def is_portal_instability_page(page_text: str, title: str = "") -> str | None:
+    """Identifica páginas de erro de WAF/gateway/manutenção do portal."""
+    combined = f"{title or ''} {page_text or ''}"
+    norm = _norm(combined)
+    if "bad request" in norm and any(k in norm for k in ("edge location", "request id", "azion")):
+        return f"Portal retornou Bad Request / WAF Azion ({title or 'sem título'})."
+    for marker, label in (
+        ("502 bad gateway", "HTTP 502 Bad Gateway"),
+        ("503 service unavailable", "HTTP 503 Service Unavailable"),
+        ("504 gateway timeout", "HTTP 504 Gateway Timeout"),
+        ("sistema temporariamente indisponivel", "Sistema temporariamente indisponível"),
+        ("servico temporariamente indisponivel", "Serviço temporariamente indisponível"),
+        ("servico indisponivel", "Serviço indisponível"),
+    ):
+        if marker in norm:
+            return f"Portal indisponível ({label})."
+    return None
+
+
 def _norm(text: str | None) -> str:
     if not text:
         return ""
@@ -384,11 +403,33 @@ class BrowserAiAgent:
 
                     # Guardrail 1: Detecta CAPTCHA ou 2FA e pausa imediatamente
                     if CAPTCHA_OR_2FA_PATTERNS.search(obs["page_text"]):
+                        Path(self.settings.screenshots_dir).mkdir(parents=True, exist_ok=True)
                         shot = str(Path(self.settings.screenshots_dir) / f"{job.id}_2fa.png")
                         await page.screenshot(path=shot, full_page=True)
                         result = PortalExecutionResult(
                             final_status="AWAITING_HUMAN_2FA",
                             denial_reason="Portal solicitou CAPTCHA ou validação 2FA.",
+                            screenshot_path=shot,
+                            steps_executed=steps_executed,
+                            ai_provider_used=provider,
+                        )
+                        break
+
+                    # Guardrail 2: Detecta instabilidade externa do portal/WAF (Azion 400, 502/503/504, manutenção)
+                    instability_reason = is_portal_instability_page(
+                        obs.get("page_text", ""), obs.get("title", "")
+                    )
+                    if instability_reason:
+                        Path(self.settings.screenshots_dir).mkdir(parents=True, exist_ok=True)
+                        shot = str(
+                            Path(self.settings.screenshots_dir)
+                            / f"{job.id}_instabilidade_portal.png"
+                        )
+                        await page.screenshot(path=shot, full_page=True)
+                        result = PortalExecutionResult(
+                            final_status="PORTAL_UNSTABLE",
+                            portal_unstable=True,
+                            denial_reason=instability_reason,
                             screenshot_path=shot,
                             steps_executed=steps_executed,
                             ai_provider_used=provider,
@@ -670,12 +711,22 @@ class BrowserAiAgent:
                                 pages_before = len(context.pages)
                                 await _resilient_click()
                                 action_log.append(f"Clicou em '{label_hint[:28]}'")
-                                await asyncio.sleep(0.6)
+                                # Alguns portais (ex: SSO AMHP -> Benner WES) abrem a nova aba
+                                # com atraso de 1-2s. Espera até 4s antes de concluir que não abriu.
+                                for _ in range(20):
+                                    if len(context.pages) > pages_before:
+                                        break
+                                    await asyncio.sleep(0.2)
                                 # Se abriu nova aba (ex: AMHPTISS ↗), acompanha automaticamente
                                 if len(context.pages) > pages_before:
                                     page = context.pages[-1]
                                     await page.bring_to_front()
                                     action_log.append("Mudou para nova aba aberta pelo portal")
+                                    try:
+                                        await page.wait_for_load_state("domcontentloaded", timeout=8000)
+                                    except Exception:
+                                        pass
+                                    await asyncio.sleep(0.8)
                             except Exception as final_click_err:
                                 logger.warning("Clique falhou em '%s': %s", label_hint, final_click_err)
                                 steps_executed[-1]["error"] = str(final_click_err)[:200]
@@ -855,9 +906,13 @@ class BrowserAiAgent:
             },
             "doctor": {"name": job.doctor_name, "crm": job.doctor_crm, "cbo": job.doctor_cbo, "specialty": job.specialty},
             "appointment_type": job.appointment_type,
-            "guide_type": "SP/SADT" if route.requires_medical_order_attachment else "Consulta",
+            "guide_type": route.guide_type,
+            "requires_medical_order": route.requires_medical_order_attachment,
+            "medical_order_reason": route.medical_order_reason,
+            "portal_flow": route.flow_hint,
             "clinical_indication": f"Solicitação {job.appointment_type} - {job.specialty or 'Ginecologia/Obstetrícia'}",
             "procedure_codes": job.procedure_codes or route.procedure_codes,
+            "procedures": (job.metadata or {}).get("procedures") or [],
             "medical_order_local_path": medical_order_local_path,
             "downloaded_pdf_already": downloaded_pdf,
             "analysis_polls_done": analysis_polls,
@@ -903,6 +958,9 @@ class BrowserAiAgent:
             "3. Preencha apenas campos cujo `value` esteja vazio; nunca repita preenchimento de campo que já possui `value`.\n"
             "4. Para campos `<select>`, use action='select' passando em `value` o texto ou value exato da opção desejada.\n"
             "5. Para `<input type='file'>`, use action='upload' com `value` igual a `medical_order_local_path`.\n"
+            "5b. MÚLTIPLOS PROCEDIMENTOS/EVENTOS: se `procedure_codes` (ou `procedures`) tiver mais de 1 item, cada portal tem seu próprio jeito de incluir eventos adicionais "
+            "(ex.: link 'Inserir eventos', botão '+ Adicionar procedimento', '+ Incluir item', nova linha na tabela TUSS). "
+            "Analise o DOM atual da página para localizar o botão/link correto e adicione TODOS os códigos de `procedure_codes` na lista de eventos solicitados ANTES de clicar em Validar/Enviar!\n"
             "6. Se a guia estiver 'EM ANÁLISE': observe o HISTÓRICO RECENTE. Se a última ação NÃO foi 'wait', use action='wait' (wait_seconds=recommended_wait_seconds, portal_status='IN_ANALYSIS'). "
             "Se a última ação JÁ FOI 'wait', NUNCA faça 'wait' novamente: CLIQUE no botão 'Atualizar Status' (ou use action='refresh') com portal_status='IN_ANALYSIS' para buscar o status atualizado no servidor! "
             "Só encerre com action='done' e portal_status='IN_ANALYSIS' se analysis_polls_done >= max_analysis_polls.\n"
@@ -1274,7 +1332,7 @@ class BrowserAiAgent:
             if el["tag"] == "select" and not el.get("disabled"):
                 desc = _el_desc(el)
                 if re.search(r"(tipo\s+de\s+guia|tipo\s+atendimento)", desc) and not el.get("value"):
-                    target = "SP/SADT" if route.requires_medical_order_attachment else "Consulta"
+                    target = route.guide_type
                     return BrowserActionDecision(
                         thought=f"Selecionando tipo de guia '{target}'.",
                         action="select",

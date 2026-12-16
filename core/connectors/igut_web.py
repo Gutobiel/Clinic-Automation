@@ -1,0 +1,521 @@
+"""Integração Playwright com o iGUT Web para fechamento de guias autorizadas.
+
+Fonte de dados:
+- Carteirinha, validade, CPF e pedido médico vêm do GOOGLE DRIVE (qualidade
+  garantida; fotos do iGUT podem estar desfocadas/ilegíveis).
+- Agenda (data, paciente, convênio, médico) vem da API REST do iGUT.
+
+Este módulo é responsável APENAS pelas ações de escrita pós-autorização:
+    1. Preenche "Códigos e Guia" (Nº Guia Operadora, Senha, Validade, Data
+       Autorização, Tipo de Atendimento, Código + Quantidade).
+    2. Envia o PDF autorizado como arquivo do paciente (padrão
+       "AUT CONSULTA - DRA <MÉDICO> (<DD/MM>)").
+    3. Altera o status da consulta para "Autorizado".
+
+Login usa Cloudflare Turnstile — requer Chrome real via CDP (remote debugging)
+ou storage_state salvo de uma sessão manual prévia.
+
+Nenhuma ação de escrita é feita sem que `dry_run=False` seja explicitamente
+passado — padrão é `dry_run=True` para segurança em desenvolvimento.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import subprocess
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Seletores observados no vídeo 27/11/2026 e mapeados via inspecção DOM.
+# Prefixo "?" indica seletor a ser confirmado com calibrar_portal.py.
+# ---------------------------------------------------------------------------
+
+_SEL = {
+    # Agenda — botão do horário do agendamento (ex: "09:00:00")
+    # URL do agendamento: /Agendamentos/<id>/Atendimento
+    "appt_btn": "button.btn-agendamento, td.hora button, button[data-hora], .fc-event",
+
+    # Tela do agendamento — barra de botões inferior (observada nas screenshots)
+    # Botões: Log's | Enviar N/As | Vincular Fatura | arquivos e imagens | Reagendar
+    #         | Bloquear | Desmarcar | NF | Códigos e Guia | Enviar MSG | Fechar
+
+    # Códigos e Guia — link/botão na barra inferior
+    "codigos_guia_btn": "a:has-text('Códigos e Guia'), button:has-text('Códigos e Guia'), a[href*='codigos'], a[href*='guia']",
+
+    # Modal "Pré pagamento PRE-OP" / Códigos e Guia
+    # Campos observados: Token/Número (carteirinha) | Validade | STATUS (select)
+    # + campo Senha e campo Nº Guia Operadora (a confirmar via inspect)
+    "guia_token": "input[id*='token'], input[placeholder*='Token'], input[placeholder*='Número']",
+    "guia_validade_carteira": "input[id*='validade'], input[placeholder*='Validade']",
+    "guia_numero_operadora": "input[id*='guia_operadora'], input[id*='numero_guia'], input[placeholder*='Nº Guia'], input[placeholder*='Guia Operadora']",
+    "guia_senha": "input[id*='senha'], input[placeholder*='Senha']",
+    "guia_data_autorizacao": "input[id*='data_autorizacao'], input[placeholder*='Data Autorização'], input[placeholder*='Data Auto']",
+    "guia_status": "select[id*='status'], select[placeholder*='Status']",
+    "guia_salvar": "button:has-text('SALVAR'), button[value='SALVAR'], input[value='SALVAR'], button:has-text('Salvar')",
+    "guia_fechar": "button:has-text('Fechar'), a:has-text('Fechar')",
+
+    # Enviar arquivo — botão "arquivos e imagens" na barra inferior
+    "arquivos_imagens_btn": "button:has-text('arquivos e imagens'), a:has-text('arquivos e imagens'), button:has-text('Arquivos e Imagens')",
+    # Depois clica em "ARQUIVOS"
+    "arquivos_tab": "button:has-text('ARQUIVOS'), a:has-text('ARQUIVOS')",
+    # Botão com "?" que abre o upload (visto no passo 40)
+    "arquivo_novo_btn": "a:has-text('Incluir Documento'), button:has-text('Incluir Documento')",
+    # Input de arquivo — abre diálogo "Envio de arquivos"
+    "arquivo_procurar_btn": "button:has-text('Procurar'), input[value='Procurar']",
+    "arquivo_input": "input[type='file']",
+    # Campo nome do documento (texto livre)
+    "arquivo_nome": "input[id*='nome'], input[placeholder*='Nome'], input[id*='descricao']",
+    "arquivo_salvar": "button:has-text('Salvar'), input[value='Salvar']",
+    "arquivo_fechar": "button:has-text('Fechar'), a:has-text('Fechar')",
+
+    # Status da consulta — select na tela do agendamento (lado direito)
+    # Valores observados: Agendado | Autorizado | Em Análise | Retorno | Particular com desconto | Finalizado | etc.
+    "status_select": "select[id*='status'], .select-status select, select:near(:text('STATUS'))",
+    "status_salvar": "button:has-text('Salvar'), input[value='Salvar']",
+}
+
+DEFAULT_CBO = "225250"
+
+
+class IgutWebScraper:
+    """Integração Playwright com o iGUT Web para leitura e fechamento de guias."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://novagesta.igutclinicas.com.br",
+        username: str = "",
+        password: str = "",
+        storage_state_path: str | None = None,
+        cdp_url: str | None = None,
+        headless: bool = True,
+        slow_mo: int = 300,
+        dry_run: bool = True,
+        timeout_ms: int = 15_000,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.username = username
+        self.password = password
+        self.storage_state_path = storage_state_path
+        self.cdp_url = cdp_url  # ex: "http://localhost:9222" para Chrome real
+        self.headless = headless
+        self.slow_mo = slow_mo
+        self.dry_run = dry_run
+        self.timeout_ms = timeout_ms
+
+        self._browser: Any = None
+        self._context: Any = None
+        self._page: Any = None
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def start(self) -> None:
+        """Inicializa o navegador e faz login se necessário."""
+        try:
+            from playwright.async_api import async_playwright  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError("Playwright não instalado. Execute: pip install playwright && playwright install chromium") from exc
+
+        self._pw = await async_playwright().__aenter__()
+
+        # O iGUT usa Cloudflare Turnstile — browsers Playwright são bloqueados.
+        # Estratégia 1: conectar via CDP a um Chrome real já aberto pelo usuário.
+        # Estratégia 2: reutilizar storage_state de uma sessão manual prévia.
+        cdp_url = getattr(self, "cdp_url", None)
+        if cdp_url:
+            logger.info("iGUT: conectando via CDP em %s", cdp_url)
+            self._browser = await self._pw.chromium.connect_over_cdp(cdp_url)
+            self._context = self._browser.contexts[0] if self._browser.contexts else await self._browser.new_context()
+            pages = self._context.pages
+            self._page = next((p for p in pages if "igutclinicas" in p.url), pages[0] if pages else await self._context.new_page())
+        elif self.storage_state_path and Path(self.storage_state_path).exists():
+            logger.info("iGUT: reutilizando storage_state de %s", self.storage_state_path)
+            ua_file = Path(self.storage_state_path).with_suffix(".ua.txt")
+            saved_ua = ua_file.read_text(encoding="utf-8").strip() if ua_file.exists() else ""
+            try:
+                self._browser = await self._pw.chromium.launch(
+                    channel="chrome", headless=self.headless, slow_mo=self.slow_mo
+                )
+            except Exception:
+                self._browser = await self._pw.chromium.launch(
+                    headless=self.headless, slow_mo=self.slow_mo
+                )
+            ctx_kwargs: dict[str, Any] = {
+                "storage_state": self.storage_state_path,
+                "viewport": {"width": 1366, "height": 900},
+            }
+            if saved_ua:
+                ctx_kwargs["user_agent"] = saved_ua
+            self._context = await self._browser.new_context(**ctx_kwargs)
+            self._page = await self._context.new_page()
+            await self._verify_session()
+        else:
+            raise RuntimeError(
+                "iGUT Web requer autenticação via CDP ou storage_state.\n"
+                "Execute scripts/calibrar_igut_cdp.bat para gerar a sessão salva."
+            )
+
+    async def stop(self) -> None:
+        if self._context:
+            if self.storage_state_path:
+                try:
+                    await self._context.storage_state(path=self.storage_state_path)
+                except Exception:
+                    pass
+            await self._context.close()
+        if self._browser:
+            await self._browser.close()
+        if hasattr(self, "_pw") and self._pw:
+            await self._pw.stop()
+
+    async def __aenter__(self) -> "IgutWebScraper":
+        await self.start()
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        await self.stop()
+
+    # ------------------------------------------------------------------
+    # Login
+    # ------------------------------------------------------------------
+
+    async def _verify_session(self) -> None:
+        """Verifica se o storage_state ainda está válido navegando para a base URL."""
+        page = self._page
+        await page.goto(self.base_url, wait_until="domcontentloaded", timeout=self.timeout_ms * 2)
+        try:
+            await page.wait_for_load_state("networkidle", timeout=8_000)
+        except Exception:
+            pass
+        if "/usuarios/login" in page.url:
+            raise RuntimeError(
+                "Sessão iGUT expirada. Execute scripts/calibrar_igut_cdp.bat para renovar."
+            )
+        logger.debug("iGUT: sessão válida via storage_state.")
+
+    # ------------------------------------------------------------------
+    # Fechamento da guia (passo pós-autorização)
+    # ------------------------------------------------------------------
+
+    async def close_guide(
+        self,
+        *,
+        appointment_id: str,
+        guide_number: str,
+        auth_password: str,
+        validity_date: str,
+        authorization_date: str,
+        procedure_codes: list[str],
+        appointment_type: str = "Consulta",
+        pdf_local_path: str | None = None,
+        doctor_name: str = "",
+        appointment_date_ddmm: str = "",
+    ) -> dict[str, Any]:
+        """Fecha a guia no iGUT:
+        1. Preenche 'Códigos e Guia'.
+        2. Envia o PDF autorizado como arquivo do paciente.
+        3. Altera o status da consulta para 'Autorizado'.
+
+        Retorna dict com as ações realizadas e eventuais erros.
+        """
+        result: dict[str, Any] = {
+            "appointment_id": appointment_id,
+            "codigos_guia_filled": False,
+            "pdf_uploaded": False,
+            "status_changed": False,
+            "errors": [],
+        }
+
+        if self.dry_run:
+            logger.info(
+                "[DRY RUN] iGUT close_guide appt=%s guia=%s senha=%s validade=%s",
+                appointment_id, guide_number, auth_password, validity_date,
+            )
+            result["dry_run"] = True
+            return result
+
+        page = self._page
+        # A aplicação iGUT é uma SPA carregada na raiz (/) onde moram os modais oficiais
+        # (#myModal2 / #formPacienteAgendado, #myModalExamesNovo e #myModalConsultaPdf).
+        if not page.url.startswith(self.base_url) or "/usuarios/login" in page.url:
+            await page.goto(self.base_url, wait_until="domcontentloaded", timeout=self.timeout_ms * 2)
+            await self._wait_idle()
+
+        if "/usuarios/login" in page.url:
+            raise RuntimeError(
+                "Sessão iGUT expirada. Execute scripts/renovar_sessao_igut.bat para renovar."
+            )
+
+        appt_id_str = str(appointment_id).strip()
+        patient_id = ""
+
+        # -- 0. Abre o agendamento oficial na SPA (consultasAgendadas) ----
+        try:
+            await page.evaluate(
+                "(id) => { if (typeof consultasAgendadas === 'function') consultasAgendadas(id); }",
+                int(appt_id_str) if appt_id_str.isdigit() else appt_id_str,
+            )
+            # Aguarda o formulário #formPacienteAgendado carregar os dados reais do agendamento
+            for _ in range(30):
+                loaded = await page.evaluate(
+                    """(expectedId) => {
+                        const cid = (document.querySelector('#consultaIdPacienteAgendado')?.value || '').trim();
+                        const pid = (document.querySelector('#idPacienteAgendado')?.value || '').trim();
+                        const sel = document.querySelector('#consultaestadoavulsoPacienteAgendado');
+                        const opts = sel ? sel.options.length : 0;
+                        return {cid, pid, opts, ok: cid === String(expectedId) && pid !== ''};
+                    }""",
+                    appt_id_str,
+                )
+                if loaded.get("ok"):
+                    patient_id = str(loaded["pid"])
+                    break
+                await asyncio.sleep(0.35)
+        except Exception as exc:
+            msg = f"Erro ao abrir agendamento {appt_id_str} no iGUT: {exc}"
+            logger.warning(msg)
+            result["errors"].append(msg)
+
+        # Fallback para descobrir paciente_id via /consultas/edit/{id} caso o modal não tenha carregado
+        if not patient_id:
+            try:
+                html_edit = await page.evaluate(
+                    "async (id) => { const r = await fetch('/consultas/edit/' + id); return await r.text(); }",
+                    appt_id_str,
+                )
+                m_pid = re.search(r"Prontu[aá]rio:\s*(\d+)", html_edit or "")
+                if m_pid:
+                    patient_id = m_pid.group(1)
+            except Exception:
+                pass
+
+        # -- 1. Altera status do agendamento para "Autorizado" ------------
+        try:
+            status_set = await page.evaluate(
+                """() => {
+                    const sel = document.querySelector('#consultaestadoavulsoPacienteAgendado');
+                    if (!sel) return {ok: false, reason: 'select_not_found'};
+                    let targetVal = '';
+                    for (const opt of sel.options) {
+                        const t = (opt.text || '').trim().toLowerCase();
+                        if (t === 'autorizado' || t === 'autorizada') {
+                            targetVal = opt.value;
+                            break;
+                        }
+                    }
+                    if (!targetVal) return {ok: false, reason: 'option_not_found', opts: [...sel.options].map(o => o.value + ':' + o.text.trim()).slice(0, 15)};
+                    sel.value = targetVal;
+                    sel.dispatchEvent(new Event('change', {bubbles: true}));
+                    if (window.jQuery) {
+                        window.jQuery(sel).val(targetVal).trigger('change');
+                    }
+                    return {ok: true, val: targetVal};
+                }"""
+            )
+            if status_set.get("ok"):
+                try:
+                    async with page.expect_response(
+                        lambda r: f"consultas/editagendada/{appt_id_str}" in r.url and r.status == 200,
+                        timeout=12_000,
+                    ):
+                        await page.evaluate("() => salvarPacienteAgendado('fechar')")
+                    result["status_changed"] = True
+                    logger.info(
+                        "iGUT: status alterado para Autorizado (val=%s, appt %s).",
+                        status_set.get("val"),
+                        appt_id_str,
+                    )
+                except Exception as exc:
+                    msg = f"Erro ao salvar status Autorizado (editagendada): {exc}"
+                    logger.warning(msg)
+                    result["errors"].append(msg)
+            else:
+                msg = f"Select de status do agendamento não pronto: {status_set}"
+                logger.warning(msg)
+                result["errors"].append(msg)
+        except Exception as exc:
+            msg = f"Erro ao alterar status da consulta: {exc}"
+            logger.warning(msg)
+            result["errors"].append(msg)
+
+        # -- 2. Envia o PDF como arquivo do paciente (Arquivos e Imagens) -
+        if pdf_local_path and Path(pdf_local_path).exists():
+            if not patient_id:
+                msg = f"paciente_id não encontrado para enviar PDF (appt {appt_id_str})."
+                logger.warning(msg)
+                result["errors"].append(msg)
+            else:
+                try:
+                    doc_name = _build_doc_name(
+                        doctor_name=doctor_name,
+                        appointment_type=appointment_type,
+                        appointment_date_ddmm=appointment_date_ddmm,
+                    )
+                    pdf_path_obj = Path(pdf_local_path)
+                    pdf_bytes = pdf_path_obj.read_bytes()
+                    upload_url = f"{self.base_url}/unidades/salvarprontuariospdf/{patient_id}"
+                    resp = await self._context.request.post(
+                        upload_url,
+                        multipart={
+                            "file": {
+                                "name": pdf_path_obj.name,
+                                "mimeType": "application/pdf",
+                                "buffer": pdf_bytes,
+                            },
+                            "prontuariopdfNome": doc_name,
+                            "prontuariopdfValidade": datetime.now().strftime("%Y-%m-%d"),
+                            "prontuariopdfTipo": "DOCUMENTOS",
+                            "prontuariopdfConsultaid": appt_id_str,
+                            "prontuariopdfObs": f"Guia {guide_number} autorizada automaticamente",
+                        },
+                        timeout=30_000,
+                    )
+                    body_text = (await resp.text()).strip()
+                    if resp.ok and body_text == "1":
+                        result["pdf_uploaded"] = True
+                        logger.info(
+                            "iGUT: PDF '%s' enviado para paciente %s (appt %s).",
+                            doc_name,
+                            patient_id,
+                            appt_id_str,
+                        )
+                    else:
+                        msg = f"Upload PDF iGUT retornou status={resp.status} body={body_text[:120]!r}"
+                        logger.warning(msg)
+                        result["errors"].append(msg)
+                except Exception as exc:
+                    msg = f"Erro ao enviar PDF: {exc}"
+                    logger.warning(msg)
+                    result["errors"].append(msg)
+
+        # -- 3. Preenche "Códigos e Guia" (#myModalExamesNovo) ------------
+        if guide_number or auth_password:
+            try:
+                # Fecha eventuais popups de alerta do paciente (ex.: "Informações do Paciente")
+                await page.evaluate(
+                    """() => {
+                        document.querySelectorAll('.jconfirm.jconfirm-open .jconfirm-buttons button, .jconfirm.jconfirm-open .jconfirm-closeIcon').forEach(b => {
+                            try { b.click(); } catch (e) {}
+                        });
+                    }"""
+                )
+                await asyncio.sleep(0.3)
+
+                await page.evaluate(
+                    "(id) => { if (typeof abrirCodigoeGuia === 'function') abrirCodigoeGuia(id, 'CONSULTA', ''); }",
+                    int(appt_id_str) if appt_id_str.isdigit() else appt_id_str,
+                )
+                await page.locator("#formSelecionarExames").wait_for(state="visible", timeout=10_000)
+
+                if guide_number:
+                    await self._fill_if_present(
+                        "#formSelecionarExames input[name='ConsultaGuiaOperadora']",
+                        guide_number,
+                    )
+                if auth_password:
+                    await self._fill_if_present(
+                        "#formSelecionarExames input[name='Consultasenha']",
+                        auth_password,
+                    )
+                if authorization_date:
+                    await self._fill_if_present(
+                        "#formSelecionarExames input[name='Consultadataautorizacao']",
+                        authorization_date,
+                    )
+                if validity_date:
+                    await self._fill_if_present(
+                        "#formSelecionarExames input[name='Consultavalidadedasenha']",
+                        validity_date,
+                    )
+
+                salvar_btn = page.locator("#myModalExamesNovo button[onclick*='salvarExamesPai']").first
+                if await salvar_btn.count():
+                    await salvar_btn.click(timeout=self.timeout_ms, force=True)
+                    await asyncio.sleep(1.5)
+                    result["codigos_guia_filled"] = True
+                    logger.info("iGUT: Códigos e Guia preenchidos (appt %s, guia %s).", appt_id_str, guide_number)
+
+                fechar_btn = page.locator("#myModalExamesNovo button:has-text('Fechar')").first
+                if await fechar_btn.count():
+                    try:
+                        await fechar_btn.click(timeout=3_000, force=True)
+                    except Exception:
+                        pass
+            except Exception as exc:
+                msg = f"Erro ao preencher Códigos e Guia: {exc}"
+                logger.warning(msg)
+                result["errors"].append(msg)
+
+        result["success"] = not result["errors"]
+        return result
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    async def _wait_idle(self) -> None:
+        try:
+            await self._page.wait_for_load_state("networkidle", timeout=6_000)
+        except Exception:
+            try:
+                await self._page.wait_for_load_state("load", timeout=4_000)
+            except Exception:
+                pass
+
+    async def _fill_if_present(self, selector: str, value: str) -> bool:
+        el = self._page.locator(selector).first
+        if await el.count():
+            await el.fill(value, timeout=self.timeout_ms)
+            return True
+        return False
+
+    async def _click_if_present(self, selector: str) -> bool:
+        el = self._page.locator(selector).first
+        if await el.count():
+            await el.click(timeout=self.timeout_ms)
+            return True
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Utilitários de nomenclatura de arquivos
+# ---------------------------------------------------------------------------
+
+def _build_doc_name(
+    *,
+    doctor_name: str,
+    appointment_type: str,
+    appointment_date_ddmm: str,
+) -> str:
+    """Monta o nome do documento no padrão observado no vídeo.
+
+    Exemplos:
+        "AUT CONSULTA - DRA MARCOS (10/11)"
+        "AUT EXAME - DR MARCOS (10/11)"
+    """
+    appt_norm = re.sub(r"\s+", " ", (appointment_type or "CONSULTA").upper().strip())
+    if any(k in appt_norm for k in ("EXAME", "ECOGRAFIA", "ULTRASSOM", "MORFOLOG", "DOPPLER", "TOMOGRAFIA")):
+        prefix = "AUT EXAME"
+    elif any(k in appt_norm for k in ("TRIAGEM",)):
+        prefix = "AUT TRIAGEM"
+    else:
+        prefix = "AUT CONSULTA"
+
+    # Pega o último sobrenome do médico para manter curto
+    name_parts = re.sub(r"\s+", " ", (doctor_name or "").upper().strip()).split()
+    short_name = name_parts[-1] if name_parts else "MEDICO"
+
+    date_part = appointment_date_ddmm or datetime.now().strftime("%d/%m")
+    return f"{prefix} - DRA {short_name} ({date_part})"

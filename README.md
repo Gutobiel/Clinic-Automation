@@ -30,6 +30,7 @@ flowchart LR
 | **[03 — Contrato Google Drive ⇄ AGS CRM ⇄ Hermes](docs/03-contrato-google-drive-e-crm.md)** | Estrutura oficial de pastas por paciente no Google Drive, schema completo do `ficha_paciente.json`, contrato de webhooks assíncronos e estratégia multi-tenant de autenticação Google (Service Account / OAuth). |
 | **[04 — Catálogo dos 6 Motores = 9 Portais + iGUT](docs/04-catalogo-motores-e-portais.md)** | Blueprint técnico dos 9 portais mapeados da Nova Gesta, tabela de códigos por operadora, regras anti-bloqueio (AMHP) e ritual obrigatório de fechamento em 3 passos no iGUT. |
 | **[05 — Estrutura do Repositório e Roadmap](docs/05-estrutura-repo-e-roadmap.md)** | Organização de código (`core/` + `tenants/`), stack tecnológica e plano de execução sprint a sprint (da integração Drive no AGS CRM até a operação autônoma). |
+| **[06 — Decupagem do Vídeo e Fluxo dos Portais](docs/06-decupsagem-video-e-portais.md)** | Linha do tempo do vídeo operacional, fluxo Saúde Caixa clique a clique, ritual de fechamento no iGUT, regra de pedido médico e lacunas para calibração dos seletores. |
 
 ---
 

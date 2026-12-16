@@ -42,5 +42,80 @@
   "igut_closing": {
     "exam_pdf_name_pattern": "AUT EXAME - DRA {doctor_short} ({date_dd_mm})",
     "consult_pdf_name_pattern": "AUT CONSULTA - DRA {doctor_short} ({date_dd_mm})"
+  },
+  "clinical_rules": {
+    "default_cbo": "225250",
+    "max_medical_order_age_days": 30,
+    "triage": {
+      "always_required_specialties": [
+        "GINECOLOGIA",
+        "OBSTETRICIA",
+        "GINECOLOGIA E OBSTETRICIA"
+      ],
+      "always_under_doctor": "Marcondes Carneiro Leite Junior",
+      "cbo": "225250"
+    }
+  },
+  "medical_order_policy": {
+    "default_requires": false,
+    "always_requires_for_exams": true,
+    "rules": [
+      {
+        "id": "nutricao",
+        "specialties": [
+          "NUTRI",
+          "NUTRICAO",
+          "NUTRICIONISTA"
+        ],
+        "appointment_types": [
+          "*"
+        ],
+        "requires": true,
+        "reason": "Consulta e avaliações nutricionais exigem pedido médico (inclui composição corporal, antropometria e bioimpedância)."
+      },
+      {
+        "id": "fono_sessao_laser",
+        "specialties": [
+          "FONO",
+          "FONOAUDIO",
+          "FONOAUDIOLOGIA"
+        ],
+        "appointment_types": [
+          "SESSAO",
+          "LASER",
+          "FONOTERAPIA"
+        ],
+        "requires": true,
+        "reason": "Sessão de fonoaudiologia e laser exigem pedido médico."
+      },
+      {
+        "id": "fisio_sessao",
+        "specialties": [
+          "FISIO",
+          "FISIOTER",
+          "FISIOTERAPIA"
+        ],
+        "appointment_types": [
+          "SESSAO",
+          "FISIOTERAPIA"
+        ],
+        "requires": true,
+        "reason": "Sessão de fisioterapia exige pedido médico."
+      },
+      {
+        "id": "psico_sessao",
+        "specialties": [
+          "PSICO",
+          "PSICOLOG",
+          "PSICOLOGIA"
+        ],
+        "appointment_types": [
+          "SESSAO",
+          "PSICOTERAPIA"
+        ],
+        "requires": true,
+        "reason": "Sessão de psicologia exige pedido médico."
+      }
+    ]
   }
 }

@@ -44,7 +44,7 @@ def _parse_date(raw: str | None) -> date | None:
 class AntiGlosaAuditor:
     """Audita carteirinha, validade, pedido médico (assinatura/carimbo/prazo) e códigos TUSS antes do portal."""
 
-    def __init__(self, *, max_medical_order_age_days: int = 60) -> None:
+    def __init__(self, *, max_medical_order_age_days: int = 30) -> None:
         self.max_medical_order_age_days = max_medical_order_age_days
 
     def audit(
@@ -62,7 +62,8 @@ class AntiGlosaAuditor:
 
         # 1. Carteirinha do convênio
         pac_info = dossier.get("paciente") or {}
-        conv_info = dossier.get("convenio") or {}
+        # A ficha do Drive grava "convenio_atual"; aceitamos as duas chaves.
+        conv_info = dossier.get("convenio") or dossier.get("convenio_atual") or {}
         docs_info = dossier.get("documentos") or {}
         card_doc = docs_info.get("carteirinha_convenio") or {}
 
@@ -87,6 +88,7 @@ class AntiGlosaAuditor:
             or conv_info.get("validade_carteirinha")
             or card_doc.get("validade")
             or dossier.get("validade_carteirinha")
+            or (job.card_validity or "")
         )
         expiry_date = _parse_date(raw_expiry)
         if expiry_date and expiry_date < ref_date:

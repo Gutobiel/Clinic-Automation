@@ -1,0 +1,201 @@
+{
+  "saude_caixa": {
+    "status": "fluxo_completo_observado_em_video",
+    "fonte": "Vídeo operacional 27/11/2026 + Informativo AMHP-DF 043/2019",
+    "motor": "BennerWesWorker",
+    "entrada": "Portal do Associado AMHP > Faturamento > Convênios > SAÚDE CAIXA > AUTORIZAÇÕES > Entrar no portal",
+    "passos": [
+      "No Portal do Associado (portal.amhp.com.br), abrir Faturamento > Convênios > SAÚDE CAIXA.",
+      "Clicar no cartão AUTORIZAÇÕES e depois no botão 'Entrar no portal'.",
+      "No Benner WES (credenciadosaude.caixa.gov.br/pagemain.aspx), abrir o menu superior SP-SADT > SP/SADT Solicitado.",
+      "Na 'Guia de solicitação SADT', preencher o Beneficiário com CPF (somente números) ou número da carteirinha e confirmar o nome completo (evitar homônimos).",
+      "Conferir Prestadores: Solicitante, Local de execução e Executante = AMHPDF; Endereço do executor = ASA SUL; CBO do solicitante.",
+      "Preencher Indicadores TISS: Indicador de Acidente, Tipo de doença, Tipo de consulta, Tipo de atendimento, Caráter do atendimento, Cobertura Especial.",
+      "Clicar em Salvar para gravar o cabeçalho.",
+      "Abrir a aba 'Inserir eventos'; para cada procedimento informar Data de Atendimento, Evento, Quantidade e Código tabela; clicar em Salvar.",
+      "Conferir a lista 'Eventos Solicitados' e clicar em Validar.",
+      "Anotar Nº da Guia / Nº Guia Operadora, Senha e Validade exibidos; imprimir ou salvar o PDF (Guia SP/SADT).",
+      "Anexar o pedido médico em 'Anexar Arquivos' quando a regra exigir: Tipo do documento = SOLICITAÇÃO MÉDICA, arquivo até 3 MB, Responsável = AMHPDF.",
+      "No iGUT, abrir Arquivos e Imagens > Enviar arquivo, anexar o PDF e depois preencher Códigos e Guia (Nº Guia Operadora, Senha, Validade da Senha, Data Autorização)."
+    ],
+    "campos": {
+      "beneficiario": "CPF sem pontuação ou carteirinha; confirmar nome completo",
+      "prestadores": "Solicitante/Local/Executante AMHPDF; endereço ASA SUL",
+      "indicadores": "Tipo de consulta (Primeira Consulta/Seguimento), Tipo de atendimento (Consulta), Caráter (Eletivo)",
+      "eventos": "Data de atendimento, Evento, Quantidade, Código tabela (Tabela 22)",
+      "observacao": "Incluir e-mail e telefone da clínica (Informativo AMHP 043/2019)"
+    },
+    "regras": [
+      "Usar o número da carteirinha e conferir o nome completo para evitar cobrança de homônimos.",
+      "Nunca alterar ou recuperar senha do portal do convênio.",
+      "Consulta simples sem pedido médico usa o fluxo de Consulta; exames, sessões e solicitações com múltiplos procedimentos usam SP/SADT."
+    ]
+  },
+  "plan_assiste": {
+    "status": "login_observado_em_video_fluxo_mapeado",
+    "fonte": "Documento 04 + vídeo (tela de login)",
+    "motor": "BennerWesWorker",
+    "entrada": "sistema.planassiste.mpu.mp.br/autorizadorweb/pagemain.aspx (login direto)",
+    "passos": [
+      "Fazer login direto no Autorizador Web Plan-Assiste.",
+      "Abrir SP-SADT > SP/SADT Solicitado.",
+      "Preencher o cabeçalho da guia com Beneficiário (matrícula/carteirinha ou CPF), Prestadores e Indicadores TISS.",
+      "Salvar o cabeçalho.",
+      "Abrir 'Inserir eventos', incluir os procedimentos (código da tabela própria Plan-Assiste) e salvar.",
+      "Validar a guia e registrar Nº da Guia/Senha/Validade; salvar o PDF.",
+      "Fechar no iGUT (Códigos e Guia + anexo do PDF)."
+    ],
+    "campos": {
+      "codigo_consulta": "Tabela própria por especialidade (ex.: Pediatria 700010707); não usar TUSS genérico",
+      "beneficiario": "Matrícula/carteirinha ou CPF"
+    },
+    "regras": [
+      "É SADT em 2 passos: salvar cabeçalho e depois inserir eventos.",
+      "Nunca clicar em 'Esqueci minha senha'."
+    ]
+  },
+  "postal_saude": {
+    "status": "fluxo_mapeado_em_documentacao",
+    "fonte": "Documento 04",
+    "motor": "BennerWesWorker",
+    "entrada": "autorizador.postalsaudeservicos.com.br/AutorizadorPRO/pagemain.aspx (login direto)",
+    "passos": [
+      "Fazer login direto no Autorizador Postal Saúde.",
+      "Abrir 'Solicitação de Consulta'.",
+      "Informar Beneficiário (carteirinha/CPF), Prestador, Especialidade/Procedimento e dados do atendimento.",
+      "Clicar em Validar (consulta em 1 passo).",
+      "Registrar Nº da Guia/Senha/Validade e salvar o PDF.",
+      "Fechar no iGUT."
+    ],
+    "campos": {
+      "codigo_consulta": "TUSS 10101012 (padrão)",
+      "beneficiario": "Carteirinha ou CPF"
+    },
+    "regras": [
+      "Consulta é 1 passo (Solicitação de Consulta > Validar); não abrir SP-SADT para consulta simples."
+    ]
+  },
+  "amil": {
+    "status": "login_observado_em_video_fluxo_mapeado",
+    "fonte": "Documento 04 + vídeo (tela inicial Amil)",
+    "motor": "AmilWorker",
+    "entrada": "credenciado.amil.com.br/pedidos-autorizacao",
+    "passos": [
+      "Fazer login no portal do credenciado Amil.",
+      "Abrir 'Pedidos de Autorização' / nova solicitação.",
+      "Buscar o beneficiário por CPF ou carteirinha (se buscar por CPF, confirmar a carteirinha retornada).",
+      "Preencher 'Data de solicitação do pedido' e 'Atendimento RN'.",
+      "Selecionar a especialidade/procedimento e informar o código TUSS 10101012 para consulta.",
+      "Enviar a solicitação e acompanhar o status até AUTORIZADO/NEGADO.",
+      "Registrar guia/senha/validade, salvar o PDF e fechar no iGUT."
+    ],
+    "campos": {
+      "busca": "CPF ou carteirinha",
+      "obrigatorios": "Data de solicitação do pedido, Atendimento RN",
+      "codigo_consulta": "TUSS 10101012"
+    },
+    "regras": [
+      "Se a busca por CPF retornar carteirinha diferente da cadastrada, usar a carteirinha oficial retornada pelo portal."
+    ]
+  },
+  "gdf_saude": {
+    "status": "fluxo_consulta_observado_em_video",
+    "fonte": "Documento 04 + Vídeo operacional 27/11/2026 (2026-11-27_17-26-20.mp4)",
+    "motor": "MaidaGdfWorker",
+    "entrada": "gdf.maida.health/sso/login (acesso direto credenciado ou via AMHPDF > Faturamento > Convênios > GDF SAÚDE > Portal Autorizador)",
+    "passos": [
+      "Fazer login em gdf.maida.health/sso/login (CNPJ/CPF -> Iniciar sessão -> senha -> Entrar), selecionar perfil Workspace e fechar o modal COMUNICADO.",
+      "Abrir Solicitações > Consulta (gdf.maida.health/solicitacoes/consulta) para consultas médicas sem pedido, ou SP/SADT para exames.",
+      "Pesquisar o beneficiário pelo número da carteirinha (sem pontos) ou CPF e clicar no card do paciente.",
+      "Em Contratado solicitante, selecionar Profissional solicitante (ex.: MARCONDES CARNEIRO LEITE JUNIOR / CRM 17641) e Código CBO (999999).",
+      "Em Contratado executante, selecionar o Profissional executante (ex.: MANUELLA ARAUJO COUTO / CRM 35941) e CBO (225250).",
+      "Preencher: Regime de atendimento = 01 - Ambulatorial, Especialidade da guia = GINECOLOGIA E OBSTETRICIA, Caráter = 1 - Eletivo, Data de atendimento, Tipo de consulta = 1 - Primeira Consulta.",
+      "Informar Procedimento (10101012 sem espaço no final) e CID-10 Principal obrigatório (Z014 Ginecologia, Z34 Pré-natal/Obstetrícia, Z001/Z000 geral).",
+      "Clicar em Próximo e depois Concluir para gerar o número da guia.",
+      "ETAPA OBRIGATÓRIA: clicar em Capturar guia (ou abrir em Histórico de solicitações > Capturar guia), marcar o checkbox do item e clicar em Solicitar itens / Executar itens até mudar para Capturada.",
+      "Clicar em Imprimir Guia (abre PDF blob), salvar e fechar no iGUT (Códigos e Guia + Arquivos e Imagens + status Autorizado)."
+    ],
+    "campos": {
+      "max_itens_por_guia": 4,
+      "tabela": "Tabela própria das operadoras / TUSS 10101012",
+      "solicitante": "2073 - AMHPDF (Marcondes Carneiro Leite Junior)",
+      "executante": "2326 - NOVA GESTA GINECOLOGIA (profissional da agenda)",
+      "cid_principal_obrigatorio": "Z014 (Ginecologia) / Z34 (Pré-natal)"
+    },
+    "regras": [
+      "CID-10 Principal é obrigatório no GDF Saúde mesmo em consultas de rotina.",
+      "No campo Procedimento, não deixar espaço após o código TUSS 10101012.",
+      "Não esquecer a etapa pós-autorização 'Capturar guia > Solicitar itens' antes de faturar/imprimir.",
+      "Em Ginecologia e Obstetrícia a clínica também abre agenda/guia de Triagem (Oximetria 41401514) quando aplicável."
+    ]
+  },
+  "benner_conecta_amhp": {
+    "status": "fluxo_mapeado_em_documentacao",
+    "fonte": "Documento 04",
+    "motor": "BennerConectaWorker",
+    "entrada": "portalconectasaude.com.br/Account/Login (operadora selecionada após login)",
+    "passos": [
+      "Fazer login no Benner Conecta.",
+      "Selecionar a operadora (Senado, STF-MED, TRE-Saúde, PMDF, CAMED, FAPES, CONAB).",
+      "Abrir Guias > Consulta > NovaConsulta.",
+      "Percorrer o wizard de 3 passos: beneficiário, profissional/procedimento, confirmação.",
+      "Usar a tabela própria de códigos por especialidade da operadora.",
+      "Validar, registrar guia/senha/validade, salvar PDF e fechar no iGUT."
+    ],
+    "campos": {
+      "codigo_consulta": "Tabela própria por operadora (ex.: Senado Pediatria 000010530)",
+      "wizard": "3 passos em /Guias/Consulta/NovaConsulta"
+    },
+    "regras": [
+      "Não usar TUSS genérico; cada operadora tem tabela própria."
+    ]
+  },
+  "prosaude_tjdft": {
+    "status": "fluxo_mapeado_em_documentacao",
+    "fonte": "Documento 04",
+    "motor": "BennerConectaWorker",
+    "entrada": "prosaudeconecta.tjdft.jus.br/Guias/Consulta/NovaConsulta (login direto)",
+    "passos": [
+      "Fazer login direto no Pró-Saúde TJDFT.",
+      "Abrir Guias > Consulta > NovaConsulta.",
+      "Percorrer o wizard de 3 passos.",
+      "Usar a tabela própria por especialidade (ex.: Pediatria 90050288, Ginecologia 90050690, Clínica Médica 90050296).",
+      "Validar, registrar guia/senha/validade, salvar PDF e fechar no iGUT."
+    ],
+    "regras": [
+      "Não há seleção de operadora; o portal é direto do TJDFT."
+    ]
+  },
+  "pf_saude": {
+    "status": "fluxo_mapeado_em_documentacao",
+    "fonte": "Documento 04",
+    "motor": "WebPlanWorker",
+    "entrada": "novowebplanpfdf.facilinformatica.com.br/GuiasTISS/Logon",
+    "passos": [
+      "Fazer login no WebPlan PF Saúde (via AMHP, prestador PJ).",
+      "Abrir GuiaConsulta > ViewGuiaConsulta.",
+      "Informar beneficiário e profissional; usar o código por especialidade (ex.: Pediatria 7.00.10.70-7).",
+      "Se o médico não for localizado, usar o código BCWQM-0 e informar nome/CRM nas observações.",
+      "Validar, registrar guia/senha/validade, salvar PDF e fechar no iGUT."
+    ],
+    "regras": [
+      "Regra AMHP: médico não cadastrado = código BCWQM-0 + nome/CRM nas observações."
+    ]
+  },
+  "tst_saude": {
+    "status": "fluxo_mapeado_em_documentacao",
+    "fonte": "Documento 04",
+    "motor": "TstSaudeWorker",
+    "entrada": "aplicacao.tstsaude.tst.jus.br/tstsaude/SolicitarProcedimento.do",
+    "passos": [
+      "Fazer login direto no TST-Saúde.",
+      "Abrir SolicitarProcedimento.do.",
+      "Trocar o modo para 'Tabela TUSS' quando for consulta (código 10101012).",
+      "Informar beneficiário, profissional e dados do atendimento.",
+      "Validar, registrar guia/senha/validade, salvar PDF e fechar no iGUT."
+    ],
+    "regras": [
+      "A mesma tela SolicitarProcedimento.do atende consulta e SP/SADT; selecionar a modalidade correta."
+    ]
+  }
+}

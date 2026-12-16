@@ -16,6 +16,7 @@ downloads/
 screenshots/
 videos/
 evidence/
+data/calibracao/
 *.pdf
 *.webm
 *.mp4
@@ -38,3 +39,18 @@ venv/
 node_modules/
 .DS_Store
 Thumbs.db
+
+# Chaves de service account do Google Drive e tokens locais
+service_account.json
+tenants/*/service_account.json
+*token*.json
+
+# Dados locais e logs temporários de diagnóstico
+data/
+PORTAL
+diag_*.txt
+job_before.json
+oauth_url.txt
+renovar_igut*.txt
+run_igut*.txt
+scripts/diag_*.py

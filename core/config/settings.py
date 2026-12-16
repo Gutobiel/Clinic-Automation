@@ -16,6 +16,7 @@ class TenantPack(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     portals: dict[str, Any] = Field(default_factory=dict)
     procedures_map: dict[str, Any] = Field(default_factory=dict)
+    portal_flows: dict[str, Any] = Field(default_factory=dict)
     doctors: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -61,6 +62,14 @@ class AppSettings(BaseModel):
     notifier_webhook_url: str = ""
     telegram_bot_token: str = ""
     telegram_group_chat_id: str = ""
+
+    # Circuit Breaker por portal/convênio
+    circuit_breaker_cooldown_hours: float = 4.0
+    circuit_breaker_pause_until_next_day: bool = False
+
+    # Espera para guias que ficam Em Análise antes de liberar para acompanhamento
+    in_analysis_wait_seconds: int = 300
+    in_analysis_poll_interval_seconds: int = 20
 
     @classmethod
     def load(cls, tenant_slug: str | None = None) -> "AppSettings":
@@ -110,6 +119,10 @@ class AppSettings(BaseModel):
             notifier_webhook_url=os.getenv("NOTIFIER_WEBHOOK_URL", ""),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
             telegram_group_chat_id=os.getenv("TELEGRAM_GROUP_CHAT_ID", ""),
+            circuit_breaker_cooldown_hours=float(os.getenv("CIRCUIT_BREAKER_COOLDOWN_HOURS", "4.0") or "4.0"),
+            circuit_breaker_pause_until_next_day=_bool("CIRCUIT_BREAKER_PAUSE_UNTIL_NEXT_DAY", False),
+            in_analysis_wait_seconds=int(os.getenv("IN_ANALYSIS_WAIT_SECONDS", "300") or "300"),
+            in_analysis_poll_interval_seconds=int(os.getenv("IN_ANALYSIS_POLL_INTERVAL_SECONDS", "20") or "20"),
         )
 
 
@@ -130,5 +143,6 @@ def load_tenant_pack(tenant_slug: str) -> TenantPack:
         config=_read_json("config.json", {}),
         portals=portals_raw.get("portals", portals_raw),
         procedures_map=_read_json("procedures_map.json", {}),
+        portal_flows=_read_json("portal_flows.json", {}),
         doctors=_read_json("doctors.json", []),
     )

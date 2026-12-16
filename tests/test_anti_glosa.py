@@ -107,3 +107,41 @@ def test_audit_blocks_missing_card_and_tuss() -> None:
     codes = {i.code for i in res.issues}
     assert "MISSING_CARD_NUMBER" in codes
     assert "MISSING_TUSS_CODES" in codes
+
+
+def test_audit_accepts_convenio_atual_from_drive_dossier() -> None:
+    """A ficha real do Drive usa 'convenio_atual' (nao 'convenio')."""
+    auditor = AntiGlosaAuditor()
+    res = auditor.audit(
+        _sample_job(),
+        _sample_route(requires_order=False),
+        dossier={
+            "paciente": {"nome": "JESSICA VALADARES"},
+            "convenio_atual": {
+                "operadora": "Saúde Caixa",
+                "numero_carteirinha": "01009633360501-80",
+                "validade": "03/11/2047",
+            },
+            "documentos": {},
+        },
+        reference_date=date(2026, 11, 25),
+    )
+    assert res.approved is True
+    assert res.extracted_card_expiry == "2047-11-03"
+
+
+def test_audit_accepts_manual_card_validity_on_job() -> None:
+    """Paciente sem pasta no Drive: validade informada manualmente no job."""
+    auditor = AntiGlosaAuditor()
+    job = _sample_job()
+    job.card_number = ""
+    job.card_validity = "03/11/2047"
+    res = auditor.audit(
+        job,
+        _sample_route(requires_order=False),
+        dossier={"convenio": {"numero_carteirinha": "01009633360501-80"}},
+        reference_date=date(2026, 11, 25),
+    )
+    assert res.approved is True
+    assert res.extracted_card_expiry == "2047-11-03"
+

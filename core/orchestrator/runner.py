@@ -11,11 +11,14 @@ from typing import Any
 from core.agent.browser_ai_agent import BrowserAiAgent
 from core.auditor.anti_glosa import AntiGlosaAuditor
 from core.config.settings import AppSettings, TenantPack, load_tenant_pack
+from core.connectors.benner_wes import BennerWesConnector
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
+from core.connectors.igut_web import IgutWebScraper, _build_doc_name
+from core.connectors.maida_gdf import MaidaGdfConnector
 from core.connectors.notifier import ClinicNotifier
 from core.database.store import JobStore
-from core.domain.models import GuideJob, GuideJobStatus, PortalExecutionResult
+from core.domain.models import GuideJob, GuideJobStatus, PortalExecutionResult, PortalRoute
 from core.orchestrator.router import PortalRouter
 
 logger = logging.getLogger(__name__)
@@ -54,27 +57,105 @@ class GuideOrchestrator:
         self.auditor = auditor or AntiGlosaAuditor()
         self.browser_agent = browser_agent or BrowserAiAgent(settings)
 
+    DEFAULT_CBO = "225250"
+
     def _enrich_doctor(self, doctor_name: str) -> tuple[str, str, str]:
+        """Retorna (crm, cbo, specialty). CBO padrão = 225250 se não cadastrado."""
         target = _norm(doctor_name)
         for doc in self.pack.doctors:
             if target and (target in _norm(doc.get("name")) or _norm(doc.get("name")) in target):
-                return (str(doc.get("crm") or ""), str(doc.get("cbo") or ""), str(doc.get("specialty") or ""))
-        return ("", "", "")
+                crm = str(doc.get("crm") or "")
+                cbo = str(doc.get("cbo") or "") or self.DEFAULT_CBO
+                specialty = str(doc.get("specialty") or "")
+                return crm, cbo, specialty
+        return ("", self.DEFAULT_CBO, "")
 
     def _portal_credentials(self, portal_key: str) -> dict[str, str]:
-        prefix = f"PORTAL_{portal_key.upper()}"
+        key = portal_key.upper()
         return {
-            "username": os.getenv(f"{prefix}_USER", ""),
-            "password": os.getenv(f"{prefix}_PASS", ""),
+            "username": os.getenv(f"PORTAL_{key}_USER", "") or os.getenv(f"{key}_USER", ""),
+            "password": os.getenv(f"PORTAL_{key}_PASS", "") or os.getenv(f"{key}_PASS", ""),
         }
 
     async def scan_igut_appointments(
         self,
         date_start: str,
         date_end: str | None = None,
+        *,
+        medico_id: int | str | None = None,
     ) -> dict[str, Any]:
-        """Consulta agendamentos no iGUT e cria GuideJobs idempotentes (particionando lotes quando necessário)."""
-        appointments = await self.igut.list_scheduled_appointments(date_start, date_end)
+        """Consulta agendamentos no iGUT e cria GuideJobs idempotentes (particionando lotes quando necessário).
+
+        A API do iGUT só filtra agenda por data quando `medico_id` é informado.
+        """
+        appointments = await self.igut.list_scheduled_appointments(
+            date_start, date_end, medico_id=medico_id
+        )
+        return await self._create_jobs_from_appointments(appointments)
+
+    async def scan_patient_appointments(
+        self,
+        *,
+        patient_name: str = "",
+        patient_cpf: str = "",
+        patient_id: str = "",
+        date: str | None = None,
+    ) -> dict[str, Any]:
+        """Localiza o paciente no iGUT (nome/CPF/id) e cria GuideJobs dos agendamentos dele.
+
+        É o caminho para pacientes que NÃO agendaram pela IA: a agenda vem do iGUT,
+        não do Google Drive.
+        """
+        resolved_id = str(patient_id or "").strip()
+        resolved_name = patient_name
+        resolved_cpf = patient_cpf
+
+        if not resolved_id:
+            term = patient_name or patient_cpf
+            patients = await self.igut.find_patients(term)
+            cpf_digits = "".join(c for c in (patient_cpf or "") if c.isdigit())
+            name_norm = _norm(patient_name)
+            chosen: dict[str, Any] | None = None
+            for p in patients:
+                p_cpf = "".join(c for c in str(p.get("cpf") or "") if c.isdigit())
+                p_name = _norm(p.get("nome") or "")
+                if cpf_digits and p_cpf == cpf_digits:
+                    chosen = p
+                    break
+                if name_norm and (name_norm in p_name or p_name in name_norm):
+                    chosen = p
+                    break
+            if not chosen and patients:
+                chosen = patients[0]
+            if not chosen:
+                return {
+                    "total_appointments_found": 0,
+                    "created": 0,
+                    "already_existing": 0,
+                    "skipped_particular": 0,
+                    "skipped_unmapped": 0,
+                    "jobs": [],
+                    "patient_id": None,
+                    "patient_name": patient_name,
+                    "error": "Paciente não encontrado no iGUT.",
+                }
+            resolved_id = str(chosen.get("id") or "")
+            resolved_name = resolved_name or str(chosen.get("nome") or "")
+            resolved_cpf = resolved_cpf or str(chosen.get("cpf") or "")
+
+        appointments = await self.igut.list_appointments_by_patient(patient_id=resolved_id)
+        if date:
+            appointments = [a for a in appointments if a.get("date") == date]
+
+        result = await self._create_jobs_from_appointments(appointments)
+        result["patient_id"] = resolved_id
+        result["patient_name"] = resolved_name
+        result["patient_cpf"] = resolved_cpf
+        return result
+
+    async def _create_jobs_from_appointments(
+        self, appointments: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         created_jobs: list[GuideJob] = []
         skipped_particular = 0
         skipped_unmapped = 0
@@ -89,6 +170,7 @@ class GuideOrchestrator:
                 insurance_name=insurance_name,
                 specialty=specialty,
                 appointment_type=appt_type,
+                explicit_tuss_codes=appt.get("explicit_tuss_codes") or None,
             )
             if route is None:
                 if "PARTICULAR" in _norm(insurance_name) or not insurance_name:
@@ -98,6 +180,10 @@ class GuideOrchestrator:
                 continue
 
             crm, cbo, doc_spec = self._enrich_doctor(appt["professional"]["name"])
+            # Completa com o que veio da API do iGUT quando o cadastro local não tiver
+            crm = crm or str(appt["professional"].get("crm") or "")
+            cbo = cbo or self.DEFAULT_CBO
+
             for batch_idx, batch_codes in enumerate(route.procedure_batches):
                 candidate = GuideJob(
                     id=str(uuid.uuid4()),
@@ -109,6 +195,7 @@ class GuideOrchestrator:
                     patient_cpf=appt["patient"]["cpf"],
                     patient_phone=appt["patient"]["phone"],
                     insurance_name=insurance_name,
+                    card_number=str(appt.get("card_number") or ""),
                     doctor_name=appt["professional"]["name"],
                     doctor_crm=crm,
                     doctor_cbo=cbo,
@@ -118,7 +205,15 @@ class GuideOrchestrator:
                     appointment_time=appt["time"],
                     portal_key=route.portal_key,
                     procedure_codes=batch_codes,
-                    metadata={"unit": appt["unit"]["name"], "operator_key": route.operator_key},
+                    metadata={
+                        "unit": appt["unit"]["name"],
+                        "operator_key": route.operator_key,
+                        "patient_id": appt["patient"].get("id"),
+                        "patient_birth_date": appt["patient"].get("birth_date"),
+                        "patient_email": appt["patient"].get("email"),
+                        "procedures": appt.get("procedures") or [],
+                        "has_multiple_procedures": bool(appt.get("has_multiple_procedures")),
+                    },
                 )
                 saved, was_created = self.store.upsert_job(candidate)
                 if was_created:
@@ -133,8 +228,8 @@ class GuideOrchestrator:
                     already_existing += 1
 
         return {
-            "date_start": date_start,
-            "date_end": date_end or date_start,
+            "date_start": appointments[0]["date"] if appointments else "",
+            "date_end": appointments[-1]["date"] if appointments else "",
             "total_appointments_found": len(appointments),
             "created": len(created_jobs),
             "already_existing": already_existing,
@@ -188,11 +283,16 @@ class GuideOrchestrator:
         *,
         dossier_override: dict[str, Any] | None = None,
         target_url_override: str | None = None,
+        portal_credentials_override: dict[str, str] | None = None,
+        custom_goal: str | None = None,
         headless_override: bool | None = None,
         slow_mo_override: int | None = None,
         record_video_dir: str | None = None,
         poll_interval_seconds: float = 2.0,
         max_analysis_polls: int = 8,
+        max_steps_override: int = 30,
+        skip_igut_close: bool = False,
+        bypass_circuit_breaker: bool = False,
     ) -> dict[str, Any]:
         """Executa o fluxo completo de um GuideJob: Drive -> Anti-Glosa -> Agente IA -> Pós-processamento."""
         job = self.store.get_job(job_id)
@@ -214,26 +314,30 @@ class GuideOrchestrator:
         medical_order_files: list[dict[str, Any]] = []
         medical_order_local_path: str | None = (job.metadata or {}).get("medical_order_local_path")
 
-        if not dossier and self.drive.is_configured():
-            folder_id = job.drive_patient_folder_id
-            if not folder_id:
-                folder = await self.drive.find_patient_folder(
-                    cpf=job.patient_cpf,
-                    phone=job.patient_phone,
-                    name=job.patient_name,
-                )
-                if folder:
-                    folder_id = folder["id"]
-                    job = self.store.update_job(job.id, drive_patient_folder_id=folder_id) or job
-            if folder_id:
-                dossier = await self.drive.read_patient_dossier(folder_id)
-                medical_order_files = await self.drive.list_subfolder_files(folder_id, "03_Pedidos_Medicos")
-                self.store.record_event(
-                    job.id,
-                    "DRIVE_DOSSIER_LOADED",
-                    f"Dossiê carregado do Google Drive (pasta {folder_id}).",
-                    {"medical_orders_found": len(medical_order_files)},
-                )
+        if self.drive.is_configured():
+            try:
+                folder_id = job.drive_patient_folder_id
+                if not folder_id:
+                    folder = await self.drive.find_patient_folder(
+                        cpf=job.patient_cpf,
+                        phone=job.patient_phone,
+                        name=job.patient_name,
+                    )
+                    if folder:
+                        folder_id = folder["id"]
+                        job = self.store.update_job(job.id, drive_patient_folder_id=folder_id) or job
+                if folder_id:
+                    if not dossier:
+                        dossier = await self.drive.read_patient_dossier(folder_id)
+                    medical_order_files = await self.drive.list_subfolder_files(folder_id, "03_Pedidos_Medicos")
+                    self.store.record_event(
+                        job.id,
+                        "DRIVE_DOSSIER_LOADED",
+                        f"Dossiê carregado do Google Drive (pasta {folder_id}).",
+                        {"medical_orders_found": len(medical_order_files)},
+                    )
+            except Exception as drive_exc:
+                logger.warning("Falha transitória ao consultar Google Drive para job %s (seguindo com dossiê disponível): %s", job.id, drive_exc)
 
         # 2. Auditoria Anti-Glosa
         self.store.update_job(job.id, status=GuideJobStatus.ANTI_GLOSA_AUDIT)
@@ -304,24 +408,88 @@ class GuideOrchestrator:
             await self.drive.download_file(audit.medical_order_file_id, dest)
             medical_order_local_path = str(dest)
 
-        # 4. Execução via Agente IA no Navegador (com monitoramento ativo de aprovação)
+        # 4. Execução via Conector Determinístico ou Agente IA (com Circuit Breaker por portal)
+        if not bypass_circuit_breaker:
+            active_breaker = self.store.is_portal_open(job.tenant_slug, route.portal_key)
+            if active_breaker:
+                retry_after = str(active_breaker.get("cooldown_until") or "")
+                defer_reason = (
+                    f"Portal {route.display_name} pausado por instabilidade até {retry_after}. "
+                    f"Motivo: {active_breaker.get('reason') or 'instabilidade detectada'}"
+                )
+                job = self.store.update_job(
+                    job.id,
+                    status=GuideJobStatus.PORTAL_UNSTABLE_DEFERRED,
+                    denial_reason=defer_reason,
+                    metadata_patch={
+                        "deferred_by_circuit_breaker": True,
+                        "retry_after": retry_after,
+                        "circuit_breaker_screenshot": active_breaker.get("screenshot_path"),
+                    },
+                ) or job
+                self.store.record_event(
+                    job.id,
+                    "PORTAL_CIRCUIT_BREAKER_DEFERRED",
+                    defer_reason,
+                    {"portal_key": route.portal_key, "breaker": active_breaker},
+                )
+                return {
+                    "job": job.model_dump(),
+                    "audit": audit.model_dump(),
+                    "execution": None,
+                    "circuit_breaker": active_breaker,
+                }
+
         self.store.update_job(job.id, status=GuideJobStatus.PORTAL_RUNNING)
         start_url = target_url_override or route.url
         if not start_url:
             raise ValueError(f"URL de portal não configurada para {route.portal_key}.")
 
-        exec_result: PortalExecutionResult = await self.browser_agent.execute_guide_flow(
-            job=job,
-            route=route,
-            start_url=start_url,
-            portal_credentials=self._portal_credentials(route.portal_key),
-            medical_order_local_path=medical_order_local_path,
-            headless_override=headless_override,
-            slow_mo_override=slow_mo_override,
-            record_video_dir=record_video_dir,
-            poll_interval_seconds=poll_interval_seconds,
-            max_analysis_polls=max_analysis_polls,
-        )
+        exec_result: PortalExecutionResult
+        if route.portal_key == "saude_caixa" and route.motor == "BennerWesWorker":
+            exec_result = await self._execute_benner_wes(
+                job=job,
+                route=route,
+                target_url_override=target_url_override,
+                portal_credentials_override=portal_credentials_override,
+                headless_override=headless_override,
+                slow_mo_override=slow_mo_override,
+                record_video_dir=record_video_dir,
+            )
+        elif (
+            route.portal_key == "gdf_saude"
+            and route.motor == "MaidaGdfWorker"
+            and route.guide_type == "Consulta"
+            and (
+                not target_url_override
+                or "maida.health" in target_url_override
+                or "portal.amhp.com.br" in target_url_override
+            )
+        ):
+            exec_result = await self._execute_maida_gdf(
+                job=job,
+                route=route,
+                target_url_override=target_url_override,
+                portal_credentials_override=portal_credentials_override,
+                headless_override=headless_override,
+                slow_mo_override=slow_mo_override,
+                record_video_dir=record_video_dir,
+            )
+        else:
+            exec_result = await self.browser_agent.execute_guide_flow(
+                job=job,
+                route=route,
+                start_url=start_url,
+                portal_credentials=portal_credentials_override or self._portal_credentials(route.portal_key),
+                medical_order_local_path=medical_order_local_path,
+                headless_override=headless_override,
+                slow_mo_override=slow_mo_override,
+                record_video_dir=record_video_dir,
+                custom_goal=custom_goal,
+                poll_interval_seconds=poll_interval_seconds,
+                max_analysis_polls=max_analysis_polls,
+                max_steps=max_steps_override,
+            )
 
         self.store.record_event(
             job.id,
@@ -338,40 +506,83 @@ class GuideOrchestrator:
             },
         )
 
-        # 5. Atualiza status e dispara ações pós-portal (Drive + Notifier)
+        # 5. Atualiza status e dispara ações pós-portal (Drive + iGUT + Notifier)
+        breaker_payload: dict[str, Any] | None = None
         if exec_result.final_status == "AUTHORIZED":
+            self.store.close_portal_breaker(job.tenant_slug, route.portal_key)
             drive_pdf_id: str | None = None
-            if exec_result.pdf_local_path and job.drive_patient_folder_id and self.drive.is_configured():
+            drive_pdf_link: str | None = None
+
+            # 5a. Sobe o PDF para o Google Drive do paciente (cria a pasta se não existir)
+            if exec_result.pdf_local_path and self.drive.is_configured():
                 try:
-                    pdf_file = Path(exec_result.pdf_local_path)
-                    uploaded = await self.drive.upload_guide_pdf(
-                        job.drive_patient_folder_id,
-                        pdf_file,
-                        pdf_file.name,
-                    )
-                    drive_pdf_id = uploaded.get("id")
-                    await self.drive.update_patient_dossier(
-                        job.drive_patient_folder_id,
-                        {},
-                        append_guide={
-                            "job_id": job.id,
-                            "igut_appointment_id": job.igut_appointment_id,
-                            "portal": route.portal_key,
-                            "numero_guia": exec_result.guide_number,
-                            "senha": exec_result.auth_password,
-                            "validade": exec_result.validity_date,
-                            "drive_pdf_file_id": drive_pdf_id,
-                            "emitida_em": datetime.now(timezone.utc).isoformat(),
-                        },
-                    )
+                    folder_id = job.drive_patient_folder_id
+                    if not folder_id:
+                        folder_id = await self.drive.ensure_patient_folder(
+                            cpf=job.patient_cpf,
+                            phone=job.patient_phone,
+                            name=job.patient_name,
+                        )
+                        if folder_id:
+                            job = self.store.update_job(job.id, drive_patient_folder_id=folder_id) or job
+                    if folder_id:
+                        pdf_file = Path(exec_result.pdf_local_path)
+                        uploaded = await self.drive.upload_guide_pdf(
+                            folder_id,
+                            pdf_file,
+                            pdf_file.name,
+                        )
+                        drive_pdf_id = uploaded.get("id")
+                        drive_pdf_link = uploaded.get("webViewLink")
+                        await self.drive.update_patient_dossier(
+                            folder_id,
+                            {},
+                            append_guide={
+                                "job_id": job.id,
+                                "igut_appointment_id": job.igut_appointment_id,
+                                "portal": route.portal_key,
+                                "numero_guia": exec_result.guide_number,
+                                "senha": exec_result.auth_password,
+                                "validade": exec_result.validity_date,
+                                "drive_pdf_file_id": drive_pdf_id,
+                                "drive_pdf_link": drive_pdf_link,
+                                "emitida_em": datetime.now(timezone.utc).isoformat(),
+                            },
+                        )
+                        logger.info("PDF da guia %s salvo no Google Drive (id=%s).", exec_result.guide_number, drive_pdf_id)
                 except Exception as exc:
                     logger.warning("Falha ao subir PDF da guia para o Google Drive: %s", exc)
 
+            # 5b. Fecha a guia no iGUT (Códigos e Guia + envio do PDF + status)
+            if skip_igut_close:
+                igut_close = {
+                    "success": False,
+                    "skipped": True,
+                    "reason": "Fechamento no iGUT desativado nesta execução assistida.",
+                }
+                self.store.record_event(
+                    job.id,
+                    "IGUT_CLOSE_SKIPPED",
+                    "Fechamento no iGUT ignorado nesta execução assistida (conferência humana).",
+                )
+            else:
+                self.store.update_job(job.id, status=GuideJobStatus.IGUT_CLOSING)
+                igut_close = await self.igut_close_guide(job, exec_result)
+            igut_ok = igut_close.get("success", False)
+
             final_status = (
                 GuideJobStatus.COMPLETED
-                if self.settings.automation_mode == "AUTONOMOUS"
+                if (self.settings.automation_mode == "AUTONOMOUS" and igut_ok)
                 else GuideJobStatus.AUTHORIZED
             )
+            if not igut_ok and igut_close.get("errors"):
+                # Erros no fechamento não bloqueiam: guia está autorizada, avisar
+                logger.warning(
+                    "Fechamento iGUT parcial para appt %s: %s",
+                    job.igut_appointment_id,
+                    igut_close["errors"],
+                )
+
             job = self.store.update_job(
                 job.id,
                 status=final_status,
@@ -381,12 +592,15 @@ class GuideOrchestrator:
                 drive_pdf_file_id=drive_pdf_id,
                 metadata_patch={
                     "pdf_local_path": exec_result.pdf_local_path,
+                    "drive_pdf_link": drive_pdf_link,
                     "screenshot_path": exec_result.screenshot_path,
+                    "igut_close": igut_close,
                 },
             ) or job
             await self.notifier.notify_guide_authorized(job, exec_result)
 
         elif exec_result.final_status == "IN_ANALYSIS":
+            self.store.close_portal_breaker(job.tenant_slug, route.portal_key)
             job = self.store.update_job(
                 job.id,
                 status=GuideJobStatus.IN_ANALYSIS,
@@ -396,6 +610,7 @@ class GuideOrchestrator:
             await self.notifier.notify_guide_in_analysis(job, exec_result)
 
         elif exec_result.final_status == "DENIED":
+            self.store.close_portal_breaker(job.tenant_slug, route.portal_key)
             job = self.store.update_job(
                 job.id,
                 status=GuideJobStatus.DENIED,
@@ -403,6 +618,58 @@ class GuideOrchestrator:
                 metadata_patch={"screenshot_path": exec_result.screenshot_path},
             ) or job
             await self.notifier.notify_guide_denied(job, exec_result)
+
+        elif exec_result.final_status == "PORTAL_UNSTABLE" or exec_result.portal_unstable:
+            opened = self.store.open_portal_breaker(
+                job.tenant_slug,
+                route.portal_key,
+                reason=exec_result.denial_reason or f"Instabilidade detectada em {route.display_name}.",
+                cooldown_hours=self.settings.circuit_breaker_cooldown_hours,
+                pause_until_next_day=self.settings.circuit_breaker_pause_until_next_day,
+                screenshot_path=exec_result.screenshot_path,
+            )
+            breaker_payload = opened["breaker"]
+            retry_after = str(breaker_payload.get("cooldown_until") or "")
+            defer_reason = (
+                f"Portal {route.display_name} instável — tentativas pausadas até {retry_after}. "
+                f"Detalhe: {breaker_payload.get('reason')}"
+            )
+            job = self.store.update_job(
+                job.id,
+                status=GuideJobStatus.PORTAL_UNSTABLE_DEFERRED,
+                denial_reason=defer_reason,
+                metadata_patch={
+                    "screenshot_path": exec_result.screenshot_path,
+                    "deferred_by_circuit_breaker": True,
+                    "retry_after": retry_after,
+                },
+            ) or job
+            deferred_ids = self.store.defer_pending_jobs_for_portal(
+                job.tenant_slug,
+                route.portal_key,
+                reason=defer_reason,
+                retry_after=retry_after,
+                exclude_job_id=job.id,
+            )
+            self.store.record_event(
+                job.id,
+                "PORTAL_CIRCUIT_BREAKER_OPENED",
+                defer_reason,
+                {
+                    "portal_key": route.portal_key,
+                    "breaker": breaker_payload,
+                    "deferred_job_ids": deferred_ids,
+                },
+            )
+            if not opened["already_open"]:
+                await self.notifier.notify_portal_circuit_opened(
+                    portal_key=route.portal_key,
+                    display_name=route.display_name,
+                    reason=str(breaker_payload.get("reason") or defer_reason),
+                    cooldown_until=retry_after,
+                    screenshot_path=exec_result.screenshot_path,
+                    deferred_count=len(deferred_ids) + 1,
+                )
 
         elif exec_result.final_status == "AWAITING_HUMAN_2FA":
             job = self.store.update_job(
@@ -425,13 +692,322 @@ class GuideOrchestrator:
                 job.id,
                 status=GuideJobStatus.IGUT_CLOSE_FAILED,
                 denial_reason=exec_result.denial_reason,
+                metadata_patch=(
+                    {"screenshot_path": exec_result.screenshot_path}
+                    if exec_result.screenshot_path
+                    else None
+                ),
             ) or job
 
         return {
             "job": job.model_dump(),
             "audit": audit.model_dump(),
             "execution": exec_result.model_dump(),
+            "circuit_breaker": breaker_payload,
         }
+
+    async def _execute_benner_wes(
+        self,
+        *,
+        job: GuideJob,
+        route: PortalRoute,
+        target_url_override: str | None = None,
+        portal_credentials_override: dict[str, str] | None = None,
+        headless_override: bool | None = None,
+        slow_mo_override: int | None = None,
+        record_video_dir: str | None = None,
+    ) -> PortalExecutionResult:
+        """Executa o fluxo determinístico do Saúde Caixa/Benner WES.
+
+        Substitui o agente LLM para este portal: os seletores e popups do Benner
+        já foram mapeados e validados, então o caminho é reproduzido passo a
+        passo, com menos variabilidade e sem custo de tokens.
+        """
+        credentials = portal_credentials_override or {}
+        username = credentials.get("username") or os.getenv("PORTAL_AMHP_USER", "")
+        password = credentials.get("password") or os.getenv("PORTAL_AMHP_PASS", "")
+
+        headless = (
+            self.settings.playwright_headless
+            if headless_override is None
+            else headless_override
+        )
+        slow_mo = (
+            slow_mo_override
+            if slow_mo_override is not None
+            else (self.settings.browser_slow_mo_ms or 0)
+        )
+
+        amhp_url = ""
+        if target_url_override and "portal.amhp.com.br" in target_url_override:
+            amhp_url = target_url_override
+
+        codes = job.procedure_codes or route.procedure_codes or ["10101012"]
+        cid = str((job.metadata or {}).get("cid") or "")
+
+        connector = BennerWesConnector(
+            amhp_url=amhp_url or None,
+            username=username or None,
+            password=password or None,
+            headless=headless,
+            slow_mo=slow_mo,
+            downloads_dir=self.settings.downloads_dir,
+            screenshots_dir=self.settings.screenshots_dir,
+            dry_run=self.settings.automation_mode == "SHADOW",
+            record_video_dir=record_video_dir,
+            in_analysis_wait_seconds=self.settings.in_analysis_wait_seconds,
+            in_analysis_poll_interval_seconds=self.settings.in_analysis_poll_interval_seconds,
+        )
+
+        async with connector:
+            existing_auth = str(
+                (job.metadata or {}).get("existing_authorization") or job.guide_number or ""
+            ).strip()
+            if existing_auth:
+                # Reaproveita uma guia já autorizada (ex.: emitida manualmente
+                # ou em execução anterior) em vez de criar duplicidade.
+                dest = (
+                    Path(self.settings.downloads_dir)
+                    / "guias"
+                    / f"guia_{existing_auth}.pdf"
+                )
+                result = await connector.fetch_guide(existing_auth, dest)
+                result.setdefault("steps", [])
+                result["steps"] = list(result["steps"]) + [
+                    f"Guia existente reaproveitada: {existing_auth}"
+                ]
+            else:
+                result = await connector.authorize_consultation(
+                    card_number=job.card_number,
+                    patient_name=job.patient_name,
+                    cbo=job.doctor_cbo or self.DEFAULT_CBO,
+                    procedure_codes=list(codes),
+                    appointment_date=job.appointment_date,
+                    appointment_time=job.appointment_time or "09:00",
+                    appointment_type=job.appointment_type or "Consulta",
+                    cid=cid,
+                    reuse_existing=False,
+                )
+
+        status = str(result.get("status") or "FAILED").upper()
+        is_unstable = bool(result.get("portal_unstable"))
+        if is_unstable:
+            final_status = "PORTAL_UNSTABLE"
+        elif status == "AUTHORIZED":
+            final_status = "AUTHORIZED"
+        elif status == "DENIED":
+            final_status = "DENIED"
+        elif status == "DRY_RUN":
+            final_status = "AWAITING_HUMAN_2FA"
+        else:
+            final_status = "IN_ANALYSIS" if status != "FAILED" else "FAILED"
+
+        steps = [
+            {"step": idx + 1, "action": "deterministic", "thought": text}
+            for idx, text in enumerate(result.get("steps") or [])
+        ]
+        errors = result.get("errors") or []
+        denial_reason = result.get("denial_reason") or ("; ".join(errors) if errors else None)
+
+        return PortalExecutionResult(
+            final_status=final_status,  # type: ignore[arg-type]
+            portal_unstable=is_unstable,
+            guide_number=result.get("guide_number") or None,
+            auth_password=result.get("auth_password") or None,
+            validity_date=result.get("validity_date") or None,
+            authorization_date=(
+                datetime.now().strftime("%d/%m/%Y")
+                if final_status == "AUTHORIZED"
+                else None
+            ),
+            denial_reason=denial_reason,
+            pdf_local_path=result.get("pdf_path") or None,
+            screenshot_path=result.get("screenshot_path") or None,
+            steps_executed=steps,
+            ai_provider_used="benner-wes-deterministic",
+        )
+
+    async def _execute_maida_gdf(
+        self,
+        *,
+        job: GuideJob,
+        route: PortalRoute,
+        target_url_override: str | None = None,
+        portal_credentials_override: dict[str, str] | None = None,
+        headless_override: bool | None = None,
+        slow_mo_override: int | None = None,
+        record_video_dir: str | None = None,
+    ) -> PortalExecutionResult:
+        """Executa o fluxo determinístico do portal INAS — GDF Saúde (Maida Health)."""
+        credentials = portal_credentials_override or self._portal_credentials("gdf_saude")
+        username = credentials.get("username") or ""
+        password = credentials.get("password") or ""
+
+        headless = (
+            self.settings.playwright_headless
+            if headless_override is None
+            else headless_override
+        )
+        slow_mo = (
+            slow_mo_override
+            if slow_mo_override is not None
+            else (self.settings.browser_slow_mo_ms or 0)
+        )
+        login_url = None
+        if target_url_override and "maida.health" in target_url_override:
+            login_url = target_url_override
+
+        codes = job.procedure_codes or route.procedure_codes or ["10101012"]
+        cid = str((job.metadata or {}).get("cid") or "")
+
+        connector = MaidaGdfConnector(
+            login_url=login_url,
+            username=username or None,
+            password=password or None,
+            headless=headless,
+            slow_mo=slow_mo,
+            downloads_dir=self.settings.downloads_dir,
+            screenshots_dir=self.settings.screenshots_dir,
+            dry_run=self.settings.automation_mode == "SHADOW",
+            record_video_dir=record_video_dir,
+            in_analysis_wait_seconds=self.settings.in_analysis_wait_seconds,
+            in_analysis_poll_interval_seconds=self.settings.in_analysis_poll_interval_seconds,
+        )
+
+        async with connector:
+            result = await connector.authorize_consultation(
+                card_number=job.card_number,
+                patient_cpf=job.patient_cpf,
+                patient_name=job.patient_name,
+                doctor_name=job.doctor_name,
+                doctor_crm=job.doctor_crm,
+                cbo=job.doctor_cbo or self.DEFAULT_CBO,
+                specialty=job.specialty or "Ginecologia e Obstetrícia",
+                procedure_codes=list(codes),
+                appointment_date=job.appointment_date,
+                appointment_type=job.appointment_type or "Consulta",
+                cid=cid,
+            )
+
+        status = str(result.get("status") or "FAILED").upper()
+        is_unstable = bool(result.get("portal_unstable"))
+        if is_unstable:
+            final_status = "PORTAL_UNSTABLE"
+        elif status == "AUTHORIZED":
+            final_status = "AUTHORIZED"
+        elif status == "DENIED":
+            final_status = "DENIED"
+        elif status == "DRY_RUN":
+            final_status = "AWAITING_HUMAN_2FA"
+        else:
+            final_status = "IN_ANALYSIS" if status != "FAILED" else "FAILED"
+
+        steps = [
+            {"step": idx + 1, "action": "deterministic", "thought": text}
+            for idx, text in enumerate(result.get("steps") or [])
+        ]
+        errors = result.get("errors") or []
+        denial_reason = result.get("denial_reason") or ("; ".join(errors) if errors else None)
+
+        return PortalExecutionResult(
+            final_status=final_status,  # type: ignore[arg-type]
+            portal_unstable=is_unstable,
+            guide_number=result.get("guide_number") or None,
+            auth_password=result.get("auth_password") or None,
+            validity_date=result.get("validity_date") or None,
+            authorization_date=(
+                datetime.now().strftime("%d/%m/%Y")
+                if final_status == "AUTHORIZED"
+                else None
+            ),
+            denial_reason=denial_reason,
+            pdf_local_path=result.get("pdf_path") or None,
+            screenshot_path=result.get("screenshot_path") or None,
+            steps_executed=steps,
+            ai_provider_used="maida-gdf-deterministic",
+        )
+
+    def _igut_scraper(self, dry_run: bool = False) -> IgutWebScraper:
+        """Cria um IgutWebScraper com as configurações do tenant.
+
+        Estratégia de autenticação (em ordem de prioridade):
+        1. CDP: se IGUT_CDP_URL estiver no env (Chrome real com --remote-debugging-port)
+        2. storage_state: sessão salva de login manual anterior
+        3. Falha com instrução para gerar a sessão
+        """
+        storage_path = Path(self.settings.storage_state_dir) / f"{self.settings.tenant_slug}_igut.json"
+        cdp_url = os.getenv("IGUT_CDP_URL", "")
+        return IgutWebScraper(
+            base_url=self.settings.igut_web_url,
+            username=self.settings.igut_web_user,
+            password=self.settings.igut_web_pass,
+            storage_state_path=str(storage_path),
+            cdp_url=cdp_url or None,
+            headless=self.settings.playwright_headless,
+            slow_mo=self.settings.browser_slow_mo_ms or 300,
+            dry_run=dry_run,
+        )
+
+    async def igut_close_guide(
+        self,
+        job: GuideJob,
+        exec_result: PortalExecutionResult,
+        *,
+        dry_run: bool | None = None,
+    ) -> dict[str, Any]:
+        """Executa o fechamento da guia no iGUT Web após autorização no portal.
+
+        - Preenche 'Códigos e Guia' (Nº Guia, Senha, Validade, Data Autorização).
+        - Envia o PDF autorizado como arquivo do paciente.
+        - Altera o status da consulta para Autorizado.
+        """
+        # Em modo SHADOW nunca escreve; em AUTONOMOUS escreve de verdade
+        effective_dry = dry_run
+        if effective_dry is None:
+            effective_dry = self.settings.automation_mode == "SHADOW"
+
+        # Data de autorização: usa a do resultado ou hoje
+        auth_date = (
+            exec_result.authorization_date
+            or exec_result.validity_date
+            or datetime.now(timezone.utc).strftime("%d/%m/%Y")
+        )
+
+        # Data de agendamento DD/MM para o nome do arquivo
+        appt_ddmm = ""
+        if job.appointment_date:
+            try:
+                appt_ddmm = datetime.strptime(job.appointment_date[:10], "%Y-%m-%d").strftime("%d/%m")
+            except ValueError:
+                appt_ddmm = job.appointment_date[:5]
+
+        scraper = self._igut_scraper(dry_run=effective_dry)
+        try:
+            async with scraper:
+                close_result = await scraper.close_guide(
+                    appointment_id=job.igut_appointment_id,
+                    guide_number=exec_result.guide_number or "",
+                    auth_password=exec_result.auth_password or "",
+                    validity_date=exec_result.validity_date or "",
+                    authorization_date=auth_date,
+                    procedure_codes=job.procedure_codes or [],
+                    appointment_type=job.appointment_type or "Consulta",
+                    pdf_local_path=exec_result.pdf_local_path,
+                    doctor_name=job.doctor_name,
+                    appointment_date_ddmm=appt_ddmm,
+                )
+        except Exception as exc:
+            logger.error("Erro no fechamento iGUT (appt %s): %s", job.igut_appointment_id, exc)
+            close_result = {"success": False, "errors": [str(exc)]}
+
+        self.store.record_event(
+            job.id,
+            "IGUT_CLOSE_RESULT",
+            f"Fechamento iGUT: codigos_guia={close_result.get('codigos_guia_filled')}, "
+            f"pdf={close_result.get('pdf_uploaded')}, status={close_result.get('status_changed')}",
+            close_result,
+        )
+        return close_result
 
     async def recheck_in_analysis_jobs(
         self,
@@ -449,3 +1025,61 @@ class GuideOrchestrator:
             )
             results.append({"job_id": job.id, "new_status": res["job"]["status"]})
         return {"checked": len(results), "results": results}
+
+    async def retry_deferred_portal_jobs(
+        self,
+        *,
+        portal_key: str | None = None,
+        force_reset_breaker: bool = False,
+        target_url_override: str | None = None,
+        headless_override: bool | None = None,
+    ) -> dict[str, Any]:
+        """Reprocessa guias adiadas pelo Circuit Breaker após a janela de pausa (ou reset manual)."""
+        deferred = self.store.list_jobs(
+            tenant_slug=self.settings.tenant_slug,
+            status=GuideJobStatus.PORTAL_UNSTABLE_DEFERRED,
+            limit=200,
+        )
+        if portal_key:
+            deferred = [j for j in deferred if j.portal_key == portal_key]
+
+        if force_reset_breaker:
+            target_portals = {j.portal_key for j in deferred if j.portal_key}
+            if portal_key:
+                target_portals.add(portal_key)
+            for pkey in target_portals:
+                self.store.close_portal_breaker(self.settings.tenant_slug, pkey)
+
+        results: list[dict[str, Any]] = []
+        skipped_open_breaker = 0
+        for job in deferred:
+            if job.portal_key and self.store.is_portal_open(self.settings.tenant_slug, job.portal_key):
+                skipped_open_breaker += 1
+                results.append(
+                    {
+                        "job_id": job.id,
+                        "portal_key": job.portal_key,
+                        "new_status": job.status.value,
+                        "skipped": True,
+                    }
+                )
+                continue
+            res = await self.process_job(
+                job.id,
+                target_url_override=target_url_override,
+                headless_override=headless_override,
+            )
+            results.append(
+                {
+                    "job_id": job.id,
+                    "portal_key": job.portal_key,
+                    "new_status": res["job"]["status"],
+                    "skipped": False,
+                }
+            )
+        return {
+            "total_deferred": len(deferred),
+            "retried": sum(1 for r in results if not r["skipped"]),
+            "skipped_open_breaker": skipped_open_breaker,
+            "results": results,
+        }

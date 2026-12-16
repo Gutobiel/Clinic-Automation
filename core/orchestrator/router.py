@@ -4,6 +4,7 @@ import unicodedata
 from typing import Any
 
 from core.config.settings import TenantPack
+from core.domain.medical_order_policy import MedicalOrderPolicy
 from core.domain.models import PortalRoute
 
 
@@ -20,6 +21,7 @@ class PortalRouter:
 
     def __init__(self, tenant_pack: TenantPack) -> None:
         self.pack = tenant_pack
+        self.medical_order_policy = MedicalOrderPolicy.from_tenant_config(tenant_pack.config)
 
     def resolve(
         self,
@@ -71,17 +73,42 @@ class PortalRouter:
         max_items = int(matched_portal_cfg.get("max_items_per_guide") or 10)
         batches = [codes[i : i + max_items] for i in range(0, len(codes), max_items)] if codes else [[]]
 
-        url = (
-            matched_portal_cfg.get("sp_sadt_url")
-            or matched_portal_cfg.get("consult_url")
-            or matched_portal_cfg.get("auth_request_url")
-            or matched_portal_cfg.get("request_url")
-            or matched_portal_cfg.get("base_url")
-            or matched_portal_cfg.get("login_url")
-            or ""
+        order_decision = self.medical_order_policy.evaluate(
+            specialty=specialty,
+            appointment_type=appointment_type,
+            procedure_codes=codes,
         )
+        is_exam = order_decision.rule_id == "exame"
 
-        is_exam = any(k in _norm(appointment_type) for k in ("ECOGRAFIA", "EXAME", "ULTRASSOM", "MORFOLOG", "DOPPLER", "CARDIO", "PROCEDIMENTO"))
+        # Tipo de guia: consulta simples = "Consulta"; exames, terapias/sessões e
+        # solicitações com múltiplos procedimentos = "SP/SADT".
+        appt_norm = _norm(appointment_type)
+        is_therapy_or_session = any(
+            k in appt_norm
+            for k in ("SESSAO", "LASER", "TERAPIA", "FISIOTERAPIA", "PSICOTERAPIA", "FONOTERAPIA")
+        )
+        guide_type = "SP/SADT" if (is_exam or is_therapy_or_session or len(codes) > 1) else "Consulta"
+
+        if guide_type == "Consulta":
+            url = (
+                matched_portal_cfg.get("consult_url")
+                or matched_portal_cfg.get("sp_sadt_url")
+                or matched_portal_cfg.get("auth_request_url")
+                or matched_portal_cfg.get("request_url")
+                or matched_portal_cfg.get("base_url")
+                or matched_portal_cfg.get("login_url")
+                or ""
+            )
+        else:
+            url = (
+                matched_portal_cfg.get("sp_sadt_url")
+                or matched_portal_cfg.get("consult_url")
+                or matched_portal_cfg.get("auth_request_url")
+                or matched_portal_cfg.get("request_url")
+                or matched_portal_cfg.get("base_url")
+                or matched_portal_cfg.get("login_url")
+                or ""
+            )
 
         return PortalRoute(
             portal_key=matched_portal_key,
@@ -94,9 +121,10 @@ class PortalRouter:
             wes_mode=matched_portal_cfg.get("wes_mode"),
             procedure_codes=codes,
             procedure_batches=batches,
-            requires_medical_order_attachment=bool(
-                matched_portal_cfg.get("requires_medical_order_attachment", False) or is_exam
-            ),
+            requires_medical_order_attachment=order_decision.required,
+            medical_order_reason=order_decision.reason,
+            guide_type=guide_type,
+            flow_hint=self.pack.portal_flows.get(matched_portal_key),
             requires_capture_and_execute_step=bool(
                 matched_portal_cfg.get("requires_capture_and_execute_step", False)
             ),

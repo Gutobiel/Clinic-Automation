@@ -179,6 +179,31 @@ class GoogleDriveConnector:
                     return f
         return None
 
+    async def ensure_patient_folder(
+        self,
+        *,
+        cpf: str = "",
+        phone: str = "",
+        name: str = "",
+        root_folder_id: str | None = None,
+    ) -> str | None:
+        """Localiza a pasta do paciente no Drive ou cria uma nova se ainda não existir."""
+        existing = await self.find_patient_folder(
+            cpf=cpf,
+            phone=phone,
+            name=name,
+            root_folder_id=root_folder_id,
+        )
+        if existing and existing.get("id"):
+            return str(existing["id"])
+        parent_id = root_folder_id or self.settings.google_drive_root_folder_id
+        if not parent_id:
+            return None
+        clean_name = " ".join(str(name or "Paciente").strip().split())
+        cpf_digits = _only_digits(cpf)
+        folder_name = f"{clean_name} - {cpf_digits}" if cpf_digits else clean_name
+        return await self.ensure_subfolder(parent_id, folder_name)
+
     async def ensure_subfolder(self, parent_folder_id: str, subfolder_name: str) -> str:
         safe_name = subfolder_name.replace("'", "\\'")
         found = await self._list_files(

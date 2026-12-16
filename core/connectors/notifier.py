@@ -104,6 +104,37 @@ class ClinicNotifier:
         )
         return await self.send(msg, event_type="needs_human_2fa", metadata={"job_id": job.id})
 
+    async def notify_portal_circuit_opened(
+        self,
+        *,
+        portal_key: str,
+        display_name: str,
+        reason: str,
+        cooldown_until: str,
+        screenshot_path: str | None = None,
+        deferred_count: int = 0,
+    ) -> dict[str, Any]:
+        msg = (
+            f"⚡ *CIRCUIT BREAKER ABERTO — PORTAL INSTÁVEL ({display_name})*\n"
+            f"Portal: `{portal_key}`\n"
+            f"Motivo: {reason}\n"
+            f"Tentativas pausadas: *{deferred_count}* guia(s) adiadas até `{cooldown_until}`.\n"
+            f"Screenshot de evidência: `{screenshot_path or 'Não capturado'}`\n"
+            f"Os demais convênios continuam operando normalmente; o sistema tentará novamente após a janela de pausa."
+        )
+        return await self.send(
+            msg,
+            event_type="portal_circuit_opened",
+            metadata={
+                "portal_key": portal_key,
+                "display_name": display_name,
+                "reason": reason,
+                "cooldown_until": cooldown_until,
+                "screenshot_path": screenshot_path,
+                "deferred_count": deferred_count,
+            },
+        )
+
     async def notify_daily_summary(self, tenant_slug: str, date_iso: str, counts: dict[str, int]) -> dict[str, Any]:
         total = sum(counts.values())
         lines = [
@@ -113,6 +144,7 @@ class ClinicNotifier:
             f"• Em Análise (monitoradas): {counts.get('IN_ANALYSIS', 0)}",
             f"• Bloqueadas Anti-Glosa: {counts.get('BLOCKED_MISSING_DOCS', 0)}",
             f"• Negadas: {counts.get('DENIED', 0)}",
+            f"• Adiados (instabilidade do portal): {counts.get('PORTAL_UNSTABLE_DEFERRED', 0)}",
             f"• Aguardando 2FA/Humano: {counts.get('AWAITING_HUMAN_2FA', 0)}",
         ]
         return await self.send("\n".join(lines), event_type="daily_summary", metadata={"counts": counts})

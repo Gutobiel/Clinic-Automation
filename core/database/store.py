@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +73,20 @@ class JobStore:
                     payload_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(job_id) REFERENCES guide_jobs(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS portal_circuit_breakers (
+                    tenant_slug TEXT NOT NULL,
+                    portal_key TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'CLOSED',
+                    opened_at TEXT,
+                    cooldown_until TEXT,
+                    reason TEXT NOT NULL DEFAULT '',
+                    screenshot_path TEXT,
+                    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                    notified_at TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_slug, portal_key)
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_jobs_tenant_status
@@ -299,3 +313,221 @@ class JobStore:
                 params,
             ).fetchall()
             return {r["status"]: int(r["qtd"]) for r in rows}
+
+    # ------------------------------------------------------------------
+    # Circuit Breaker por portal/convênio
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _compute_cooldown_until(
+        now: datetime,
+        cooldown_hours: float,
+        pause_until_next_day: bool,
+    ) -> datetime:
+        ref = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        if pause_until_next_day:
+            brt = timezone(timedelta(hours=-3))
+            local_now = ref.astimezone(brt)
+            next_morning = (local_now + timedelta(days=1)).replace(
+                hour=7, minute=0, second=0, microsecond=0
+            )
+            return next_morning.astimezone(timezone.utc)
+        return ref + timedelta(hours=max(cooldown_hours, 0.05))
+
+    @staticmethod
+    def _row_to_breaker(row: sqlite3.Row, ref_now: datetime) -> dict[str, Any]:
+        cooldown_raw = row["cooldown_until"]
+        is_open = False
+        if row["state"] == "OPEN" and cooldown_raw:
+            try:
+                dt = datetime.fromisoformat(cooldown_raw)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                is_open = dt > ref_now
+            except ValueError:
+                is_open = False
+        return {
+            "tenant_slug": row["tenant_slug"],
+            "portal_key": row["portal_key"],
+            "state": row["state"],
+            "opened_at": row["opened_at"],
+            "cooldown_until": cooldown_raw,
+            "reason": row["reason"],
+            "screenshot_path": row["screenshot_path"],
+            "consecutive_failures": int(row["consecutive_failures"] or 0),
+            "notified_at": row["notified_at"],
+            "updated_at": row["updated_at"],
+            "is_open": is_open,
+        }
+
+    def get_portal_breaker(
+        self,
+        tenant_slug: str,
+        portal_key: str,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM portal_circuit_breakers WHERE tenant_slug = ? AND portal_key = ?",
+                (tenant_slug, portal_key),
+            ).fetchone()
+            return self._row_to_breaker(row, ref_now) if row else None
+
+    def is_portal_open(
+        self,
+        tenant_slug: str,
+        portal_key: str,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        breaker = self.get_portal_breaker(tenant_slug, portal_key, now=now)
+        return breaker if (breaker and breaker["is_open"]) else None
+
+    def open_portal_breaker(
+        self,
+        tenant_slug: str,
+        portal_key: str,
+        *,
+        reason: str,
+        cooldown_hours: float = 4.0,
+        pause_until_next_day: bool = False,
+        screenshot_path: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+        now_iso = ref_now.isoformat()
+        cooldown_iso = self._compute_cooldown_until(
+            ref_now, cooldown_hours, pause_until_next_day
+        ).isoformat()
+
+        existing = self.get_portal_breaker(tenant_slug, portal_key, now=ref_now)
+        already_open = bool(existing and existing["is_open"])
+        consecutive = int((existing["consecutive_failures"] if existing else 0) + 1)
+        opened_at = (
+            existing["opened_at"]
+            if (already_open and existing and existing.get("opened_at"))
+            else now_iso
+        )
+        notified_at = (
+            existing["notified_at"]
+            if (already_open and existing and existing.get("notified_at"))
+            else now_iso
+        )
+        effective_shot = screenshot_path or (existing.get("screenshot_path") if existing else None)
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO portal_circuit_breakers (
+                    tenant_slug, portal_key, state, opened_at, cooldown_until,
+                    reason, screenshot_path, consecutive_failures, notified_at, updated_at
+                ) VALUES (?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_slug, portal_key) DO UPDATE SET
+                    state = 'OPEN',
+                    opened_at = excluded.opened_at,
+                    cooldown_until = excluded.cooldown_until,
+                    reason = excluded.reason,
+                    screenshot_path = COALESCE(excluded.screenshot_path, portal_circuit_breakers.screenshot_path),
+                    consecutive_failures = excluded.consecutive_failures,
+                    notified_at = excluded.notified_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    tenant_slug,
+                    portal_key,
+                    opened_at,
+                    cooldown_iso,
+                    reason,
+                    effective_shot,
+                    consecutive,
+                    notified_at,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM portal_circuit_breakers WHERE tenant_slug = ? AND portal_key = ?",
+                (tenant_slug, portal_key),
+            ).fetchone()
+        return {
+            "already_open": already_open,
+            "breaker": self._row_to_breaker(row, ref_now),
+        }
+
+    def close_portal_breaker(self, tenant_slug: str, portal_key: str) -> None:
+        now_iso = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE portal_circuit_breakers
+                SET state = 'CLOSED',
+                    consecutive_failures = 0,
+                    cooldown_until = NULL,
+                    notified_at = NULL,
+                    updated_at = ?
+                WHERE tenant_slug = ? AND portal_key = ?
+                """,
+                (now_iso, tenant_slug, portal_key),
+            )
+
+    def list_portal_breakers(
+        self,
+        tenant_slug: str,
+        *,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM portal_circuit_breakers WHERE tenant_slug = ? ORDER BY portal_key ASC",
+                (tenant_slug,),
+            ).fetchall()
+            return [self._row_to_breaker(r, ref_now) for r in rows]
+
+    def defer_pending_jobs_for_portal(
+        self,
+        tenant_slug: str,
+        portal_key: str,
+        *,
+        reason: str,
+        retry_after: str,
+        exclude_job_id: str | None = None,
+    ) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM guide_jobs
+                WHERE tenant_slug = ? AND portal_key = ?
+                  AND status IN ('DISCOVERED', 'READY_FOR_PORTAL')
+                """,
+                (tenant_slug, portal_key),
+            ).fetchall()
+        deferred_ids: list[str] = []
+        for r in rows:
+            jid = str(r["id"])
+            if exclude_job_id and jid == exclude_job_id:
+                continue
+            self.update_job(
+                jid,
+                status=GuideJobStatus.PORTAL_UNSTABLE_DEFERRED,
+                denial_reason=reason,
+                metadata_patch={
+                    "deferred_by_circuit_breaker": True,
+                    "retry_after": retry_after,
+                },
+            )
+            self.record_event(
+                jid,
+                "PORTAL_CIRCUIT_BREAKER_DEFERRED",
+                f"Job adiado automaticamente: portal '{portal_key}' em instabilidade até {retry_after}.",
+                {"portal_key": portal_key, "reason": reason, "retry_after": retry_after},
+            )
+            deferred_ids.append(jid)
+        return deferred_ids
