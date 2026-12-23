@@ -1,38 +1,112 @@
-<!doctype html><meta charset="utf-8"><title>Réplica do iGUT (feita a partir do vídeo)</title>
-<div>iGUT Clínicas <span>MARCONDES.JUNIOR</span> <a onclick="show('emerg')">Emergência</a></div>
-<div id="emerg" hidden><input placeholder="Buscar paciente..." oninput="sug.hidden=this.value.length<5">
-<ul id="sug" hidden><li onclick="show('ficha')">PACIENTE TESTE SILVA|111.111.111-11|1|PARTICULAR</li>
-<li onclick="show('ficha')">PACIENTE TESTE SILVA|529.982.247-25|2|PARTICULAR</li></ul></div>
-<div id="ficha" hidden><a onclick="pop.hidden=false">Consulta</a>
-<div id="pop" hidden><select><option value="1">Unidade Asa Sul</option><option value="2">Unidade Asa Norte</option></select>
-<button onclick="pop.hidden=true;OPEN?aviso.hidden=false:show('cons')">Enviar</button></div>
-<div id="aviso" hidden><button onclick="show('cons')">Continuar Consulta</button><button onclick="window.novo=1;show('cons')">Iniciar Novo Atendimento</button></div></div>
-<div id="cons" hidden><p>PACIENTE TESTE SILVA</p><p>Prontuário: 2 Atendimento: 9 Data: <span id="dt"></span></p>
-<a>Triagem</a> <a onclick="tab('rel')">Relatorio</a> <a onclick="tab('ex')">Exames</a>
-<button onclick="window.finalizou=1">Finalizar</button><button onclick="window.salvou=1">Salvar Exames</button><button onclick="window.salvou=1">Salvar Relatorio Medico</button>
-<div id="ex" hidden><select><option>PARTICULAR</option></select><select><option>ELETIVA</option></select>
-<input placeholder="CID-10"><input placeholder="CID-10"><input placeholder="CID-10"><textarea id="obs" placeholder="Obs - Motivo - Relatório - Outros"></textarea>
-<div id="g"></div><div id="s"></div><div id="e"></div></div>
-<div id="rel" hidden><iframe class="cke_wysiwyg_frame" srcdoc="<body contenteditable></body>"></iframe>
-<input placeholder="Filtre e escolha um modelo" oninput="models(this.value)"><ul id="m"></ul></div></div>
+<!doctype html><html lang="pt-br"><meta charset="utf-8"><title>Réplica do iGUT (feita a partir do vídeo)</title>
+<!-- Cópia simples das telas do vídeo de 23/12/2026, com paciente inventada. Não é o iGUT.
+     Os subgrupos de Obstetrícia, Ginecologia e Cardiologia não aparecem no vídeo: os nomes vêm do documento.
+     Cada palavra no endereço (?aberta, ?icones, ?semcid...) liga uma situação para os testes. -->
+<style>
+[hidden]{display:none!important} body{margin:0;font:13px sans-serif} #topo{height:40px;display:flex;gap:14px}
+.pop{position:fixed;top:140px;left:260px;padding:16px;background:#fff;border:1px solid #888;z-index:9} .pop button{text-transform:uppercase}
+.ace{position:absolute;opacity:0;width:18px;height:18px;margin:0;z-index:2} .lbl::before{content:"[ ] "} .ace:checked+.lbl::before{content:"[x] "}
+i{display:inline-block;width:12px;height:12px;background:#aaa} .colunas{display:flex;gap:24px} ul{list-style:none;margin:0;padding:0}
+</style>
+<div id="topo"><b>iGUT</b> Clínicas <div><a id="login" href="#">MARCONDES.JUNIOR<small id="cargo"></small></a><br>NOVAGESTA - MEDIC...</div>
+<a href="#s1" title="Consultório"><i></i><span class="txt"> Consultório</span></a>
+<a href="#s2" title="Emergência" onclick="tela('emerg')"><i></i><span class="txt"> Emergência</span></a>
+<a href="#s5" title="Prontuário"><i></i><span class="txt"> Prontuário</span></a></div>
+
+<div id="inicio"><h3>Consultório</h3><table><tr><td>09:00</td><td>OUTRA PACIENTE</td><td>Consulta</td></tr></table></div>
+
+<div id="emerg" hidden><input placeholder="Buscar paciente..." oninput="buscar(this.value)"><ul id="sug"></ul></div>
+
+<div id="ficha" hidden><a>Voltar para Emergência</a> <a>Ver Prontuario</a> <a>Novo Pós-OP</a> <a>Novo Pré-OP</a> <a>Nova Visita Hospitalar</a>
+<span class="btn-group"><a onclick="unidade.hidden=false"><i></i> Consulta</a><button><span class="caret"></span></button></span>
+<h2 id="fnome"></h2><p><b>Dt. Nasc.:</b> 01/01/1990 <b>CPF:</b> <span id="fcpf"></span></p><p><b>Conv.:</b> <span id="fconv"></span> <b>Carteirinha:</b> <b>SUS:</b></p></div>
+
+<div id="unidade" class="pop" hidden><b>Atendimento de Emergência</b><p>Selecione a Unidade:</p>
+<select id="uni"><option value="">Selecione</option><option value="1">Unidade Asa Sul</option><option value="2">Unidade Asa Norte</option></select>
+<button onclick="enviar()">Enviar</button><button onclick="unidade.hidden=true">Cancelar</button></div>
+<div id="aviso" class="pop" hidden><b>Atenção</b><p>Existe uma consulta aberta para este paciente.</p>
+<button onclick="aviso.hidden=true;consulta()">Continuar Consulta</button><button onclick="window.novo=1;aviso.hidden=true;consulta()">Iniciar Novo Atendimento</button><button>Cancelar</button></div>
+
+<div id="cons" hidden><h2><i></i> <span id="cnome"></span></h2><div><span id="cconv"></span> | Tipo:</div>
+<div><b>Prontuário:</b> <span id="cpront"></span> <b>Atendimento:</b> 9 <b>Data:</b> <span id="dt"></span> <b>Estado Civil:</b> SOLTEIRO(A)</div>
+<p><button>Voltar</button> <button>Enviar Arquivos</button> <button onclick="window.finalizou=1">Finalizar</button> <button id="salvar" onclick="salvar()">Salvo automaticamente</button></p>
+<div><a onclick="aba('pront')">Prontuário</a> <a>Anamnese</a> <a>Triagem</a> <a>Receituarios</a> <a onclick="aba('rel')"><i></i> Relatorio</a> <a>Laudo</a> <a>Relatorio PRE-OP</a> <a onclick="aba('ex')"><i></i> Exames</a> <a>Atestado</a></div>
+
+<div id="pront"><p><b>E-mail:</b> teste@exemplo.com</p><p><b>CPF:</b> <span id="ccpf"></span></p><table><tr><td>9/10/2026</td><td>EMERGENCIA</td></tr></table></div>
+
+<div id="ex" class="colunas" hidden><div id="hex"></div><div>
+<select id="econv"></select><select><option id="carater"></option></select>
+<input placeholder="CID-10" id="cid1"><input placeholder="CID-10"><input placeholder="CID-10"><input placeholder="Nome do acompanhante ou Nome do(a) esposo(a)"><input placeholder="Data Alternativa">
+<br><textarea id="obs" placeholder="Obs - Motivo - Relatório - Outros"></textarea><p>Nota: Clique para expandir.</p>
+<div class="colunas"><ul id="g"></ul><ul id="s"></ul><div id="e"><select><option>Transferrina</option></select></div></div>
+<textarea placeholder="Outros Exames Laboratoriais"></textarea><textarea placeholder="Outros Exames"></textarea></div></div>
+
+<div id="rel" class="colunas" hidden><div><button>Visualizar todos</button><p>Relatório Médico</p><div id="hrel"></div></div>
+<div><iframe class="cke_wysiwyg_frame" srcdoc="<body contenteditable><p><br></p></body>"></iframe>
+<br><input id="novomodelo" placeholder="Dê um nome e torne este relatório um novo modelo"><p><b>Modelo Escolhido: <span id="escolhido"></span></b></p><label>Impressão Horizontal? <input type="checkbox"></label></div>
+<div><select><option>Selecione a Categoria</option></select><br><input placeholder="Filtre e escolha um modelo" oninput="setTimeout(() => modelos(this.value), 200)"><ul id="m"></ul></div></div></div>
+
 <script>
-const OPEN = location.search.includes('aberta');
-const T = {Ecografia:{'SEM CATEGORIA':[['TRIAGEM','OXIMETRIA NÃO INVASIVA'],'R06.0'],
- 'COMBO GINECOLOGICO':[['ECOGRAFIA DE ABDOME TOTAL','ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA','ECOGRAFIA MAMÁRIA BILATERAL','ECOGRAFIA AXILAR BILATERAL'],'Z01.4'],
- 'ECOGRAFIA TRANSVAGINAL':[['ECOGRAFIA TRANSVAGINAL'],'Z01.4'],
- 'MORFOLÓGICA DO I TRIMESTRE':[['OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO','DOPPLER ISOLADO DE ÓRGÃOS (ARTÉRIAS UTERINAS)'],'Z34']},
- GINECOLOGIA:{'COLETA DE PREVENTIVO':[['COLETA DE MATERIAL CÉRVICO-VAGINAL'],'Z01.4']}};
-const M = {'Pedido nutri':'SOLICITO: Acompanhamento Nutricional CID: E63.9','Pedido nutri ':'SOLICITO: Acompanhamento Nutricional CID: E63.9','PEDIDO NUTRI (PLENUM)':'OUTRO','SESSÃO FONO':'SOLICITO: Sessão CID: P925   , N 640'};
-const show = id => ['emerg','ficha','cons'].forEach(x => document.getElementById(x).hidden = x !== id);
-const tab = id => ['ex','rel'].forEach(x => document.getElementById(x).hidden = x !== id);
+const Q = new URLSearchParams(location.search), liga = k => Q.has(k), el = id => document.getElementById(id);
+const CONV = Q.get('convenio') || 'PARTICULAR';
+const PACIENTES = [['PACIENTE TESTE SILVA','111.111.111-11','1'], ['PACIENTE TESTE SILVA','529.982.247-25','2'], ['PACIENTE TESTE SILVA','123.456.789-0','3']];
+if (liga('dobrado')) PACIENTES.push(['PACIENTE TESTE SILVA','529.982.247-25','4']);
+if (liga('outronome')) PACIENTES[1][0] = 'PACIENTE TESTE SOUZA';
+const T = {'Todos Exames':{},
+ 'Obstetrícia':{'CARDIOTOCOGRAFIA ANTEPARTO':[['IC: AVALIAR VITALIDADE FETAL'],'Z34'],'PREVENTIVO':[['CITOLOGIA ONCÓTICA'],'Z34']},
+ 'PEDIATRIA':{},
+ 'GINECOLOGIA':{'COLETA DE PREVENTIVO':[['COLETA DE MATERIAL CÉRVICO-VAGINAL'],'Z01.4'],'PREVENTIVO':[['CITOLOGIA ONCÓTICA'],'Z01.4'],'MAMOGRAFIA DIGITAL BILATERAL':[['MAMOGRAFIA DIGITAL BILATERAL'],'Z01.4']},
+ 'Ecografia':{'SEM CATEGORIA':[['TRIAGEM','OXIMETRIA NÃO INVASIVA'],'R06.0'],'ECOGRAFIA TRANSVAGINAL':[['ECOGRAFIA TRANSVAGINAL'],'Z01.4'],
+  'COMBO GINECOLOGICO':[['ECOGRAFIA DE ABDOME TOTAL','ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA','ECOGRAFIA MAMÁRIA BILATERAL','ECOGRAFIA AXILAR BILATERAL','ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA','ECOGRAFIA DE ARTÉRIAS CARÓTIDAS E VERTEBRAIS COM DOPPLERFLUXOMETRIA'],'Z01.4'],
+  'MORFOLÓGICA DO I TRIMESTRE':[['OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO','DOPPLER ISOLADO DE ÓRGÃOS (ARTÉRIAS UTERINAS)'],'Z34'],
+  'MORFOLÓGICA DO II TRIMESTRE':[['ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE'],'Z34'],'ECOCARDIOGRAMA FETAL':[['ECOCARDIOGRAMA FETAL'],'Z34'],
+  'ENDOVAGINAL':[['OBSTÉTRICA DO I TRIMESTRE ENDOVAGINAL'],'Z34'],'OBSTÉTRICA COM DOPPLERFLUXOMETRIA':[['OBSTÉTRICA COM DOPPLERFLUXOMETRIA'],'Z34'],
+  'OBSTÉTRICA SIMPLES + TRANSVAGINAL':[['ECOGRAFIA OBSTÉTRICA SIMPLES','ECOGRAFIA TRANSVAGINAL'],'Z34']},
+ 'Cardiologia':{'MAPA E HOLTER':[['HOLTER 24H','MONITORIZAÇÃO MAPA'].concat(liga('doismapas') ? ['MAPA INFANTIL'] : []),'I10'],'CARDIOLÓGICOS':[['DOPPLER DAS CARÓTIDAS'],'I10']},
+ 'EXAME LAB HOMEM':{},'EXAME LAB MULHER':{}};
+const NUTRI = 'SOLICITO:\n- Acompanhamento Nutricional\n- Avaliação da Composição Corporal por Bioimpedância\nCID: E63.9';
+const M = [['Pedido nutri',NUTRI],['Pedido nutri',NUTRI],['PEDIDO NUTRI (PLENUM)','OUTRO CONVÊNIO CID: E63.9'],['Rotina para nutricionista','LISTA DE EXAMES'],
+ ['SESSÃO FONO','SOLICITO:\n-Sessão Individual Ambulatorial De Fonoaudiologia\nCID: P925   , N 640' + (liga('cidextra') ? ' , F41' : '')],['Consulta fono','CONSULTA'],['Relatório fono','NOME DE OUTRA PESSOA'],
+ ['Relatório Clínico Fisioterapeutico','Justificativa clínica: assoalho pélvico.\nPaciente realizará 4 sessões.\nCID: N80.0 / R10.2'],['Relatório clínico – fisioterapia pélvica','NOME DE OUTRA PESSOA'],['Fisioterapia pélvica','NOME DE OUTRA PESSOA'],
+ ['Encaminho paciente para acompanhamento com psicólogo','Encaminho paciente para acompanhamento com psicólogo\n1- Sessão de terapia ——— 10 sessões' + (liga('lacuna') ? '\nInício em ____/____' : '') + '\nCID: F41'],
+ ['ECOGRAFIA TRANSVAGINAL','OUTRO'],['LIBERAÇÃO PARA ATIVIDADE FÍSICA NA GESTAÇÃO','PROIBIDO']];
+if (liga('fonodobrado')) M.push(['SESSÃO FONO','OUTRO TEXTO CID: P925 , N 640']);
+
+const tela = id => ['inicio','emerg','ficha','cons'].forEach(x => el(x).hidden = x !== id);
 const strip = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-dt.textContent = location.search.includes('antiga') ? '01/01/2020' : new Date().toLocaleDateString('pt-BR');
-const on = {};
-const add = (p, tag, t, f) => { const x = document.createElement(tag); x.textContent = t; x.onclick = f; p.append(x); return x; };
-for (const gr in T) add(g,'a',gr,() => { s.innerHTML=''; e.innerHTML=''; for (const su in T[gr]) add(s,'a',su,() => setTimeout(() => exams(T[gr][su]),300)); });
-function exams([list, cid]) { e.innerHTML='';
- const row = (t, f) => { const d = add(e,'div',''); const l = add(d,'label',t); const c = document.createElement('input'); c.type='checkbox'; c.onchange=()=>f(c); l.prepend(c); return c; };
- const boxes = []; row('Selecionar/Desmarcar Todos', c => { boxes.forEach(b => b.checked=c.checked); obs.value += (obs.value?' ':'')+'CID: '+cid; });
- list.forEach(t => boxes.push(row(t, c => { if (c.checked) obs.value += (obs.value?' ':'')+'CID: '+cid; }))); }
-function models(q) { m.innerHTML=''; for (const k in M) if (strip(k).includes(strip(q))) add(m,'li',k,() => document.querySelector('iframe').contentDocument.body.textContent = M[k]); }
-</script>
+const novo = (pai, tag, texto, f) => { const x = document.createElement(tag); x.textContent = texto; if (f) x.onclick = f; pai.append(x); return x; };
+const hoje = new Date(), dois = n => String(n).padStart(2,'0'), HOJE = `${dois(hoje.getDate())}/${dois(hoje.getMonth()+1)}/${hoje.getFullYear()}`;
+let atual = null, trocas = 0;
+if (liga('icones')) document.querySelectorAll('.txt').forEach(x => x.remove());
+if (liga('login')) login.firstChild.data = Q.get('login');
+carater.textContent = liga('urgencia') ? 'URGÊNCIA' : 'ELETIVA';
+if (liga('comecado')) obs.value = 'CID: Z34';
+if (liga('relcomecado')) document.querySelector('iframe').srcdoc = '<body contenteditable>Rascunho</body>';
+if (liga('outrosexames')) document.querySelector('[placeholder="Outros Exames"]').value = 'RX DE TÓRAX';
+
+function buscar(q) { sug.innerHTML = ''; if (q.length < 5) return;
+ PACIENTES.filter(p => strip(p[0]).startsWith(strip(q).slice(0, 14))).forEach(p => { const li = novo(sug, 'li', '');
+  const a = novo(li, 'a', '', () => { sug.innerHTML = ''; abreFicha(p); }); novo(a, 'b', p[0].slice(0, 9)); a.append(`${p[0].slice(9)}|${p[1]}|${p[2]}|77|${CONV}||(61)90000-0000`); }); }
+function abreFicha(p) { atual = p; fnome.textContent = p[0]; fcpf.textContent = liga('fichaerrada') ? '111.111.111-11' : p[1]; fconv.textContent = CONV; tela('ficha'); }
+function enviar() { if (uni.selectedOptions[0].text !== 'Unidade Asa Norte') window.unidadeErrada = 1; unidade.hidden = true;
+ if (liga('aberta')) { tela('inicio'); setTimeout(() => aviso.hidden = false, 400); } else setTimeout(consulta, 200); }
+function consulta() { const p = liga('outra') ? PACIENTES[0] : atual; cnome.textContent = p[0]; cpront.textContent = p[2]; ccpf.textContent = p[1];
+ cconv.textContent = Q.get('convconsulta') || CONV; novo(econv, 'option', Q.get('convexame') || CONV);
+ dt.textContent = liga('antiga') ? '1/1/2020' : `${hoje.getDate()}/${hoje.getMonth()+1}/${hoje.getFullYear()}`;
+ historico(hex, ['07/08/2020'].concat(liga('jatem') ? [HOJE] : [])); historico(hrel, ['13/08/2020']); tela('cons'); aba('pront'); }
+const historico = (pai, datas) => datas.forEach(d => { const x = novo(pai, 'div', ''); novo(x, 'a', d); novo(x, 'button', '▾'); });
+function aba(id) { ['pront','ex','rel'].forEach(x => el(x).hidden = x !== id); el('salvar').textContent = {pront:'Salvo automaticamente',ex:'Salvar Exames',rel:'Salvar Relatorio Medico'}[id]; }
+function salvar() { window.salvou = 1; if (!el('ex').hidden) historico(hex, [HOJE]); if (!el('rel').hidden) historico(hrel, [HOJE]); }
+
+const marcados = {}, poeCid = cid => { if (!liga('semcid')) obs.value += (obs.value ? ' ' : '') + 'CID: ' + (Q.get('cidtrocado') || cid); };
+for (const gr in T) novo(g, 'li', '').append(novo(g, 'a', gr, () => { s.innerHTML = '';
+ for (const su in T[gr]) { const li = novo(s, 'li', ''); li.append(novo(li, 'a', su, () => setTimeout(() => exames(gr, su), 300))); } }));
+function exames(gr, su) { const [lista, cid] = T[gr][su], k = marcados[gr + su] ||= {}; e.innerHTML = '';
+ if (liga('desmarca') && trocas++) for (const x in marcados) for (const y in marcados[x]) delete marcados[x][y];
+ const linha = (t, f) => { const l = novo(novo(e, 'div', ''), 'label', ''), c = novo(l, 'input', ''); c.type = 'checkbox'; c.className = 'ace'; c.onchange = () => f(c); novo(l, 'span', ' ' + t).className = 'lbl'; return c; };
+ const caixas = {}; linha('Selecionar/Desmarcar Todos', c => { for (const t in caixas) { caixas[t].checked = c.checked; k[t] = c.checked; } if (c.checked) poeCid(cid); });
+ lista.forEach(t => { caixas[t] = linha(t, c => { k[t] = c.checked; if (c.checked) poeCid(cid); }); caixas[t].checked = !!k[t]; }); }
+function modelos(q) { m.innerHTML = ''; M.filter(([n]) => strip(n).includes(strip(q))).forEach(([n, texto]) => { const li = novo(m, 'li', ''); novo(li, 'i', ''); novo(li, 'a', n, () => setTimeout(() => {
+  escolhido.textContent = liga('modeloerrado') ? 'Relatório fono' : n; document.querySelector('iframe').contentDocument.body.innerText = texto; }, 200)); }); }
+modelos('');
+</script></html>

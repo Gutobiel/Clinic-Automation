@@ -1,7 +1,8 @@
 """Decide qual pedido médico preparar no iGUT para cada agendamento.
 
 As regras ficam em `tenants/<clinica>/medical_orders.json`. Nada é adivinhado:
-quando a agenda não diz com clareza o que pedir, a decisão é CONFERIR.
+uma regra só vale quando explica todas as palavras do agendamento. Palavra
+desconhecida, dois pedidos possíveis ou dado faltando viram CONFERIR.
 """
 from __future__ import annotations
 
@@ -17,6 +18,9 @@ PREPARAR = "PREPARAR"
 CONFERIR = "CONFERIR"
 PULAR = "PULAR"
 
+_TRIMESTRES = {"PRIMEIRO": 1, "SEGUNDO": 2, "TERCEIRO": 3, "I": 1, "II": 2, "III": 3, "1": 1, "2": 2, "3": 3}
+_AVISO_GESTANTE = "Se a paciente for gestante, o certo é Obstetrícia > Preventivo (CID Z34)."
+
 
 @dataclass
 class ExamItem:
@@ -24,6 +28,9 @@ class ExamItem:
     subgrupo: str
     marcar: list[str] | None  # None = "Selecionar/Desmarcar Todos"
     cid: str
+    lista_tem: str = ""  # exame que tem de estar no subgrupo antes de marcar todos
+    nome_parcial: bool = False  # marca o único exame do subgrupo que tem esta palavra
+    cid_em_aberto: bool = False  # CID em dúvida no documento: só vale se o iGUT trouxer
 
 
 @dataclass
@@ -32,6 +39,7 @@ class ReportItem:
     modelo: str
     cids: list[str]
     cids_modo: str = "todos"
+    repetido_igual: bool = False  # há modelos de mesmo nome e mesmo texto; qualquer um serve
 
 
 @dataclass
@@ -43,6 +51,7 @@ class OrderPlan:
     medico: str = ""
     avisos: list[str] = field(default_factory=list)
     appointment: dict[str, Any] = field(default_factory=dict)
+    regras: list[str] = field(default_factory=list)  # ids das regras usadas
 
     @property
     def cids(self) -> list[str]:
@@ -58,128 +67,282 @@ class OrderPlan:
         )
 
 
-def _text(value: str) -> str:
-    """Normaliza e troca US/USG/ULTRASSOM por ECOGRAFIA, para bater com o iGUT."""
+@dataclass
+class _Achado:
+    """O que uma parte do agendamento pede."""
+
+    tipo: str  # exame | consulta | terapia | pular
+    regra: dict[str, Any]
+
+
+def _text(value: str | None) -> str:
+    """Normaliza as formas de escrever que mudam só a aparência, não o pedido."""
     text = normalize_text(value)
-    text = re.sub(r"\b(US|USG|ECO|ULTRASSOM|ULTRASSONOGRAFIA)\b", "ECOGRAFIA", text)
-    return re.sub(r"\bOBST(ETRICO)?\b\.?", "OBSTETRICA", text)
+    for short, word in (("C/", "COM "), ("P/", "PARA "), ("S/", "SEM ")):
+        text = re.sub(rf"\b{short}", word, text)
+    text = re.sub(r"\b\d+\s*MIN(UTOS?)?\b", " ", text)  # duração do horário
+    text = re.sub(r"\bPRE[\s-]+(NATAL|PARTO)\b", r"PRE\1", text)
+    return re.sub(
+        r"\b(PRIMEIRO|SEGUNDO|TERCEIRO|III|II|I|[123])[\sOº°.]*TRI(?:M\w*)?\b",
+        lambda m: f"TRI{_TRIMESTRES[m.group(1)]}",
+        text,
+    )
 
 
-def _trimestre(text: str) -> int | None:
-    m = re.search(r"\b(III|II|I|[123])\s*[Oº°]?\s*TRI", text)
-    if m:
-        return {"I": 1, "II": 2, "III": 3, "1": 1, "2": 2, "3": 3}[m.group(1)]
-    for word, number in (("PRIMEIRO", 1), ("SEGUNDO", 2), ("TERCEIRO", 3)):
-        if f"{word} TRI" in text:
-            return number
-    return None
+def _is(word: str, term: str) -> bool:
+    """Termo curto (até 3 letras) tem de ser a palavra inteira; os outros valem pelo começo."""
+    return word == term or (len(term) > 3 and word.startswith(term))
+
+
+def _any(words: list[str], terms: list[str]) -> bool:
+    return any(_is(w, t) for w in words for t in terms)
+
+
+def _groups(rule: dict[str, Any]) -> list[list[str]]:
+    return [t if isinstance(t, list) else [t] for t in rule["termos"]]
 
 
 class MedicalOrderCatalog:
     def __init__(self, data: dict[str, Any]) -> None:
         self.data = data
+        forbidden = {normalize_text(m) for m in data.get("modelos_proibidos", [])}
+        for rule in data["relatorios"]:
+            if normalize_text(rule["modelo"]) in forbidden:
+                raise ValueError(f"O modelo '{rule['modelo']}' é proibido pelo documento e não pode virar pedido.")
+        for rule in data["exames"]:
+            if rule["marcar"] == "TODOS" and not rule.get("lista_tem"):
+                raise ValueError(f"A regra '{rule['id']}' marca todos e precisa dizer um exame que tem de estar na lista (lista_tem).")
+        # Palavras que pedem alguma coisa: uma regra de "pular" não pode engolir nenhuma delas.
+        self._clinical = ["CONSULTA"] + [
+            t for kind in ("exames", "relatorios", "conferir") for rule in data[kind] for alt in _groups(rule) for t in alt
+        ]
 
     @classmethod
     def load(cls, path: Path) -> "MedicalOrderCatalog":
         return cls(json.loads(path.read_text(encoding="utf-8")))
 
+    # ------------------------------------------------------------------ leitura do texto
+
+    def _words(self, text: str) -> list[str]:
+        words = " ".join(self.data["sinonimos"].get(w, w) for w in re.findall(r"[A-Z0-9]+", text)).split()
+        return [w for w in words if w not in self.data["palavras_neutras"]]
+
     @staticmethod
-    def _match(rules: list[dict[str, Any]], text: str) -> dict[str, Any] | None:
-        for rule in rules:
-            if "trimestre" in rule and rule["trimestre"] != _trimestre(text):
-                continue
-            if all(term in text for term in rule["termos"]):
-                return rule
+    def _unexplained(rule: dict[str, Any], words: list[str], extra: list[str] | None = None) -> list[str] | None:
+        """Palavras que a regra não explica; None quando falta um dos termos da regra."""
+        groups = _groups(rule)
+        if not all(_any(words, alt) for alt in groups):
+            return None
+        known = [t for alt in groups for t in alt] + rule.get("aceita", []) + (extra or [])
+        return [w for w in words if not _any([w], known)]
+
+    def _report_area(self, words: list[str]) -> list[dict[str, Any]]:
+        return [r for r in self.data["relatorios"] if all(_any(words, alt) for alt in _groups(r))]
+
+    def _rule(self, rule_id: str) -> dict[str, Any]:
+        return next(r for r in self.data["exames"] if r["id"] == rule_id)
+
+    def _classify(self, words: list[str], specialty: list[str], area: str, *, skip: bool = True) -> _Achado | None:
+        if not words:
+            return None
+        for rule in self.data["pular"] if skip else []:
+            left = self._unexplained(rule, words)
+            if left is not None and not _any(left, self._clinical):
+                return _Achado("pular", rule)
+
+        exams = [
+            r for r in self.data["exames"] if r.get("area", area) == area and self._unexplained(r, words) == []
+        ]
+        if exams:
+            return _Achado("exame", exams[0]) if len(exams) == 1 else None
+
+        # Terapia: vale o que o agendamento diz; se ele for genérico, a especialidade do profissional.
+        by_text, by_specialty = self._report_area(words), self._report_area(specialty)
+        reports = by_text or by_specialty
+        if reports:
+            same = not (by_text and by_specialty) or by_text == by_specialty
+            generic = {**reports[0], "termos": []} if not by_text else reports[0]
+            if len(reports) == 1 and same and self._unexplained(generic, words, self.data["terapias_aceitam"]) == []:
+                return _Achado("terapia", reports[0])
+            return None
+
+        others = [w for w in words if not _is(w, "CONSULTA")]
+        is_consult = len(others) < len(words)
+        if is_consult and _any(words + specialty, ["GINECO", "OBSTETR", "PRENATAL", "GESTANTE"]):
+            known = all(_any([w], self.data["consulta"]["aceita"]) for w in others)
+            return _Achado("consulta", self._rule("triagem")) if known else None
+        if not _any(others, self._clinical):
+            if _any(specialty, ["PEDIATR"]):
+                return _Achado("pular", {"motivo": "Rotina de pediatria não precisa de pedido."})
+            if is_consult and specialty:
+                return _Achado("pular", {"motivo": "Consulta sem pedido médico."})
         return None
 
-    def plan(self, appt: dict[str, Any], *, incluir_particular: bool = False) -> OrderPlan:
+    def _read(self, text: str, specialty: list[str], area: str) -> tuple[list[_Achado], list[str]]:
+        """Separa o agendamento em partes ("Morfológica + Triagem") e diz o que cada uma pede."""
+        parts = [p for p in re.split(r"[+;|/,]", text) if self._words(p)]
+        whole = self._classify(self._words(text), specialty, area, skip=len(parts) <= 1)
+        # "Consulta + fisioterapia" com ginecologista são dois pedidos, não uma consulta de fisio.
+        two_orders = whole and whole.tipo == "terapia" and len(parts) > 1 and not self._report_area(specialty)
+        if whole and not two_orders:
+            return [whole], []
+
+        found: list[_Achado] = []
+        unknown: list[str] = []
+        is_scan = False
+
+        def look(piece: str) -> _Achado | None:
+            nonlocal is_scan
+            words = self._words(piece)
+            is_scan = is_scan or words[:1] == ["ECOGRAFIA"]
+            hit = self._classify(words, specialty, area)
+            # "Ecografia mamária e axilar": a palavra ecografia vale para as duas.
+            return hit or (self._classify(["ECOGRAFIA", *words], specialty, area) if is_scan else None)
+
+        for part in parts:
+            hit = look(part)
+            if hit:
+                found.append(hit)
+                continue
+            pieces = [p for p in re.split(r"\s(?:E|COM)\s", part) if self._words(p)]
+            hits = [look(p) for p in pieces]
+            if len(pieces) > 1 and all(hits):
+                found += [h for h in hits if h]
+            else:
+                unknown.append(" ".join(part.split()).strip(" -"))
+        return found, unknown
+
+    def _why_not(self, text: str, specialty: list[str]) -> str:
+        words = self._words(text)
+        for rule in self.data["conferir"]:
+            if all(_any(words, alt) for alt in _groups(rule)):
+                return rule["motivo"]
+        by_text, by_specialty = self._report_area(words), self._report_area(specialty)
+        if by_text and by_specialty and by_text != by_specialty:
+            return "O agendamento é de uma área e o profissional é de outra."
+        if words == ["CONSULTA"] and not specialty:
+            return "A agenda não diz a especialidade da consulta."
+        return f"Não reconheci: {text}." if words else "A agenda não diz o tipo do agendamento."
+
+    # ------------------------------------------------------------------ decisão
+
+    def plan(
+        self, appt: dict[str, Any], *, incluir_particular: bool = False, triagem_em_outro_horario: bool = False
+    ) -> OrderPlan:
         prof = appt.get("professional") or {}
-        medico = str(prof.get("name") or "")
-        full = _text(appt.get("appointment_type") or "")
-        specialty = _text(prof.get("specialty") or "")
+        patient = appt.get("patient") or {}
+        medico = str(prof.get("name") or "").strip()
+        insurance = normalize_text((appt.get("insurance") or {}).get("name"))
+        kind = str(appt.get("appointment_type") or "")
+        text = _text(kind)
+        specialty = self._words(_text(prof.get("specialty")))
+        context = self._words(text)
+        avisos: list[str] = []
 
         def result(decisao: str, motivo: str = "", **kw: Any) -> OrderPlan:
-            kw.setdefault("medico", medico)
-            return OrderPlan(decisao, motivo, appointment=appt, **kw)
+            return OrderPlan(decisao, motivo, avisos=avisos, appointment=appt, **{"medico": medico, **kw})
 
-        if not incluir_particular and "PARTICULAR" in normalize_text((appt.get("insurance") or {}).get("name")):
+        if "PARTICULAR" in insurance and not incluir_particular:
             return result(PULAR, "Atendimento particular: não há autorização de convênio.")
-        skip = self._match(self.data["pular"], full)
-        if skip:
-            return result(PULAR, skip["motivo"])
+        # Sem tipo na agenda, o conector devolve "Consulta" e nenhum procedimento.
+        if appt.get("procedures") == [] and text == "CONSULTA":
+            return result(CONFERIR, "A agenda não diz o tipo do agendamento.")
 
-        # Um agendamento pode trazer vários exames ("Morfológica + Triagem").
-        whole = self._match(self.data["exames"][:1], full)
-        parts = [full] if whole else [p.strip() for p in re.split(r"\s*[+;|/]\s*", full) if p.strip()]
-        exam_rules: list[dict[str, Any]] = []
-        unknown: list[str] = []
-        for part in parts:
-            rule = self._match(self.data["exames"], part)
-            if rule:
-                if rule not in exam_rules:
-                    exam_rules.append(rule)
-            else:
-                unknown.append(part)
+        # Obstetrícia só quando está claro; "Ginecologia e Obstetrícia" não diz se a paciente é gestante.
+        obstetric = ["OBSTETR", "PRENATAL", "GESTANTE"]
+        source = context if _any(context, [*obstetric, "GINECO"]) else specialty
+        area = "OBSTETRICIA" if _any(source, obstetric) and not _any(source, ["GINECO"]) else "GINECOLOGIA"
+        only_gyn = _any(source, ["GINECO"]) and not _any(source, obstetric)
 
-        if exam_rules:
-            if unknown:
-                return result(CONFERIR, f"Não reconheci: {', '.join(unknown)}.")
-            is_consult = "CONSULTA" in full
-            if is_consult and any(r["id"] == "coleta_preventivo" for r in exam_rules):
-                exam_rules.insert(0, next(r for r in self.data["exames"] if r["id"] == "triagem"))
-                exam_rules = list({r["id"]: r for r in exam_rules}.values())
-            if "PREVENTIVO" in full and ("OBSTETR" in specialty and "GINECO" not in specialty):
-                return result(CONFERIR, "Preventivo em obstetrícia usa outro grupo (Obstetrícia > Preventivo). Confira qual pedir.")
-            only_triage = [r["id"] for r in exam_rules] == ["triagem"]
+        found, unknown = self._read(text, specialty, area)
+        extra = [
+            str(p.get("name")) for p in appt.get("procedures") or []
+            if p.get("name") and normalize_text(p["name"]) not in normalize_text(kind)
+        ]
+        if extra:
+            avisos.append(f"O iGUT também lista neste horário: {', '.join(extra)}. Confira se entra no pedido.")
+        if unknown or not found:
+            return result(CONFERIR, " ".join(dict.fromkeys(self._why_not(t, specialty) for t in unknown or [text])))
+
+        skipped = [f.regra["motivo"] for f in found if f.tipo == "pular"]
+        reports = list({f.regra["id"]: f.regra for f in found if f.tipo == "terapia"}.values())
+        is_consult = any(f.tipo == "consulta" for f in found)
+        if is_consult and triagem_em_outro_horario:
+            skipped.insert(0, "A triagem já está em outro horário do mesmo dia.")
+            found = [f for f in found if f.tipo != "consulta"]
+        exams = list({f.regra["id"]: f.regra for f in found if f.tipo in ("exame", "consulta")}.values())
+
+        if not exams and not reports:
+            return result(PULAR, " ".join(dict.fromkeys(skipped)))
+        if reports and (exams or len(reports) > 1):
+            return result(CONFERIR, "A agenda junta pedidos diferentes. Cada terapia e os exames são pedidos separados.")
+        if is_consult and any(r.get("sem_consulta") for r in exams):
+            return result(CONFERIR, "Consulta com 'preventivo': confira se é a coleta de preventivo.")
+        main_cids = {r["cid"] for r in exams if r["id"] != "triagem"}
+        if len(main_cids) > 1:
+            return result(CONFERIR, f"Os exames têm CIDs diferentes ({', '.join(sorted(main_cids))}). Confira se são pedidos separados.")
+        if exams and _any(specialty, self.data["nao_medicos"]):
+            return result(CONFERIR, "O profissional da agenda não é médico. Confira quem assina o pedido de exame.")
+
+        missing = [
+            what for what, ok in (
+                ("o nome do paciente", str(patient.get("name") or "").strip()),
+                ("o CPF do paciente", len(re.sub(r"\D", "", str(patient.get("cpf") or ""))) == 11),
+                ("o convênio", insurance),
+                ("o profissional", medico or reports),
+            ) if not ok
+        ]
+        if missing:
+            return result(CONFERIR, f"Falta na agenda: {', '.join(missing)}.")
+
+        avisos += [f"Fora do pedido: {motivo}" for motivo in dict.fromkeys(skipped)]
+        avisos += [r["aviso"] for r in exams + reports if r.get("aviso")]
+        if reports:
+            rule = reports[0]
             return result(
                 PREPARAR,
-                exames=[
-                    ExamItem(r["grupo"], r["subgrupo"], None if r["marcar"] == "TODOS" else list(r["marcar"]), r["cid"])
-                    for r in exam_rules
-                ],
-                medico=self.data["medico_triagem"] if only_triage else medico,
-                avisos=[r["aviso"] for r in exam_rules if r.get("aviso")],
-            )
-
-        if any(k in full for k in ("ECOGRAFIA", "MORFOLOG", "COMBO", "DOPPLER", "EXAME")):
-            return result(CONFERIR, "A agenda não diz qual exame ou trimestre pedir.")
-
-        # Terapias: o tipo do agendamento manda; depois a especialidade do profissional.
-        report = self._match(self.data["relatorios"], full) or self._match(self.data["relatorios"], specialty)
-        if report:
-            return result(
-                PREPARAR,
-                relatorio=ReportItem(report["filtro"], report["modelo"], list(report["cids"]), report.get("cids_modo", "todos")),
+                relatorio=ReportItem(
+                    rule["filtro"], rule["modelo"], list(rule["cids"]), rule.get("cids_modo", "todos"),
+                    bool(rule.get("repetido_igual")),
+                ),
                 medico=self.data["medico_terapias"],
-                avisos=[report["aviso"]] if report.get("aviso") else [],
+                regras=[rule["id"]],
             )
 
-        if "CONSULTORIO" in full:
-            return result(CONFERIR, "Consulta em consultório: conferir o código antes de pedir.")
-        if "CONSULTA" in full and re.search(r"GINECO|OBSTETR", f"{full} {specialty}"):
-            triagem = next(r for r in self.data["exames"] if r["id"] == "triagem")
-            return result(
-                PREPARAR,
-                exames=[ExamItem(triagem["grupo"], triagem["subgrupo"], list(triagem["marcar"]), triagem["cid"])],
-                avisos=[triagem["aviso"], "Se a consulta for com coleta de preventivo, inclua a coleta."],
-            )
-        if "CONSULTA" in full or "PEDIATR" in f"{full} {specialty}":
-            return result(PULAR, "Consulta sem pedido médico.")
-        return result(CONFERIR, "Tipo de agendamento fora das regras do documento.")
+        for cid in dict.fromkeys(r["cid"] for r in exams if r.get("cid_em_aberto")):
+            avisos.append(f"O CID {cid} está na lista 'Em aberto' do documento. Confirme que vale para esta paciente.")
+        if len({r["cid"] for r in exams}) > 1:
+            avisos.append("Este pedido fica com dois CIDs, um da triagem e um do exame. Confirme se pode ser um pedido só.")
+        if any(r.get("area") == "GINECOLOGIA" for r in exams) and not only_gyn:
+            avisos.append(_AVISO_GESTANTE)
+        if is_consult and [r["id"] for r in exams] == ["triagem"]:
+            avisos.append("Se a consulta for com coleta de preventivo, inclua a coleta.")
+        return result(
+            PREPARAR,
+            exames=[
+                ExamItem(
+                    r["grupo"], r["subgrupo"], None if r["marcar"] == "TODOS" else list(r["marcar"]), r["cid"],
+                    r.get("lista_tem", ""), bool(r.get("nome_parcial")), bool(r.get("cid_em_aberto")),
+                )
+                for r in exams
+            ],
+            regras=[r["id"] for r in exams],
+        )
 
     def plan_agenda(self, appts: list[dict[str, Any]], *, incluir_particular: bool = False) -> list[OrderPlan]:
         plans = [self.plan(a, incluir_particular=incluir_particular) for a in appts]
-
-        def is_triage(plan: OrderPlan) -> bool:
-            return bool(plan.exames) and all(e.marcar and "TRIAGEM" in e.marcar for e in plan.exames)
 
         def key(plan: OrderPlan) -> tuple[str, str]:
             pat = plan.appointment.get("patient") or {}
             return str(pat.get("id") or pat.get("name") or ""), str(plan.appointment.get("date") or "")
 
+        def own_slot(plan: OrderPlan) -> bool:
+            return "TRIAGEM" in self._words(_text(plan.appointment.get("appointment_type")))
+
         # Paciente com horário próprio de triagem não recebe a triagem de novo pela consulta.
-        own = {key(p) for p in plans if is_triage(p) and "TRIAGEM" in _text(p.appointment.get("appointment_type") or "")}
-        for p in plans:
-            if is_triage(p) and "TRIAGEM" not in _text(p.appointment.get("appointment_type") or "") and key(p) in own:
-                p.decisao, p.motivo, p.exames, p.avisos = PULAR, "A triagem já está em outro horário do mesmo dia.", [], []
-        return plans
+        own = {key(p) for p in plans if p.decisao == PREPARAR and "triagem" in p.regras and own_slot(p)}
+        return [
+            self.plan(p.appointment, incluir_particular=incluir_particular, triagem_em_outro_horario=True)
+            if "triagem" in p.regras and not own_slot(p) and key(p) in own else p
+            for p in plans
+        ]

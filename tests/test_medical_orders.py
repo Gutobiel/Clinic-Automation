@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import re
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 
-from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, dedupe_cids, same_doctor
+from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, dedupe_cids, find_cids, same_doctor
 from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, MedicalOrderCatalog
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +82,122 @@ def test_consulta_gineco_triagem_e_coleta_sem_repetir() -> None:
     assert [p.decisao for p in plans] == [PULAR, PREPARAR]
 
 
+GO, G, O = "Ginecologia e Obstetrícia", "Ginecologia", "Obstetrícia"
+
+
+@pytest.mark.parametrize(("tipo", "esp", "grupo", "subgrupo", "exame", "cid"), [
+    ("Preventivo", O, "Obstetrícia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z34"),
+    ("Coleta de preventivo", O, "Obstetrícia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z34"),
+    ("Coleta de preventivo - gestante", GO, "Obstetrícia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z34"),
+    ("Coleta de preventivo", G, "Ginecologia", "COLETA DE PREVENTIVO", "COLETA DE MATERIAL CÉRVICO-VAGINAL", "Z01.4"),
+    ("Citologia oncótica", G, "Ginecologia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z01.4"),
+    ("Preventivo", G, "Ginecologia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z01.4"),
+    ("Mamografia digital bilateral", G, "Ginecologia", "MAMOGRAFIA DIGITAL BILATERAL", "MAMOGRAFIA DIGITAL BILATERAL", "Z01.4"),
+    ("Holter 24h", GO, "Cardiologia", "MAPA E HOLTER", "HOLTER 24H", "I10"),
+    ("MAPA", GO, "Cardiologia", "MAPA E HOLTER", "MAPA", "I10"),
+    ("Doppler das carótidas", GO, "Cardiologia", "CARDIOLÓGICOS", "DOPPLER DAS CARÓTIDAS", "I10"),
+    ("Ecografia obstétrica", O, "Ecografia", "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "ECOGRAFIA OBSTÉTRICA SIMPLES", "Z34"),
+    ("US Transvaginal c/ doppler", G, "Ecografia", "COMBO GINECOLÓGICO", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA", "Z01.4"),
+])
+def test_cada_linha_do_documento(tipo: str, esp: str, grupo: str, subgrupo: str, exame: str, cid: str) -> None:
+    plan = CAT.plan(appt(tipo, esp=esp))
+    assert plan.decisao == PREPARAR, plan.motivo
+    [item] = plan.exames
+    assert (item.grupo, item.subgrupo, item.marcar, item.cid) == (grupo, subgrupo, [exame], cid)
+
+
+def test_todo_pedido_leva_cid_e_so_modelo_permitido() -> None:
+    assert all(r["cid"] for r in CAT.data["exames"]) and all(r["cids"] for r in CAT.data["relatorios"])
+    proibido = {**CAT.data, "relatorios": [{**CAT.data["relatorios"][1], "modelo": "Relatório fono"}]}
+    with pytest.raises(ValueError, match="proibido"):
+        MedicalOrderCatalog(proibido)
+
+
+@pytest.mark.parametrize(("tipo", "esp", "motivo"), [
+    ("Laser", "Fonoaudiologia", "Receituários"),
+    ("Pilates", "Fisioterapia", "Receituários"),
+    ("Consulta em consultório", "Nutrição", "conferir o código"),
+    ("Contagem de folículos", GO, "em dúvida"),
+    ("Oximetria", GO, "em dúvida"),
+    ("Holter 48h", GO, "Não reconheci"),
+    ("Ecografia de carótidas com doppler", GO, "dois lugares"),
+    ("Ecografia de tireoide", GO, "doppler"),
+    ("Ecografia obstétrica sem doppler", O, "clareza"),
+    ("Ecografia obstétrica + transvaginal com doppler", O, "CIDs diferentes"),
+    ("Consulta + preventivo", GO, "coleta"),
+    ("Consulta retorno", GO, "RETORNO"),
+    ("Consulta online", GO, "ONLINE"),
+    ("Consulta", "", "especialidade"),
+    ("", GO, "não diz o tipo"),
+    ("Vacina + Procedimento X", GO, "PROCEDIMENTO X"),
+    ("Triagem neonatal", "Pediatria", "NEONATAL"),
+    ("Triagem", "Enfermagem", "não é médico"),
+    ("Ecografia transvaginal", "Nutrição", "não é médico"),
+    ("Fisioterapia", "Nutrição", "de outra"),
+    ("Consulta + sessão de fisioterapia", GO, "pedidos diferentes"),
+    ("Nutrição + Fonoaudiologia", "Nutrição", "de outra"),
+    ("CONSULTA - 20 MIN + ECOGRAFIA AMBULATORIAL - 15 MIN", GO, "clareza"),
+])
+def test_para_e_explica_quando_ha_duvida(tipo: str, esp: str, motivo: str) -> None:
+    plan = CAT.plan(appt(tipo, esp=esp))
+    assert plan.decisao == CONFERIR and motivo in plan.motivo, (plan.decisao, plan.motivo)
+
+
+@pytest.mark.parametrize(("tipo", "esp"), [
+    ("Encaminhamento endocrinologista", GO), ("Encaminhamento angiologista", GO), ("Encaminhamento psiquiatra", GO),
+    ("Encaminhamento cardiologia", GO), ("Pré-parto com pediatra", GO), ("Receita de remédio", GO), ("Reembolso de parto", GO),
+    ("Rotina pediatria", "Pediatria"), ("Puericultura", "Pediatria"), ("Consulta", "Pediatria"), ("Exame lab homem", GO),
+    ("Laboratório", GO), ("Revisão de laudo de mamografia", GO), ("Coprológico funcional", GO), ("Atestado", GO),
+    ("Liberação para atividade física", GO), ("Relatório de viagem", GO), ("Relatório para trabalho remoto", GO),
+])
+def test_pula_o_que_o_documento_manda_pular(tipo: str, esp: str) -> None:
+    plan = CAT.plan(appt(tipo, esp=esp))
+    assert plan.decisao == PULAR and plan.motivo and not plan.exames and not plan.relatorio
+
+
+@pytest.mark.parametrize("falta", [
+    {"insurance": {"name": ""}}, {"patient": {"name": "Paciente Teste Silva", "cpf": "123"}},
+    {"professional": {"name": "", "specialty": G}}, {"appointment_type": "Consulta", "procedures": []},
+])
+def test_dado_faltando_na_agenda_nao_vira_pedido(falta: dict) -> None:
+    assert CAT.plan({**appt("US Transvaginal"), **falta}).decisao == CONFERIR
+
+
+def test_agendamento_com_varios_exames() -> None:
+    plan = CAT.plan(appt("Ecografia mamária e axilar"))
+    assert [e.marcar for e in plan.exames] == [["ECOGRAFIA MAMÁRIA BILATERAL"], ["ECOGRAFIA AXILAR BILATERAL"]]
+    assert plan.cids == ["Z01.4"]
+    todos = CAT.plan(appt("Obstétrica simples + transvaginal", esp=O))
+    assert todos.exames[0].marcar is None and todos.exames[0].lista_tem and todos.cids == ["Z34"]
+    com_vacina = CAT.plan(appt("Vacina + triagem"))
+    assert com_vacina.regras == ["triagem"] and any("Vacina" in a for a in com_vacina.avisos)
+    extra = CAT.plan({**appt("Triagem"), "procedures": [{"name": "TRIAGEM"}, {"name": "ECOGRAFIA PÉLVICA"}]})
+    assert any("ECOGRAFIA PÉLVICA" in a for a in extra.avisos)
+
+
+def test_avisos_ao_medico() -> None:
+    def avisos(tipo: str, esp: str = GO) -> str:
+        return " ".join(CAT.plan(appt(tipo, esp=esp)).avisos)
+
+    assert "R06.0" in avisos("Triagem") and "I10" in avisos("Holter 24h")
+    assert "gestante" in avisos("Coleta de preventivo") and "gestante" not in avisos("Coleta de preventivo", G)
+    assert "dois CIDs" in avisos("Consulta com coleta de preventivo")
+    assert "marca todos" in avisos("Morfológica do I trimestre", O)
+
+
+def test_assina_o_medico_do_atendimento() -> None:
+    camila = {"professional": {"name": "CAMILA LOPES GUERRA DE OLIVEIRA", "specialty": GO}}
+    assert CAT.plan({**appt("Triagem"), **camila}).medico == "CAMILA LOPES GUERRA DE OLIVEIRA"
+    assert CAT.plan({**appt("Encaminhamento para nutricionista"), **camila}).medico == MARCONDES
+
+
+def test_triagem_em_horario_proprio_nao_tira_a_coleta() -> None:
+    plans = CAT.plan_agenda([appt("Consulta com coleta de preventivo"), appt("Triagem", aid="2")])
+    assert [p.regras for p in plans] == [["coleta_preventivo"], ["triagem"]]
+    outra = {**appt("Triagem", aid="2"), "patient": {"id": "3", "name": "Outra Pessoa", "cpf": "111.444.777-35"}}
+    assert CAT.plan_agenda([appt("Consulta"), outra])[0].regras == ["triagem"]
+
+
 def test_cids_e_login() -> None:
     assert dedupe_cids("CID: Z01.4 CID: Z01.4 CID: Z01.4") == "CID: Z01.4"
     assert dedupe_cids("CID: R06.0 CID: Z01.4 CID: R06.0") == "CID: R06.0 CID: Z01.4"
@@ -89,7 +207,7 @@ def test_cids_e_login() -> None:
 
 
 @asynccontextmanager
-async def replica(query: str = ""):
+async def chromium():
     from playwright.async_api import async_playwright
 
     async with async_playwright() as pw:
@@ -100,10 +218,20 @@ async def replica(query: str = ""):
             if not chrome:
                 pytest.skip("Chromium do Playwright não instalado")
             browser = await pw.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
-        page = await browser.new_page()
-        await page.goto((ROOT / "tests/fixtures/igut_replica.html").as_uri() + query)
-        yield page
+        yield browser
         await browser.close()
+
+
+async def open_replica(browser, query: str = ""):
+    page = await browser.new_page()
+    await page.goto((ROOT / "tests/fixtures/igut_replica.html").as_uri() + query)
+    return page
+
+
+@asynccontextmanager
+async def replica(query: str = ""):
+    async with chromium() as browser:
+        yield await open_replica(browser, query)
 
 
 async def prepare(page, tipo: str, esp: str = "Ginecologia e Obstetrícia", **changes):
@@ -142,3 +270,136 @@ async def test_para_quando_algo_nao_bate() -> None:
         with pytest.raises(OrderPreparationError, match="convênio"):
             plan = CAT.plan(appt("Triagem"))
             await IgutOrderAssistant(page, timeout_ms=2500).prepare(plan, unidade="Asa Norte")
+
+
+NADA_SALVO = "[window.salvou, window.finalizou, window.novo, window.unidadeErrada].every(x => x === undefined)"
+
+
+async def fill_many(cases: list[tuple], *, timeout_ms: int) -> list[dict]:
+    """Preenche vários casos no mesmo navegador, três por vez. Em todos, confere que nada foi salvo."""
+    async with chromium() as browser:
+        turn = asyncio.Semaphore(3)
+
+        async def one(query: str, tipo: str, esp: str, changes: dict) -> dict:
+            async with turn:
+                page = await open_replica(browser, query)
+                plan = CAT.plan({**appt(tipo, esp=esp, conv="PARTICULAR"), **changes}, incluir_particular=True)
+                assert plan.decisao == PREPARAR, (tipo, plan.motivo)
+                try:
+                    result = await IgutOrderAssistant(page, timeout_ms=timeout_ms).prepare(plan, unidade="Asa Norte")
+                except OrderPreparationError as exc:
+                    result = {"parou": str(exc)}
+                assert await page.evaluate(NADA_SALVO), (query, tipo)
+                assert await page.locator("#novomodelo").input_value() == ""
+                result["obs"] = await page.locator("#obs").input_value()
+                result["cid1"] = await page.locator("#cid1").input_value()
+                await page.close()
+                return result
+
+        return await asyncio.gather(*[one(q, t, e, c) for q, t, e, c, *_ in cases])
+
+
+@pytest.mark.asyncio
+async def test_preenche_os_grupos_novos_sem_consulta_aberta() -> None:
+    cases = [
+        ("", "Preventivo", O, {}, ["CITOLOGIA ONCÓTICA"], "CID: Z34"),
+        ("?icones", "Citologia oncótica", G, {}, ["CITOLOGIA ONCÓTICA"], "CID: Z01.4"),
+        ("", "Cardiotocografia", O, {}, ["IC: AVALIAR VITALIDADE FETAL"], "CID: Z34"),
+        ("", "Mamografia digital bilateral", G, {}, ["MAMOGRAFIA DIGITAL BILATERAL"], "CID: Z01.4"),
+        ("", "MAPA e Holter", GO, {}, ["HOLTER 24H", "MONITORIZAÇÃO MAPA"], "CID: I10"),
+        ("?aberta", "Doppler das carótidas", GO, {}, ["DOPPLER DAS CARÓTIDAS"], "CID: I10"),
+        ("?convenio=SAUDE CAIXA", "Ecografia mamária e axilar", G, {"insurance": {"name": "Saúde Caixa"}},
+         ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA MAMÁRIA BILATERAL"], "CID: Z01.4"),
+        ("?aberta&icones", "Obstétrica simples + transvaginal", O, {"unit": {"name": "Unidade Asa Norte"}},
+         ["ECOGRAFIA OBSTÉTRICA SIMPLES", "ECOGRAFIA TRANSVAGINAL"], "CID: Z34"),
+    ]
+    for case, result in zip(cases, await fill_many(cases, timeout_ms=6000), strict=True):
+        assert (result.get("marcados"), result["obs"], result["cid1"]) == (case[4], case[5], ""), (case[:3], result)
+
+
+@pytest.mark.asyncio
+async def test_relatorio_cid_digitado_e_avisos() -> None:
+    cases = [
+        ("", "Fisioterapia pélvica", "Fisioterapia", {}, "N80.0 / R10.2", ""),
+        ("?lacuna", "Consulta Psicologia", "Psicologia", {}, "CID: F41", "espaço em branco"),
+        ("", "Consulta", "Nutrição", {}, "Acompanhamento Nutricional", ""),
+        ("?semcid", "US Transvaginal", G, {}, "CID-10: Z01.4", "campo CID-10"),
+        ("?jatem", "Triagem", G, {}, "CID: R06.0", "Já existe pedido salvo hoje"),
+    ]
+    results = await fill_many(cases, timeout_ms=6000)
+    for case, result in zip(cases, results, strict=True):
+        assert case[4] in result.get("conteudo", ""), (case[:3], result)
+        assert case[5] in " ".join(result["avisos"]) and bool(case[5]) == bool(result["avisos"]), (case[:3], result)
+    assert results[3]["cid1"] == "Z01.4" and results[0]["cid1"] == ""
+
+
+@pytest.mark.asyncio
+async def test_para_quando_a_paciente_ou_a_consulta_nao_bate() -> None:
+    cases = [
+        ("?dobrado", "Triagem", G, {}, "2 cadastros"),
+        ("?outronome", "Triagem", G, {}, "diferente do nome"),
+        ("?fichaerrada", "Triagem", G, {}, "CPF da ficha"),
+        ("?aberta&antiga", "Triagem", G, {}, "não de hoje"),
+        ("?aberta&outra", "Triagem", G, {}, "não é da paciente"),
+        ("?aberta&convconsulta=SAUDE CAIXA", "Triagem", G, {}, "convênio da consulta"),
+        ("", "Triagem", G, {"unit": {"name": "Sudoeste"}}, "não está na lista"),
+        ("?login=CAMILA.OLIVEIRA", "Triagem", G, {}, "Entre com o login certo"),
+        ("?login=MARCONDES", "Triagem", G, {}, "não identificado"),
+    ]
+    for case, result in zip(cases, await fill_many(cases, timeout_ms=2500), strict=True):
+        assert case[4] in result.get("parou", ""), (case[:3], result)
+
+
+@pytest.mark.asyncio
+async def test_para_quando_o_pedido_nao_bate() -> None:
+    cases = [
+        ("?convexame=SAUDE CAIXA", "Triagem", G, {}, "convênio da aba Exames"),
+        ("?urgencia", "Triagem", G, {}, "ELETIVA"),
+        ("?comecado", "Triagem", G, {}, "pedido começado"),
+        ("?outrosexames", "Triagem", G, {}, "pedido começado"),
+        ("?cidtrocado=I20", "Holter 24h", GO, {}, "CID diferente do documento: I20"),
+        ("?semcid", "Triagem", G, {}, "não digita este CID"),
+        ("?semcid", "Holter 24h", GO, {}, "não digita este CID"),
+        ("?desmarca", "Consulta com coleta de preventivo", G, {}, "marcações"),
+        ("?doismapas", "MAPA", GO, {}, "Achei 2 exames"),
+        ("?relcomecado", "Sessão", "Fonoaudiologia", {}, "relatório começado"),
+        ("?modeloerrado", "Sessão", "Fonoaudiologia", {}, "modelo escolhido na tela é 'Relatório fono'"),
+        ("?fonodobrado", "Sessão", "Fonoaudiologia", {}, "Achei 2 vezes"),
+        ("?cidextra", "Sessão", "Fonoaudiologia", {}, "fora do documento: F41"),
+    ]
+    for case, result in zip(cases, await fill_many(cases, timeout_ms=2500), strict=True):
+        assert case[4] in result.get("parou", ""), (case[:3], result)
+
+
+@pytest.mark.asyncio
+async def test_nome_que_nao_existe_na_tela_mostra_o_que_ha() -> None:
+    async with replica() as page:
+        plan = CAT.plan(appt("Holter 24h", conv="PARTICULAR"), incluir_particular=True)
+        plan.exames[0].marcar = ["HOLTER DE TRÊS CANAIS"]
+        with pytest.raises(OrderPreparationError, match="Na tela aparece: HOLTER 24H, MONITORIZAÇÃO MAPA"):
+            await IgutOrderAssistant(page, timeout_ms=2500).prepare(plan, unidade="Asa Norte")
+
+
+@pytest.mark.asyncio
+async def test_nunca_clica_em_botao_que_salva_e_reconhece_o_que_o_medico_salvou() -> None:
+    source = (ROOT / "core/connectors/igut_orders.py").read_text(encoding="utf-8")
+    assert len(re.findall(r"\.(?:click|dblclick|tap|press|check|dispatch_event)\(", source)) == 1
+    async with replica() as page:
+        assistant = IgutOrderAssistant(page, timeout_ms=6000)
+        plan = CAT.plan(appt("US Transvaginal", conv="PARTICULAR"), incluir_particular=True)
+        result = await assistant.prepare(plan, unidade="Asa Norte")
+        for name in ("Salvar Exames", "Finalizar", "Enviar Arquivos", "Atestado"):
+            with pytest.raises(OrderPreparationError, match="só do médico"):
+                await assistant._click(page.get_by_text(name, exact=True), name)
+        assert await page.evaluate(NADA_SALVO)
+        assert (result["pedidos_hoje"], await assistant.orders_today()) == (0, 0)
+        await page.locator("#salvar").click()  # aqui é o médico
+        assert await assistant.saved(result["pedidos_hoje"])
+
+
+def test_leitura_de_cids_na_tela() -> None:
+    assert find_cids("SOLICITO: sessão CID: P925   , N 640") == ["P925", "N640"]
+    assert find_cids("CID: N80.0 / R10.2") == ["N800", "R102"]
+    assert find_cids("CID: Z34\nA 12 semanas") == ["Z34"] and find_cids("CID: E63.9 F41") == ["E639", "F41"]
+    assert find_cids("Placa ABC 2026, sem código") == []
+    assert dedupe_cids("CID: R060 CID: R06.0 exame de rotina") == "CID: R060 exame de rotina"
