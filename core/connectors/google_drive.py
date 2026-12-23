@@ -237,7 +237,9 @@ class GoogleDriveConnector:
         if not subfolders:
             return []
         sub_id = subfolders[0]["id"]
-        return await self._list_files(f"'{sub_id}' in parents and trashed = false")
+        files = await self._list_files(f"'{sub_id}' in parents and trashed = false")
+        # Mais recente primeiro: quem usa o primeiro item não pode pegar um pedido antigo.
+        return sorted(files, key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
 
     async def read_patient_dossier(self, patient_folder_id: str) -> dict[str, Any]:
         safe_name = self.dossier_filename.replace("'", "\\'")

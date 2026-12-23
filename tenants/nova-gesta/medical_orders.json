@@ -1,0 +1,50 @@
+{
+  "_fonte": "Documento 'Pedido médico no iGUT: passo a passo' (23/12/2026)",
+  "unidade_padrao": "Asa Norte",
+  "medico_terapias": "MARCONDES CARNEIRO LEITE JUNIOR",
+  "medico_triagem": "MARCONDES CARNEIRO LEITE JUNIOR",
+  "pular": [
+    {"termos": ["PEZINHO"], "motivo": "Teste do pezinho é só particular."},
+    {"termos": ["OSTEOPATIA"], "motivo": "Osteopatia infantil é só particular."},
+    {"termos": ["FISIO", "INFANTIL"], "motivo": "Fisioterapia infantil é só particular."},
+    {"termos": ["TRANSVAGINAL", "PREPARO"], "motivo": "Transvaginal com preparo intestinal é só particular."},
+    {"termos": ["LABORAT"], "motivo": "Laboratório está fora por enquanto."},
+    {"termos": ["EXAME LAB"], "motivo": "Laboratório está fora por enquanto."},
+    {"termos": ["RESSONANCIA"], "motivo": "A clínica não faz."},
+    {"termos": ["REVISAO", "LAUDO"], "motivo": "A clínica não faz."},
+    {"termos": ["COPROLOGICO"], "motivo": "A clínica não faz."},
+    {"termos": ["VACINA"], "motivo": "Vacina não precisa de pedido."},
+    {"termos": ["RECEITA"], "motivo": "Receita não precisa de pedido."},
+    {"termos": ["REEMBOLSO"], "motivo": "Reembolso de parto não precisa de pedido."},
+    {"termos": ["ENDOCRINO"], "motivo": "Encaminhamento a especialista não precisa de pedido."},
+    {"termos": ["ANGIOLOG"], "motivo": "Encaminhamento a especialista não precisa de pedido."},
+    {"termos": ["PSIQUIATR"], "motivo": "Encaminhamento a especialista não precisa de pedido."},
+    {"termos": ["ATESTADO"], "motivo": "Atestado é só com o médico."}
+  ],
+  "exames": [
+    {"id": "obstetrica_simples_transvaginal", "termos": ["OBSTETRICA", "TRANSVAGINAL"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "marcar": "TODOS", "cid": "Z34"},
+    {"id": "morfologica_1", "termos": ["MORFOLOG"], "trimestre": 1, "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": "TODOS", "cid": "Z34"},
+    {"id": "morfologica_2", "termos": ["MORFOLOG"], "trimestre": 2, "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO II TRIMESTRE", "marcar": ["ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE"], "cid": "Z34"},
+    {"id": "translucencia", "termos": ["TRANSLUCENCIA"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": ["OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL"], "cid": "Z34"},
+    {"id": "ecocardiograma_fetal", "termos": ["ECOCARDIO", "FETAL"], "grupo": "Ecografia", "subgrupo": "ECOCARDIOGRAMA FETAL", "marcar": ["ECOCARDIOGRAMA FETAL"], "cid": "Z34"},
+    {"id": "obstetrica_doppler", "termos": ["OBSTETRICA", "DOPPLER"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA COM DOPPLERFLUXOMETRIA", "marcar": ["OBSTÉTRICA COM DOPPLERFLUXOMETRIA"], "cid": "Z34"},
+    {"id": "endovaginal", "termos": ["ENDOVAGINAL"], "grupo": "Ecografia", "subgrupo": "ENDOVAGINAL", "marcar": ["OBSTÉTRICA DO I TRIMESTRE ENDOVAGINAL"], "cid": "Z34"},
+    {"id": "transvaginal_doppler", "termos": ["TRANSVAGINAL", "DOPPLER"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"], "cid": "Z01.4"},
+    {"id": "transvaginal", "termos": ["TRANSVAGINAL"], "grupo": "Ecografia", "subgrupo": "ECOGRAFIA TRANSVAGINAL", "marcar": ["ECOGRAFIA TRANSVAGINAL"], "cid": "Z01.4"},
+    {"id": "abdome_total", "termos": ["ABDOM", "TOTAL"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA DE ABDOME TOTAL"], "cid": "Z01.4"},
+    {"id": "mamaria", "termos": ["ECOGRAFIA", "MAMARIA"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA MAMÁRIA BILATERAL"], "cid": "Z01.4"},
+    {"id": "axilar", "termos": ["ECOGRAFIA", "AXILAR"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA AXILAR BILATERAL"], "cid": "Z01.4"},
+    {"id": "tireoide", "termos": ["ECOGRAFIA", "TIREOIDE"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA"], "cid": "Z01.4"},
+    {"id": "obstetrica_simples", "termos": ["ECOGRAFIA", "OBSTETRICA"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "marcar": ["ECOGRAFIA OBSTÉTRICA SIMPLES"], "cid": "Z34"},
+    {"id": "cardiotocografia", "termos": ["CARDIOTOCO"], "grupo": "Obstetrícia", "subgrupo": "CARDIOTOCOGRAFIA ANTEPARTO", "marcar": ["IC: AVALIAR VITALIDADE FETAL"], "cid": "Z34"},
+    {"id": "coleta_preventivo", "termos": ["PREVENTIVO"], "grupo": "Ginecologia", "subgrupo": "COLETA DE PREVENTIVO", "marcar": ["COLETA DE MATERIAL CÉRVICO-VAGINAL"], "cid": "Z01.4"},
+    {"id": "mamografia", "termos": ["MAMOGRAFIA"], "grupo": "Ginecologia", "subgrupo": "MAMOGRAFIA DIGITAL BILATERAL", "marcar": ["MAMOGRAFIA DIGITAL BILATERAL"], "cid": "Z01.4"},
+    {"id": "triagem", "termos": ["TRIAGEM"], "grupo": "Ecografia", "subgrupo": "SEM CATEGORIA", "marcar": ["TRIAGEM", "OXIMETRIA NÃO INVASIVA"], "cid": "R06.0", "aviso": "CID R06.0 (dispneia) está na lista 'Em aberto' do documento. Confirme que vale para esta paciente."}
+  ],
+  "relatorios": [
+    {"id": "nutricao", "termos": ["NUTRI"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "cids": ["E63.9"]},
+    {"id": "fonoaudiologia", "termos": ["FONO"], "filtro": "sessão fono", "modelo": "SESSÃO FONO", "cids": ["P92.5", "N64.0"]},
+    {"id": "fisioterapia", "termos": ["FISIO"], "filtro": "relatório clínico fisio", "modelo": "Relatório Clínico Fisioterapeutico", "cids": ["N80.0", "R10.2"], "cids_modo": "qualquer", "aviso": "O modelo traz justificativa de assoalho pélvico e 4 sessões. Confirme que é o caso."},
+    {"id": "psicologia", "termos": ["PSICO"], "filtro": "psicólogo", "modelo": "Encaminho paciente para acompanhamento com psicólogo", "cids": ["F41"], "aviso": "O modelo traz CID F41 (ansiedade) e 10 sessões. Confirme que é o caso."}
+  ]
+}

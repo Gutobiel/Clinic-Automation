@@ -1,0 +1,38 @@
+<!doctype html><meta charset="utf-8"><title>Réplica do iGUT (feita a partir do vídeo)</title>
+<div>iGUT Clínicas <span>MARCONDES.JUNIOR</span> <a onclick="show('emerg')">Emergência</a></div>
+<div id="emerg" hidden><input placeholder="Buscar paciente..." oninput="sug.hidden=this.value.length<5">
+<ul id="sug" hidden><li onclick="show('ficha')">PACIENTE TESTE SILVA|111.111.111-11|1|PARTICULAR</li>
+<li onclick="show('ficha')">PACIENTE TESTE SILVA|529.982.247-25|2|PARTICULAR</li></ul></div>
+<div id="ficha" hidden><a onclick="pop.hidden=false">Consulta</a>
+<div id="pop" hidden><select><option value="1">Unidade Asa Sul</option><option value="2">Unidade Asa Norte</option></select>
+<button onclick="pop.hidden=true;OPEN?aviso.hidden=false:show('cons')">Enviar</button></div>
+<div id="aviso" hidden><button onclick="show('cons')">Continuar Consulta</button><button onclick="window.novo=1;show('cons')">Iniciar Novo Atendimento</button></div></div>
+<div id="cons" hidden><p>PACIENTE TESTE SILVA</p><p>Prontuário: 2 Atendimento: 9 Data: <span id="dt"></span></p>
+<a>Triagem</a> <a onclick="tab('rel')">Relatorio</a> <a onclick="tab('ex')">Exames</a>
+<button onclick="window.finalizou=1">Finalizar</button><button onclick="window.salvou=1">Salvar Exames</button><button onclick="window.salvou=1">Salvar Relatorio Medico</button>
+<div id="ex" hidden><select><option>PARTICULAR</option></select><select><option>ELETIVA</option></select>
+<input placeholder="CID-10"><input placeholder="CID-10"><input placeholder="CID-10"><textarea id="obs" placeholder="Obs - Motivo - Relatório - Outros"></textarea>
+<div id="g"></div><div id="s"></div><div id="e"></div></div>
+<div id="rel" hidden><iframe class="cke_wysiwyg_frame" srcdoc="<body contenteditable></body>"></iframe>
+<input placeholder="Filtre e escolha um modelo" oninput="models(this.value)"><ul id="m"></ul></div></div>
+<script>
+const OPEN = location.search.includes('aberta');
+const T = {Ecografia:{'SEM CATEGORIA':[['TRIAGEM','OXIMETRIA NÃO INVASIVA'],'R06.0'],
+ 'COMBO GINECOLOGICO':[['ECOGRAFIA DE ABDOME TOTAL','ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA','ECOGRAFIA MAMÁRIA BILATERAL','ECOGRAFIA AXILAR BILATERAL'],'Z01.4'],
+ 'ECOGRAFIA TRANSVAGINAL':[['ECOGRAFIA TRANSVAGINAL'],'Z01.4'],
+ 'MORFOLÓGICA DO I TRIMESTRE':[['OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO','DOPPLER ISOLADO DE ÓRGÃOS (ARTÉRIAS UTERINAS)'],'Z34']},
+ GINECOLOGIA:{'COLETA DE PREVENTIVO':[['COLETA DE MATERIAL CÉRVICO-VAGINAL'],'Z01.4']}};
+const M = {'Pedido nutri':'SOLICITO: Acompanhamento Nutricional CID: E63.9','Pedido nutri ':'SOLICITO: Acompanhamento Nutricional CID: E63.9','PEDIDO NUTRI (PLENUM)':'OUTRO','SESSÃO FONO':'SOLICITO: Sessão CID: P925   , N 640'};
+const show = id => ['emerg','ficha','cons'].forEach(x => document.getElementById(x).hidden = x !== id);
+const tab = id => ['ex','rel'].forEach(x => document.getElementById(x).hidden = x !== id);
+const strip = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+dt.textContent = location.search.includes('antiga') ? '01/01/2020' : new Date().toLocaleDateString('pt-BR');
+const on = {};
+const add = (p, tag, t, f) => { const x = document.createElement(tag); x.textContent = t; x.onclick = f; p.append(x); return x; };
+for (const gr in T) add(g,'a',gr,() => { s.innerHTML=''; e.innerHTML=''; for (const su in T[gr]) add(s,'a',su,() => setTimeout(() => exams(T[gr][su]),300)); });
+function exams([list, cid]) { e.innerHTML='';
+ const row = (t, f) => { const d = add(e,'div',''); const l = add(d,'label',t); const c = document.createElement('input'); c.type='checkbox'; c.onchange=()=>f(c); l.prepend(c); return c; };
+ const boxes = []; row('Selecionar/Desmarcar Todos', c => { boxes.forEach(b => b.checked=c.checked); obs.value += (obs.value?' ':'')+'CID: '+cid; });
+ list.forEach(t => boxes.push(row(t, c => { if (c.checked) obs.value += (obs.value?' ':'')+'CID: '+cid; }))); }
+function models(q) { m.innerHTML=''; for (const k in M) if (strip(k).includes(strip(q))) add(m,'li',k,() => document.querySelector('iframe').contentDocument.body.textContent = M[k]); }
+</script>
