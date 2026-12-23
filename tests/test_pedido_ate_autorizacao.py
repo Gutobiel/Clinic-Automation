@@ -1,0 +1,678 @@
+"""Do pedido assinado até a autorização: PDF -> Drive (03_Pedidos_Medicos) -> auditor -> portal.
+
+O Drive, o iGUT e o convênio são de mentira aqui; os dados são fictícios.
+"""
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+import re
+import subprocess
+import sys
+import threading
+from dataclasses import asdict
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import pkcs7
+from cryptography.x509.oid import NameOID
+from playwright.async_api import Error as PlaywrightError
+from test_medical_orders import CAT, MARCONDES, ROOT, appt
+
+from core.api.mock_portal import _build_minimal_pdf
+from core.auditor.anti_glosa import AntiGlosaAuditor
+from core.config import settings as configuracao
+from core.config.settings import AppSettings, load_tenant_pack
+from core.connectors import google_drive
+from core.connectors.google_drive import GoogleDriveConnector
+from core.connectors.igut_api import IgutApiConnector
+from core.connectors.igut_order_pdf import check_order_pdf, newest_pdf
+from core.connectors.igut_orders import same_doctor
+from core.domain.medical_order_catalog import order_file_name, order_file_owner
+from core.domain.models import GuideJob, GuideJobStatus, PortalExecutionResult
+from core.orchestrator.router import PortalRouter
+from core.orchestrator.runner import GuideOrchestrator
+from scripts import demo_interativa_convenio as atalho1
+from scripts import preparar_pedidos_medicos as programa
+
+HOJE = date.today()
+CPF = "52998224725"
+ROUTER = PortalRouter(load_tenant_pack("nova-gesta"))
+LINHAS = [
+    "CLÍNICA NOVA GESTA - PEDIDO DE EXAME", "Paciente: Paciente Teste Silva   CPF: 529.982.247-25",
+    "ECOGRAFIA TRANSVAGINAL", "Obs: CID: Z01.4", f"Brasília, {HOJE:%d/%m/%Y}",
+]
+
+
+def order_pdf(lines: list[str] | None = None, signer: str = MARCONDES) -> bytes:
+    """PDF de pedido com assinatura digital de um certificado fictício, no formato do ICP-Brasil (NOME:CPF)."""
+    data = _build_minimal_pdf(LINHAS if lines is None else lines)
+    if not signer:
+        return data
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{signer}:00000000191")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1)).sign(key, hashes.SHA256())
+    )
+    signature = pkcs7.PKCS7SignatureBuilder().set_data(data).add_signer(cert, key, hashes.SHA256()).sign(
+        serialization.Encoding.DER, [pkcs7.PKCS7Options.DetachedSignature]
+    )
+    field = b"\n9 0 obj << /Type /Sig /ByteRange [0 1 2 3] /Contents <" + signature.hex().encode() + b"0" * 400 + b"> >> endobj\n"
+    return data + field + data[data.rindex(b"startxref"):]
+
+
+# ---------------------------------------------------------------------- Drive de mentira
+
+FOLDER = "application/vnd.google-apps.folder"
+
+
+class FakeDrive:
+    """Google Drive em memória: atende as mesmas chamadas HTTP do conector, com dois arquivos por página."""
+
+    def __init__(self) -> None:
+        self.items: dict[str, dict] = {}
+
+    def add(self, name: str, parent: str = "raiz", data: bytes | None = None) -> str:
+        item_id = f"id{len(self.items) + 1}"
+        self.items[item_id] = {
+            "id": item_id, "name": name, "parent": parent, "data": data,
+            "mimeType": FOLDER if data is None else "application/octet-stream",
+            "modifiedTime": f"2026-12-23T10:00:{len(self.items):02d}Z",
+        }
+        return item_id
+
+    def inside(self, parent: str) -> dict[str, dict]:
+        return {i["name"]: i for i in self.items.values() if i["parent"] == parent}
+
+    def patient(self, name: str, ficha: dict | None = None, orders: dict[str, bytes] | None = None) -> str:
+        folder = self.add(name)
+        if ficha is not None:
+            self.add("ficha_paciente.json", folder, json.dumps(ficha).encode())
+        if orders:
+            sub = self.add("03_Pedidos_Medicos", folder)
+            for order, data in orders.items():
+                self.add(order, sub, data)
+        return folder
+
+    def ficha(self, folder: str) -> dict:
+        return json.loads(self.inside(folder)["ficha_paciente.json"]["data"])
+
+    def orders(self, folder: str) -> dict[str, dict]:
+        sub = self.inside(folder).get("03_Pedidos_Medicos")
+        return self.inside(sub["id"]) if sub else {}
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        path, params = request.url.path, dict(request.url.params)
+        if path == "/token":
+            return httpx.Response(200, json={"access_token": "x", "expires_in": 3600})
+        if request.method == "GET" and path == "/drive/v3/files":
+            query = params["q"]
+            hits = list(self.inside(re.search(r"'([^']+)' in parents", query).group(1)).values())
+            name = re.search(r"name = '([^']+)'", query)
+            hits = [i for i in hits if (not name or i["name"] == name.group(1)) and ("mimeType" not in query or i["data"] is None)]
+            start = int(params.get("pageToken", 0))
+            body: dict = {"files": [{k: i[k] for k in ("id", "name", "mimeType", "modifiedTime")} for i in hits[start:start + 2]]}
+            if len(hits) > start + 2 and "nextPageToken" in params["fields"]:
+                body["nextPageToken"] = str(start + 2)
+            return httpx.Response(200, json=body)
+        if request.method == "GET":
+            return httpx.Response(200, content=self.items[path.split("/")[-1]]["data"])
+        if request.method == "PATCH":
+            self.items[path.split("/")[-1]]["data"] = request.content
+            return httpx.Response(200, json={})
+        if path.startswith("/upload"):
+            _, meta, data, _ = request.content.split(b"--aegis_clinic_automation_boundary")
+            info, content = json.loads(meta.split(b"\r\n\r\n", 1)[1]), data.split(b"\r\n\r\n", 1)[1][:-2]
+        else:
+            info, content = json.loads(request.content), None
+        return httpx.Response(200, json={"id": self.add(info["name"], info["parents"][0], content), "name": info["name"]})
+
+
+@pytest.fixture
+def drive(monkeypatch) -> FakeDrive:
+    fake = FakeDrive()
+    client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(fake.answer))
+    monkeypatch.setattr(google_drive, "httpx", SimpleNamespace(AsyncClient=client))
+    return fake
+
+
+@pytest.fixture
+def settings(tmp_path) -> AppSettings:
+    return AppSettings(
+        db_path=str(tmp_path / "jobs.db"), downloads_dir=str(tmp_path / "baixados"),
+        igut_web_url=(ROOT / "tests/fixtures/igut_replica.html").as_uri(),
+        google_drive_auth_mode="oauth2", google_drive_root_folder_id="raiz", google_drive_oauth_client_id="x",
+        google_drive_oauth_client_secret="x", google_drive_oauth_refresh_token="x",
+    )
+
+
+@pytest.fixture
+def respostas(monkeypatch, tmp_path) -> dict:
+    """Respostas da pessoa, por trecho da pergunta. Pergunta sem resposta prevista derruba o teste."""
+    answers: dict = {}
+    asked: list[str] = []
+
+    async def ask(question: str) -> str:
+        asked.append(question)
+        reply = next(reply for part, reply in answers.items() if part in question)
+        return await reply() if callable(reply) else reply
+
+    monkeypatch.setattr(programa, "ask", ask)
+    monkeypatch.setattr(programa, "DONE_FILE", tmp_path / "assinados.json")
+    answers["_perguntas"] = asked
+    return answers
+
+
+def test_os_testes_nunca_leem_o_env_verdadeiro(monkeypatch, tmp_path) -> None:
+    (tmp_path / "tenants" / "nova-gesta").mkdir(parents=True)
+    (tmp_path / "tenants" / "nova-gesta" / ".env").write_text("TELEGRAM_BOT_TOKEN=verdadeiro\nGOOGLE_DRIVE_ROOT_FOLDER_ID=verdadeiro\n")
+    monkeypatch.setattr(configuracao, "BASE_DIR", tmp_path)
+    loaded = AppSettings.load("nova-gesta")
+    assert "verdadeiro" not in (loaded.telegram_bot_token, loaded.google_drive_root_folder_id)
+
+
+# ---------------------------------------------------------------------- roteador e política
+
+
+@pytest.mark.parametrize("convenio", ["Saúde Caixa", "Postal Saúde", "INAS - GDF Saúde", "Amil", "TST-Saúde", "SIS - Senado"])
+def test_consulta_comum_continua_sem_pedido_e_com_o_codigo_de_consulta(convenio: str) -> None:
+    for tipo in (
+        "Consulta", "PRIMEIRA CONSULTA - 20 MIN", "Retorno", "Consulta Pré-natal", "Consulta Ginecologia",
+        "Consulta em consultório", "Consulta cardiológica",
+    ):
+        route = ROUTER.resolve(convenio, "Ginecologia e Obstetrícia", tipo)
+        assert route and not route.requires_medical_order_attachment and route.guide_type == "Consulta"
+        assert len(route.procedure_codes) == 1 and set(route.procedure_codes) <= ROUTER.consult_codes
+
+
+def test_tudo_que_o_catalogo_conhece_exige_pedido_e_nunca_vai_como_consulta() -> None:
+    texts = ["US obstétrica", "USG mamas", "Eco transvaginal", "Consulta + Triagem", "Sessão de fisioterapia", "Exames cardiológicos"]
+    for rule in CAT.data["exames"] + CAT.data["relatorios"] + CAT.data["conferir"]:
+        first, *rest = [t if isinstance(t, list) else [t] for t in rule["termos"]]
+        # Sozinhas, estas duas palavras são de consulta: "em consultório" e "cardiológica".
+        texts += [" ".join([word, *(alt[0] for alt in rest)]) for word in first if word not in ("CONSULTORIO", "CARDIOLOGIC")]
+    for text in texts:
+        for insurer in ("Saúde Caixa", "Postal Saúde", "INAS - GDF Saúde"):
+            route = ROUTER.resolve(insurer, "Ginecologia", text)
+            assert route and route.requires_medical_order_attachment, text
+            assert route.procedure_codes == [], text
+            assert ROUTER.resolve(insurer, "Ginecologia", text, ["40901300"]).procedure_codes == ["40901300"]
+
+
+# ---------------------------------------------------------------------- auditor
+
+
+def job(**changes) -> GuideJob:
+    data = {
+        "id": "j1", "tenant_slug": "nova-gesta", "igut_appointment_id": "777", "patient_name": "Paciente Teste Silva",
+        "patient_cpf": "529.982.247-25", "insurance_name": "Postal Saúde", "card_number": "0045012345678901",
+        "specialty": "Ginecologia", "appointment_type": "US Transvaginal", "appointment_date": HOJE.isoformat(),
+        "procedure_codes": ["40901300"],
+    }
+    return GuideJob(**{**data, **changes})
+
+
+def audit(files: list[str], dossier: dict | None = None, **changes):
+    j = job(**changes)
+    route = ROUTER.resolve(j.insurance_name, j.specialty, j.appointment_type, j.procedure_codes or None)
+    listed = [{"id": f"arq{n}", "name": name} for n, name in enumerate(files)]
+    result = AntiGlosaAuditor().audit(j, route, dossier, medical_order_files=listed)
+    return result, [i.code for i in result.issues]
+
+
+MEU, DE_OUTRO = order_file_name(HOJE, "777"), order_file_name(HOJE, "888")
+DO_CRM = f"{HOJE.isoformat()}_pedido_medico_ecografia_9d4e10.pdf"
+
+
+def test_auditor_usa_so_o_pedido_do_proprio_atendimento() -> None:
+    assert (order_file_owner(MEU), order_file_owner(DO_CRM), order_file_owner("pedido.pdf")) == ("777", "", "")
+    assert audit([DE_OUTRO, DO_CRM, MEU])[0].medical_order_file_id == "arq2"
+    assert audit([DE_OUTRO, DO_CRM])[0].medical_order_file_id == "arq1"  # como hoje: o mais novo enviado pelo CRM
+    result, codes = audit([DE_OUTRO])
+    assert codes == ["MISSING_MEDICAL_ORDER"] and "de outro atendimento" in result.alert_message
+    assert audit([MEU], {"paciente": {"cpf": "11144477735"}})[1] == ["PATIENT_MISMATCH"]
+    assert audit([MEU], {"paciente": {"cpf": CPF}})[1] == []
+    assert audit([order_file_name(HOJE - timedelta(days=31), "777")])[1] == ["EXPIRED_MEDICAL_ORDER"]
+
+
+def test_auditor_le_a_lista_de_documentos_do_crm() -> None:
+    def crm(**campos) -> dict:
+        return {"documentos": [
+            {"categoria": "carteirinha_convenio", "drive_file_id": "x", "ocr_alertas": ["Foto tremida"]},
+            {"categoria": "pedido_medico", "drive_file_id": "arq0", "ocr_campos": campos},
+        ]}
+
+    assert audit([DO_CRM], crm(data_pedido=HOJE.isoformat(), possui_assinatura=True))[1] == []
+    assert audit([DO_CRM], crm(possui_assinatura=False))[1] == ["INVALID_MEDICAL_ORDER"]
+    assert audit([DO_CRM], crm(data_pedido="2026-01-10"))[1] == ["EXPIRED_MEDICAL_ORDER"]
+    # O alerta de um pedido antigo não trava o pedido novo, feito para este atendimento.
+    assert audit(["outro.pdf", MEU], crm(possui_assinatura=False))[1] == []
+    antiga = {"documentos": {"pedido_medico": {"drive_file_id": "velho", "possui_assinatura": False}}}
+    assert audit([MEU], antiga)[1] == []
+    # Consulta comum com a mesma lista continua passando.
+    assert audit([], crm(), appointment_type="Consulta", procedure_codes=["10101012"])[1] == []
+
+
+def test_auditor_pede_o_codigo_do_exame_em_vez_de_usar_o_de_consulta() -> None:
+    for codes in ([], ["10101012"]):
+        route = ROUTER.resolve("Saúde Caixa", "Ginecologia", "US Transvaginal", codes or None)
+        result = AntiGlosaAuditor().audit(job(procedure_codes=route.procedure_codes), route, medical_order_files=[{"id": "a", "name": MEU}])
+        assert [i.code for i in result.issues] == ["MISSING_TUSS_CODES"] and "não serve" in result.alert_message
+
+
+# ---------------------------------------------------------------------- PDF
+
+
+def test_confere_o_pdf_antes_de_enviar(tmp_path) -> None:
+    plan = CAT.plan(appt("US Transvaginal"))
+    pdf = tmp_path / "pedido.pdf"
+
+    def check(lines: list[str] | None = None, signer: str = MARCONDES):
+        pdf.write_bytes(order_pdf(lines, signer))
+        return check_order_pdf(pdf, plan, HOJE)
+
+    good = check()
+    assert (good.recusado, good.duvidas, good.assinado_por) == ("", [], [MARCONDES])
+    por_extenso = f"Brasília, {HOJE.day} de {'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro'.split()[HOJE.month - 1]} de {HOJE.year}"
+    assert check([*LINHAS[:4], por_extenso]).duvidas == []
+
+    outra = [LINHAS[0], "Paciente: Outra Pessoa Qualquer   CPF: 111.444.777-35", *LINHAS[2:]]
+    assert "nome nem o CPF" in check(outra).recusado
+    assert "nome nem o CPF" in check([LINHAS[0], "Paciente: Impaciente Teste", *LINHAS[2:]]).recusado
+
+    def doubt(lines: list[str] | None = None, signer: str = MARCONDES) -> str:
+        result = check(lines, signer)
+        assert not result.recusado
+        return " ".join(result.duvidas)
+
+    assert "não aparece igual" in doubt([LINHAS[0], "CPF: 529.982.247-25", *LINHAS[2:]])
+    # Nome que começa igual, mas é outra pessoa; já o CPF do médico no carimbo da assinatura é normal.
+    assert "CPF que não é o da paciente" in doubt([LINHAS[0], "Paciente: Paciente Teste Silva Souza CPF: 111.444.777-35", *LINHAS[2:]])
+    assert check([LINHAS[0], "Paciente: Paciente Teste Silva", *LINHAS[2:], "Assinado por CPF 000.000.001-91"]).duvidas == []
+    assert "data da assinatura" in doubt([*LINHAS[:4], "Brasília, 01/10/2026"])
+    assert "CID Z01.4" in doubt([*LINHAS[:3], "Obs: CID: Z34", LINHAS[4]])
+    assert "ECOGRAFIA TRANSVAGINAL" in doubt([*LINHAS[:2], "TRIAGEM", *LINHAS[3:]])
+    assert "não tem assinatura digital" in doubt(signer="")
+    assert "assinado por CAMILA LOPES" in doubt(signer="CAMILA LOPES GUERRA DE OLIVEIRA")
+    assert "imagem" in doubt([""])
+    pdf.write_bytes(b"%PDF-1.4\nincompleto")
+    assert "não abriu" in check_order_pdf(pdf, plan, HOJE).recusado
+
+
+def test_pega_o_pdf_mais_novo_mesmo_sem_a_extensao(tmp_path) -> None:
+    assert newest_pdf(tmp_path) is None
+    (tmp_path / "pagina.html").write_text("<html>")
+    (tmp_path / "metade.pdf.crdownload").write_bytes(b"%PDF-1.4")
+    assert newest_pdf(tmp_path) is None
+    (tmp_path / "imprimir").write_bytes(b"%PDF-1.4")
+    assert newest_pdf(tmp_path).name == "imprimir"
+
+
+def test_login_vale_com_ou_sem_o_titulo_de_doutor() -> None:
+    assert same_doctor("MARCONDES.JUNIOR", f"DR {MARCONDES}") and same_doctor("ANA.EXEMPLO", "Dra. Ana Exemplo")
+    assert not same_doctor("DRA.ANA", "Dra. Beatriz Ana")
+
+
+# ---------------------------------------------------------------------- Drive
+
+
+async def test_acha_a_pasta_da_paciente_em_qualquer_pagina(drive, settings) -> None:
+    for n in range(5):
+        drive.patient(f"OUTRA PESSOA {n} - 0000000000{n}")
+    folder = drive.patient(f"PACIENTE TESTE SILVA - {CPF}")
+    connector = GoogleDriveConnector(settings)
+    assert await connector.ensure_patient_folder(cpf=CPF, name="Paciente Teste Silva") == folder
+    assert len(drive.inside("raiz")) == 6  # não criou pasta repetida
+
+
+async def test_pdf_vai_para_a_pasta_certa_e_a_ficha_do_crm_continua_inteira(drive, settings, respostas) -> None:
+    plan = CAT.plan(appt("US Transvaginal", aid="777"))
+    plan.appointment["patient"]["phone"] = "(61) 90000-1234"
+    pdf = Path(settings.downloads_dir)
+    pdf.mkdir()
+    pdf = pdf / "x.pdf"
+    pdf.write_bytes(order_pdf())
+
+    card = {"categoria": "carteirinha_convenio", "nome_arquivo": "carteirinha.jpg"}
+    mine = drive.patient(f"PACIENTE TESTE - {CPF}", {"paciente": {"nome": "Nome no CRM"}, "documentos": [card]})
+    assert await programa.send_to_drive(settings, plan, pdf, HOJE) == MEU
+    assert drive.orders(mine)[MEU]["data"] == pdf.read_bytes()
+    first, second = drive.ficha(mine)["documentos"]
+    assert first == card and second["drive_file_id"] == drive.orders(mine)[MEU]["id"]
+    assert drive.ficha(mine)["paciente"] == {"nome": "Nome no CRM", "cpf": CPF}
+    # E o auditor entende o que foi gravado.
+    assert audit([DO_CRM, MEU], drive.ficha(mine))[1] == []
+
+    # Pasta achada pelo telefone, com a ficha de outro CPF (mãe e bebê): não usa e cria a da paciente.
+    drive.items.clear()
+    mother = drive.patient("MAE TESTE - 5561900001234", {"paciente": {"cpf": "11144477735"}})
+    await programa.send_to_drive(settings, plan, pdf, HOJE)
+    created = drive.inside("raiz")[f"Paciente Teste Silva - {CPF}"]["id"]
+    assert not drive.orders(mother) and MEU in drive.orders(created)
+    assert respostas["_perguntas"] == []
+
+    # Pasta sem CPF em lugar nenhum: só a pessoa sabe dizer.
+    for reply, uses_it in (("s", True), ("", False)):
+        drive.items.clear()
+        unknown = drive.patient("PACIENTE TESTE SILVA - 5561900001234", {"documentos": {"rg": {"legivel": True}}})
+        respostas["não tem CPF"] = reply
+        await programa.send_to_drive(settings, plan, pdf, HOJE)
+        assert (MEU in drive.orders(unknown)) is uses_it
+        assert len(respostas["_perguntas"]) == 1  # não pergunta duas vezes da mesma pasta
+        respostas["_perguntas"].clear()
+        if uses_it:
+            assert set(drive.ficha(unknown)["documentos"]) == {"rg", "pedido_medico"}
+            assert audit([MEU], drive.ficha(unknown))[1] == []
+
+
+# ---------------------------------------------------------------------- orquestrador
+
+
+class FakePortal:
+    """No lugar do agente que opera o portal do convênio: só guarda o que receberia."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def execute_guide_flow(self, **call) -> PortalExecutionResult:
+        self.calls.append(call)
+        return PortalExecutionResult(final_status="IN_ANALYSIS", guide_number="1")
+
+
+def orchestrator(settings: AppSettings) -> tuple[GuideOrchestrator, list[str]]:
+    orch = GuideOrchestrator(settings, browser_agent=FakePortal())
+    used: list[str] = []
+
+    async def fixed(name: str, **call) -> PortalExecutionResult:
+        used.append(f"{name} {call['job'].procedure_codes}")
+        return PortalExecutionResult(final_status="IN_ANALYSIS", guide_number="1")
+
+    orch._execute_benner_wes = functools.partial(fixed, "caixa")
+    orch._execute_maida_gdf = functools.partial(fixed, "gdf")
+    return orch, used
+
+
+async def run(orch: GuideOrchestrator, **changes) -> dict:
+    saved, _ = orch.store.upsert_job(job(**changes))
+    return (await orch.process_job(saved.id))["job"]
+
+
+async def test_portal_recebe_o_pdf_do_pedido_certo(drive, settings) -> None:
+    right = order_pdf()
+    drive.patient(f"PACIENTE - {CPF}", {"documentos": []}, {MEU: right, DE_OUTRO: b"%PDF-outro", DO_CRM: b"%PDF-crm"})
+    orch, _ = orchestrator(settings)
+    assert (await run(orch))["status"] == GuideJobStatus.IN_ANALYSIS
+    [call] = orch.browser_agent.calls
+    assert Path(call["medical_order_local_path"]).read_bytes() == right
+    assert call["job"].procedure_codes == ["40901300"]
+
+
+async def test_sem_pedido_ou_sem_codigo_nao_chega_ao_portal(drive, settings) -> None:
+    drive.patient(f"PACIENTE - {CPF}", {}, {MEU: order_pdf()})
+    orch, used = orchestrator(settings)
+    blocked = await run(orch, id="a", insurance_name="Saúde Caixa", procedure_codes=[])
+    assert blocked["status"] == GuideJobStatus.BLOCKED_MISSING_DOCS and "código (TUSS)" in blocked["denial_reason"]
+    # Job gravado antes desta regra, com o código de consulta num exame.
+    old = await run(orch, id="b", batch_index=1, insurance_name="Saúde Caixa", procedure_codes=["10101012"])
+    assert old["status"] == GuideJobStatus.BLOCKED_MISSING_DOCS and old["procedure_codes"] == []
+    missing = await run(orch, id="c", igut_appointment_id="999")
+    assert missing["status"] == GuideJobStatus.BLOCKED_MISSING_DOCS and "não encontrado" in missing["denial_reason"]
+    assert used == [] and orch.browser_agent.calls == []
+
+
+async def test_atalhos_que_so_informam_a_carteirinha_tambem_conferem_a_pasta(drive, settings) -> None:
+    """Os atalhos 1 e 4 passam a carteirinha pronta; o pedido continua conferido com a ficha do Drive."""
+    card = {"convenio": {"validade": "Indeterminada", "numero_carteirinha": "0045012345678901"}}
+    drive.patient(f"PACIENTE - {CPF}", {"paciente": {"cpf": "11144477735"}, "convenio_atual": {"validade": "01/01/2020"}}, {MEU: order_pdf()})
+    orch, used = orchestrator(settings)
+    for n, (changes, status) in enumerate((
+        ({}, GuideJobStatus.BLOCKED_MISSING_DOCS),
+        ({"insurance_name": "Saúde Caixa", "appointment_type": "Consulta", "procedure_codes": []}, GuideJobStatus.IN_ANALYSIS),
+    )):
+        saved, _ = orch.store.upsert_job(job(id=str(n), batch_index=n, **changes))
+        result = (await orch.process_job(saved.id, dossier_override=card))["job"]
+        assert result["status"] == status
+        assert ("de outro CPF" in str(result["denial_reason"])) is (n == 0)
+    assert used == ["caixa ['10101012']"] and orch.browser_agent.calls == []
+
+
+async def test_modo_benner_do_atalho_1_nao_pede_exame_sem_conferir_o_pedido(settings, monkeypatch, capsys) -> None:
+    class Api(IgutApiConnector):
+        async def list_scheduled_appointments(self, start, end):
+            return [appt("US Transvaginal")]
+
+    def opened(**_):
+        raise AssertionError("não pode abrir o portal")
+
+    fake = settings.model_copy(update={"igut_api_user": "x", "igut_api_pass": "x"})
+    monkeypatch.setattr(atalho1, "AppSettings", SimpleNamespace(load=lambda slug: fake))
+    monkeypatch.setattr(atalho1, "IgutApiConnector", Api)
+    monkeypatch.setattr(atalho1, "BennerWesConnector", opened)
+    command = ["x", "--convenio", "SAUDE CAIXA", "--data", "24/12/2026", "--carteirinha", "0045012345678901", "--motor", "benner", "--auto"]
+    monkeypatch.setattr(sys, "argv", [*command, "--incluir-com-pedido"])
+    assert await atalho1.main() == 1 and "[PAREI]" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", command)  # sem a opção, o exame nem aparece na lista
+    assert await atalho1.main() == 1 and "foram ocultados" in capsys.readouterr().out
+
+
+async def test_conector_que_nao_anexa_o_pedido_para_e_avisa(drive, settings) -> None:
+    drive.patient(f"PACIENTE - {CPF}", {}, {MEU: order_pdf()})
+    orch, used = orchestrator(settings)
+    caixa = await run(orch, id="a", insurance_name="Saúde Caixa")
+    gdf = await run(orch, id="b", batch_index=1, insurance_name="INAS - GDF Saúde", specialty="Fonoaudiologia", appointment_type="Consulta")
+    for result in (caixa, gdf):
+        assert result["status"] == GuideJobStatus.AWAITING_HUMAN_2FA and "Nada foi enviado" in result["denial_reason"]
+    assert used == [] and orch.browser_agent.calls == []
+    # Depois de autorizar à mão e vincular o número, o sistema baixa a guia, mesmo sem o código.
+    await run(orch, id="c", batch_index=2, insurance_name="Saúde Caixa", procedure_codes=[], metadata={"existing_authorization": "123"})
+    assert used == ["caixa []"]
+
+
+async def test_consulta_sem_pedido_segue_pelo_mesmo_caminho_de_antes(drive, settings) -> None:
+    drive.patient(f"PACIENTE - {CPF}", {})
+    orch, used = orchestrator(settings)
+    for n, insurer in enumerate(("Saúde Caixa", "INAS - GDF Saúde")):
+        result = await run(orch, id=str(n), batch_index=n, insurance_name=insurer, appointment_type="Consulta", procedure_codes=[])
+        assert result["status"] == GuideJobStatus.IN_ANALYSIS
+    assert used == ["caixa ['10101012']", "gdf ['10101012']"]
+
+
+async def test_codigo_informado_depois_na_agenda_chega_ao_job_parado(settings) -> None:
+    orch, _ = orchestrator(settings)
+    slot = {
+        **appt("US Transvaginal", aid="777"), "card_number": "0045012345678901", "unit": {"name": "Asa Norte"}, "explicit_tuss_codes": [],
+    }
+    await orch._create_jobs_from_appointments([slot])
+    [created] = orch.store.list_jobs()
+    assert created.procedure_codes == []
+    await orch._create_jobs_from_appointments([{**slot, "explicit_tuss_codes": ["40901300"]}])
+    [updated] = orch.store.list_jobs()
+    assert updated.id == created.id and updated.procedure_codes == ["40901300"]
+
+
+# ---------------------------------------------------------------------- caminho inteiro
+
+
+@pytest.fixture
+def igut_baixa_pdf():
+    """Endereço que entrega o PDF como arquivo, no lugar da tela do iGUT que não aparece no vídeo."""
+    files = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            data = files[self.path]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", 'attachment; filename="pedido.pdf"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", files
+    server.shutdown()
+
+
+async def test_do_preenchimento_ate_o_portal(drive, settings, respostas, igut_baixa_pdf, tmp_path, capsys) -> None:
+    from playwright.async_api import async_playwright
+
+    address, files = igut_baixa_pdf
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    files["/errado"] = order_pdf([LINHAS[0], "Paciente: Outra Pessoa Qualquer", *LINHAS[2:]])
+    files["/certo"] = order_pdf()
+    plan = CAT.plan(appt("US Transvaginal", aid="777", conv="PARTICULAR"), incluir_particular=True)
+    baixados = Path(settings.downloads_dir) / "pedidos_medicos" / "777"
+
+    async with async_playwright() as pw:
+        # Como no uso real: um Chrome à parte, e o sistema se liga a ele.
+        chrome = subprocess.Popen([
+            pw.chromium.executable_path, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={tmp_path / 'perfil'}",
+            "--no-first-run", "about:blank",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            port_file = tmp_path / "perfil" / "DevToolsActivePort"
+            for _ in range(100):
+                if port_file.exists() and port_file.read_text().count("\n"):
+                    break
+                await asyncio.sleep(0.1)
+            browser = await pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port_file.read_text().splitlines()[0]}")
+
+            def page():
+                return next(p for p in browser.contexts[0].pages if "igut" in p.url)
+
+            async def doctor_saves() -> str:
+                """O médico clica em salvar e responde 'OK' à pergunta do navegador."""
+                assert await page().evaluate("[window.salvou, window.finalizou].every(x => x === undefined)")
+                human = await browser.contexts[0].new_cdp_session(page())
+                await human.send("Page.enable")
+                loop = asyncio.get_running_loop()
+                human.on("Page.javascriptDialogOpening", lambda _: loop.call_later(
+                    0.5, lambda: loop.create_task(human.send("Page.handleJavaScriptDialog", {"accept": True}))
+                ))
+                await page().evaluate("setTimeout(() => { if (confirm('Salvar?')) document.querySelector('#salvar').click(); })")
+                await asyncio.sleep(1.5)
+                return ""
+
+            downloads = ["/errado", "/certo"]
+
+            async def person_downloads() -> str:
+                before = newest_pdf(baixados)
+                await page().evaluate("u => { const a = document.createElement('a'); a.href = u; document.body.append(a); a.click(); }", address + downloads.pop(0))
+                for _ in range(50):
+                    await asyncio.sleep(0.1)
+                    if newest_pdf(baixados) != before:
+                        break
+                return ""
+
+            respostas.update({"Entre no iGUT": "", "Só depois que ele salvar": doctor_saves, "Depois de baixar": "p"})
+            await programa.run_orders(browser, settings, "Asa Norte", [plan])
+            assert await page().evaluate("window.salvou === 1 && window.finalizou === undefined")
+
+            # O PDF ficou para depois: o pedido volta do registro, sem ser preenchido de novo e sem depender da agenda.
+            waiting = programa.waiting_pdf(programa.load_done())
+            assert waiting == [plan] and drive.orders(folder) == {}
+            respostas["Depois de baixar"] = person_downloads
+            del respostas["Só depois que ele salvar"]
+            await programa.run_orders(browser, settings, "Asa Norte", waiting)
+        finally:
+            chrome.kill()
+            chrome.wait()
+
+    said = capsys.readouterr().out
+    assert "NÃO ENVIEI: Este PDF não traz o nome nem o CPF" in said and MEU in said
+    done = programa.load_done()["777"]
+    assert done == {"assinado_em": done["assinado_em"], "pdf": MEU}  # os dados da paciente saem do registro
+
+    # A autorização acha esse mesmo PDF e o entrega ao portal.
+    orch, _ = orchestrator(settings)
+    assert (await run(orch))["status"] == GuideJobStatus.IN_ANALYSIS
+    assert Path(orch.browser_agent.calls[0]["medical_order_local_path"]).read_bytes() == files["/certo"]
+
+
+async def test_sem_internet_avisa_e_segue(settings, respostas, capsys) -> None:
+    async def offline(url: str) -> None:
+        raise PlaywrightError("net::ERR_INTERNET_DISCONNECTED")
+
+    context = SimpleNamespace(pages=[SimpleNamespace(url="https://igut", goto=offline)], on=lambda *_: None)
+    respostas.update({"Entre no iGUT": "", "Digite T": ""})
+    await programa.run_orders(SimpleNamespace(contexts=[context]), settings, "Asa Norte", [CAT.plan(appt("Triagem"))])
+    assert "PAREI: o iGUT não respondeu" in capsys.readouterr().out and programa.load_done() == {}
+
+
+async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings, monkeypatch, respostas, capsys) -> None:
+    def slot(tipo: str, aid: str, cpf: str = "529.982.247-25") -> dict:
+        made = appt(tipo, aid=aid)
+        made["professional"]["id"], made["patient"]["id"], made["patient"]["cpf"] = "10", aid, cpf
+        return made
+
+    agenda = {
+        "10": [slot("US Transvaginal", "1"), slot("Triagem", "2")],
+        "20": [slot("Consulta em consultório", "3"), slot("Triagem", "4"), slot("Consulta", "5")],
+    }
+    prepared: list[str] = []
+
+    class Api(IgutApiConnector):
+        async def _request(self, method, path, body=None):
+            return {"data": [{"Profissional": {"id": "10"}}, {"id": 20}, {"Profissional": {"id": "10"}}, {"Profissional": {}}]}
+
+        async def list_scheduled_appointments(self, start, end, *, medico_id):
+            assert (start, end) == ("2026-12-24", "2026-12-24")
+            return agenda[medico_id]
+
+        async def list_appointments_by_patient(self, **_):
+            return [*agenda["10"], {**agenda["10"][0], "date": "2026-12-31"}]
+
+    async def prepare_all(settings, unidade, plans) -> None:
+        prepared.extend(p.appointment["appointment_id"] for p in plans)
+
+    async def run_program(*args: str) -> str:
+        prepared.clear()
+        monkeypatch.setattr(sys, "argv", ["programa", "--data", "24/12/2026", *args])
+        await programa.main()
+        return capsys.readouterr().out
+
+    fake = settings.model_copy(update={"igut_api_user": "x", "igut_api_pass": "x"})
+    monkeypatch.setattr(programa, "AppSettings", SimpleNamespace(load=lambda: fake))  # nunca lê o .env verdadeiro
+    monkeypatch.delenv("IGUT_MEDICO_IDS", raising=False)
+    monkeypatch.setattr(programa, "IgutApiConnector", Api)
+    monkeypatch.setattr(programa, "prepare_all", prepare_all)
+    programa.DONE_FILE.write_text('{"1": "2026-12-23T10:00:00"}')  # formato da primeira versão
+    programa.mark("2", assinado_em="2026-12-23T11:00:00", pdf="x.pdf")
+    other_day = CAT.plan({**slot("US Transvaginal", "9", "111.444.777-35"), "date": "2026-12-22"})
+    programa.mark("9", assinado_em="2026-12-22T11:00:00", pedido=asdict(other_day))
+
+    said = await run_program()
+    assert "agenda de 2 profissionais" in said and "5 atendimento(s)" in said
+    assert "3 pedido(s) sem o código" in said and "1 consulta(s) com pedido de triagem" in said
+    assert "FALTA o PDF no Drive." in said and "PDF no Drive.\n" in said and "código certo" in said
+    assert "FALTA O PDF NO DRIVE: 1" in said and "- 22/12/2026 Paciente Teste Silva" in said
+    assert prepared == []  # sem --preparar, só lista
+    await run_program("--preparar")
+    assert prepared == ["9", "1", "4", "5"]
+    # No teste com um CPF, o pedido pendente de outra pessoa não aparece.
+    said = await run_program("--preparar", "--cpf", CPF)
+    assert "FALTA O PDF" not in said and "2 atendimento(s)" in said and prepared == ["1"]
+
+    async def no_internet(*_):
+        raise httpx.ConnectError("")
+
+    monkeypatch.setattr(Api, "_request", no_internet)
+    with pytest.raises(SystemExit, match="Não consegui ler a agenda"):
+        await run_program()
+    fake.igut_api_pass = ""
+    with pytest.raises(SystemExit, match="copie o arquivo .env"):
+        await run_program()

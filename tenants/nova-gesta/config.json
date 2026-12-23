@@ -74,47 +74,59 @@
         "reason": "Consulta e avaliações nutricionais exigem pedido médico (inclui composição corporal, antropometria e bioimpedância)."
       },
       {
-        "id": "fono_sessao_laser",
+        "id": "fonoaudiologia",
         "specialties": [
           "FONO",
           "FONOAUDIO",
           "FONOAUDIOLOGIA"
         ],
         "appointment_types": [
-          "SESSAO",
-          "LASER",
-          "FONOTERAPIA"
+          "*"
         ],
         "requires": true,
-        "reason": "Sessão de fonoaudiologia e laser exigem pedido médico."
+        "reason": "Consulta, sessão e laser de fonoaudiologia exigem pedido médico."
       },
       {
-        "id": "fisio_sessao",
+        "id": "fisioterapia",
         "specialties": [
           "FISIO",
           "FISIOTER",
           "FISIOTERAPIA"
         ],
         "appointment_types": [
-          "SESSAO",
-          "FISIOTERAPIA"
+          "*"
         ],
         "requires": true,
-        "reason": "Sessão de fisioterapia exige pedido médico."
+        "reason": "Consulta e sessão de fisioterapia exigem pedido médico."
       },
       {
-        "id": "psico_sessao",
+        "id": "psicologia",
         "specialties": [
           "PSICO",
           "PSICOLOG",
           "PSICOLOGIA"
         ],
         "appointment_types": [
-          "SESSAO",
-          "PSICOTERAPIA"
+          "*"
         ],
         "requires": true,
-        "reason": "Sessão de psicologia exige pedido médico."
+        "reason": "Consulta e sessão de psicologia exigem pedido médico."
+      },
+      {
+        "id": "outras_terapias",
+        "specialties": [
+          "PILATES",
+          "ACUPUNTURA",
+          "DRENAGEM",
+          "HIDROGINASTICA",
+          "LASER",
+          "RPG"
+        ],
+        "appointment_types": [
+          "*"
+        ],
+        "requires": true,
+        "reason": "Terapia com pedido na aba Receituários do iGUT, feito à mão."
       }
     ]
   }

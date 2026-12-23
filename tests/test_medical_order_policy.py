@@ -50,7 +50,9 @@ def test_nutricao_exige_pedido_em_consulta_e_avaliacoes() -> None:
     assert avaliacoes.guide_type == "SP/SADT"
 
 
-def test_fono_sessao_e_laser_exigem_pedido_mas_consulta_nao() -> None:
+# Regra nova do documento de 23/12/2026: "Consulta ou terapia de fisio, fono, psico ou nutri"
+# pede o relatório da área. Antes, só a sessão exigia pedido.
+def test_fono_exige_pedido_na_consulta_na_sessao_e_no_laser() -> None:
     router = _router()
     sessao = router.resolve("Postal Saúde", "Fonoaudiologia", "Sessão de Fonoaudiologia")
     laser = router.resolve("Postal Saúde", "Fonoaudiologia", "Laser")
@@ -58,10 +60,10 @@ def test_fono_sessao_e_laser_exigem_pedido_mas_consulta_nao() -> None:
 
     assert sessao is not None and sessao.requires_medical_order_attachment is True
     assert laser is not None and laser.requires_medical_order_attachment is True
-    assert consulta is not None and consulta.requires_medical_order_attachment is False
+    assert consulta is not None and consulta.requires_medical_order_attachment is True
 
 
-def test_fisio_e_psico_somente_sessao_exige_pedido() -> None:
+def test_fisio_e_psico_exigem_pedido_na_consulta_e_na_sessao() -> None:
     router = _router()
     fisio_sessao = router.resolve("Postal Saúde", "Fisioterapia", "Sessão de Fisioterapia")
     fisio_consulta = router.resolve("Postal Saúde", "Fisioterapia", "Avaliação Fisioterapêutica")
@@ -69,9 +71,9 @@ def test_fisio_e_psico_somente_sessao_exige_pedido() -> None:
     psico_consulta = router.resolve("Postal Saúde", "Psicologia", "Consulta Psicologia")
 
     assert fisio_sessao is not None and fisio_sessao.requires_medical_order_attachment is True
-    assert fisio_consulta is not None and fisio_consulta.requires_medical_order_attachment is False
+    assert fisio_consulta is not None and fisio_consulta.requires_medical_order_attachment is True
     assert psico_sessao is not None and psico_sessao.requires_medical_order_attachment is True
-    assert psico_consulta is not None and psico_consulta.requires_medical_order_attachment is False
+    assert psico_consulta is not None and psico_consulta.requires_medical_order_attachment is True
 
 
 def test_fluxo_do_portal_e_injetado_no_roteamento() -> None:

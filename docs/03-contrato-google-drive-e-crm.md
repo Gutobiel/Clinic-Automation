@@ -34,6 +34,7 @@ Cada empresa/clínica conectada ao AGS CRM configura **1 Pasta Raiz** no seu pr�
      - `03_Pedidos_Medicos/2026-11-23_pedido_medico_ecografia_9d4e10.pdf`
      - `01_Identidade/2026-11-23_rg_cnh_7b1a02.jpg`
      - `04_Comprovantes/2026-11-23_comprovante_pix_3c9f44.pdf`
+   - Pedido feito pelo `clinic-automation` no iGUT (docs/07): `YYYY-MM-DD_pedido_medico_igut-<igut_appointment_id>.pdf`. Este pedido só vale para esse atendimento; na lista `documentos` ele leva também `igut_appointment_id` e `origem: "clinic-automation"`.
 3. **Nome dos PDFs de Guias Salvos pelo Hermes (`06_Guias_Autorizadas/`)**:
    - Padrão: `YYYY-MM-DD_<OPERADORA>_GUIA-<NUMERO>_<PROCEDIMENTO>.pdf`
    - Exemplo: `2026-11-23_GDF-SAUDE_GUIA-13096588_ECOGRAFIA.pdf`

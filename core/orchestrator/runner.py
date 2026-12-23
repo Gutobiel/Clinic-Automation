@@ -226,6 +226,16 @@ class GuideOrchestrator:
                     created_jobs.append(saved)
                 else:
                     already_existing += 1
+                    # A equipe pode informar o código do exame na agenda depois que o job já existe.
+                    waiting = saved.status in (GuideJobStatus.DISCOVERED, GuideJobStatus.BLOCKED_MISSING_DOCS)
+                    if route.requires_medical_order_attachment and waiting and batch_codes not in ([], saved.procedure_codes):
+                        self.store.update_job(saved.id, procedure_codes=batch_codes)
+                        self.store.record_event(
+                            saved.id,
+                            "PROCEDURE_CODES_UPDATED",
+                            "Código do exame atualizado a partir da agenda do iGUT.",
+                            {"procedure_codes": batch_codes},
+                        )
 
         return {
             "date_start": appointments[0]["date"] if appointments else "",
@@ -308,8 +318,14 @@ class GuideOrchestrator:
         if not route:
             raise ValueError(f"Não foi possível rotear o convênio '{job.insurance_name}'.")
 
+        use_benner = route.portal_key == "saude_caixa" and route.motor == "BennerWesWorker"
+        # Guia já autorizada à mão (scripts/vincular_guia_ao_job.py): este conector só baixa o PDF dela.
+        guide_exists = use_benner and bool((job.metadata or {}).get("existing_authorization") or job.guide_number)
+
         # 1. Coleta de Dossiê no Google Drive
         self.store.update_job(job.id, status=GuideJobStatus.DOCS_COLLECTING, portal_key=route.portal_key)
+        if route.requires_medical_order_attachment and job.procedure_codes != route.procedure_codes:
+            job = self.store.update_job(job.id, procedure_codes=route.procedure_codes) or job
         dossier: dict[str, Any] = dict(dossier_override or {})
         medical_order_files: list[dict[str, Any]] = []
         medical_order_local_path: str | None = (job.metadata or {}).get("medical_order_local_path")
@@ -329,6 +345,10 @@ class GuideOrchestrator:
                 if folder_id:
                     if not dossier:
                         dossier = await self.drive.read_patient_dossier(folder_id)
+                    elif route.requires_medical_order_attachment:
+                        # Quem chamou só informou a carteirinha: o CPF da pasta e os alertas do pedido estão na ficha.
+                        ficha = await self.drive.read_patient_dossier(folder_id)
+                        dossier = {**{k: ficha[k] for k in ("paciente", "documentos") if k in ficha}, **dossier}
                     medical_order_files = await self.drive.list_subfolder_files(folder_id, "03_Pedidos_Medicos")
                     self.store.record_event(
                         job.id,
@@ -346,6 +366,7 @@ class GuideOrchestrator:
             route,
             dossier,
             medical_order_files=medical_order_files,
+            guide_exists=guide_exists,
         )
         if audit.extracted_card_number and not job.card_number:
             job = self.store.update_job(job.id, card_number=audit.extracted_card_number) or job
@@ -386,7 +407,7 @@ class GuideOrchestrator:
         job = self.store.update_job(
             job.id,
             status=GuideJobStatus.READY_FOR_PORTAL,
-            procedure_codes=job.procedure_codes or route.procedure_codes,
+            procedure_codes=job.procedure_codes or route.procedure_codes or audit.procedure_codes,
         ) or job
 
         if self.settings.automation_mode == "SHADOW" and not target_url_override:
@@ -445,8 +466,28 @@ class GuideOrchestrator:
         if not start_url:
             raise ValueError(f"URL de portal não configurada para {route.portal_key}.")
 
+        use_maida = (
+            route.portal_key == "gdf_saude"
+            and route.motor == "MaidaGdfWorker"
+            and route.guide_type == "Consulta"
+            and (
+                not target_url_override
+                or "maida.health" in target_url_override
+                or "portal.amhp.com.br" in target_url_override
+            )
+        )
+
         exec_result: PortalExecutionResult
-        if route.portal_key == "saude_caixa" and route.motor == "BennerWesWorker":
+        if route.requires_medical_order_attachment and (use_benner or use_maida) and not guide_exists:
+            # Estes dois conectores só pedem consulta: não têm o passo de anexar o pedido.
+            exec_result = PortalExecutionResult(
+                final_status="AWAITING_HUMAN_2FA",
+                denial_reason=(
+                    f"O pedido médico está pronto, mas o sistema ainda não sabe anexá-lo em {route.display_name}. "
+                    "Nada foi enviado ao convênio: faça esta autorização à mão."
+                ),
+            )
+        elif use_benner:
             exec_result = await self._execute_benner_wes(
                 job=job,
                 route=route,
@@ -456,16 +497,7 @@ class GuideOrchestrator:
                 slow_mo_override=slow_mo_override,
                 record_video_dir=record_video_dir,
             )
-        elif (
-            route.portal_key == "gdf_saude"
-            and route.motor == "MaidaGdfWorker"
-            and route.guide_type == "Consulta"
-            and (
-                not target_url_override
-                or "maida.health" in target_url_override
-                or "portal.amhp.com.br" in target_url_override
-            )
-        ):
+        elif use_maida:
             exec_result = await self._execute_maida_gdf(
                 job=job,
                 route=route,

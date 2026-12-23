@@ -483,6 +483,13 @@ async def main() -> int:
     print("=" * 82 + "\n")
 
     if motor == "benner" and "CAIXA" in _norm(ins.get("name")):
+        if policy.evaluate(
+            specialty=prof.get("specialty") or "",
+            appointment_type=chosen.get("appointment_type") or "Consulta",
+            procedure_codes=chosen.get("explicit_tuss_codes") or [],
+        ).required:
+            print("[PAREI] Este atendimento exige pedido médico, e o modo benner não confere nem anexa o pedido.")
+            return 1
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         vid_dir = ROOT / "videos" / f"_tmp_demo_benner_{stamp}"
         connector = BennerWesConnector(

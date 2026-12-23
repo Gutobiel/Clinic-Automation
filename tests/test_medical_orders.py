@@ -387,6 +387,8 @@ async def test_nunca_clica_em_botao_que_salva_e_reconhece_o_que_o_medico_salvou(
     async with replica() as page:
         assistant = IgutOrderAssistant(page, timeout_ms=6000)
         plan = CAT.plan(appt("US Transvaginal", conv="PARTICULAR"), incluir_particular=True)
+        # O nome do login pode demorar a aparecer depois que a página abre.
+        await page.locator("#login").evaluate("e => { e.style.visibility = 'hidden'; setTimeout(() => e.style.visibility = '', 1000); }")
         result = await assistant.prepare(plan, unidade="Asa Norte")
         for name in ("Salvar Exames", "Finalizar", "Enviar Arquivos", "Atestado"):
             with pytest.raises(OrderPreparationError, match="só do médico"):

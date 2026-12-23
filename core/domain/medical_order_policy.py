@@ -36,6 +36,24 @@ DEFAULT_EXAM_KEYWORDS = (
     "PREVENTIVO",
     "TRIAGEM",
     "OXIMETRIA",
+    # Como a agenda escreve os exames do documento de 23/12/2026 (docs/07).
+    "US",
+    "USG",
+    "ECO",
+    "TRANSVAGINAL",
+    "ENDOVAGINAL",
+    "TRANSLUCENCIA",
+    "HOLTER",
+    "MAPA",
+    "CITOLOGIA",
+    "ONCOTICA",
+    "ABDOM",
+    "CAROTIDA",
+    "TIREOIDE",
+    "FOLICUL",
+    "CARIOTIPO",
+    "HIPERBARICA",
+    "IMPLANON",
 )
 
 
@@ -60,10 +78,7 @@ class MedicalOrderPolicy:
 
     Regra de negócio da Nova Gesta (configurável em `config.json`):
     - Consultas em geral NÃO exigem pedido médico.
-    - Nutrição (consulta e avaliações) exige.
-    - Fonoaudiologia: sessão e laser exigem.
-    - Fisioterapia: sessão exige.
-    - Psicologia: sessão exige.
+    - Nutrição, fonoaudiologia, fisioterapia e psicologia exigem, na consulta e na sessão.
     - Exames/procedimentos sempre exigem.
 
     A política é aplicada no roteamento (`PortalRouter`), de modo que o
@@ -102,7 +117,8 @@ class MedicalOrderPolicy:
             )
 
         for rule in self.rules:
-            if not self._matches_any(rule.get("specialties"), spec):
+            # A área pode estar no profissional ou no nome do atendimento ("Sessão de fisioterapia").
+            if not any(self._matches_any(rule.get("specialties"), text) for text in (spec, appt)):
                 continue
             if not self._matches_appointment_types(rule.get("appointment_types"), appt):
                 continue
@@ -126,7 +142,9 @@ class MedicalOrderPolicy:
         )
 
     def _is_exam(self, appt_norm: str) -> bool:
-        return any(keyword in appt_norm for keyword in self.exam_keywords)
+        # Palavra curta só vale inteira: "ECO" não pode achar "GINECOLOGIA".
+        words = re.findall(r"[A-Z0-9]+", appt_norm)
+        return any(k in words if len(k) <= 4 else k in appt_norm for k in self.exam_keywords)
 
     @staticmethod
     def _matches_any(needles: Any, haystack: str) -> bool:

@@ -218,21 +218,17 @@ Ações: **Salvar** (grava o cabeçalho) ou **Salvar / Novo**.
 
 ## 5. Regra de pedido médico (política do tenant)
 
-A regra abaixo está implementada em `core/domain/medical_order_policy.py` e configurada em `tenants/nova-gesta/config.json` → `medical_order_policy`.
+A regra abaixo está implementada em `core/domain/medical_order_policy.py` e configurada em `tenants/nova-gesta/config.json` → `medical_order_policy`. Ela segue o documento de 23/12/2026; como o pedido é feito no iGUT está em [07](07-pedido-medico-no-igut.md).
 
 | Especialidade / situação | Exige pedido médico? | Observação |
 | :--- | :---: | :--- |
 | Consultas em geral (Ginecologia, Obstetrícia, Pediatria, Clínica Médica etc.) | **Não** | Fluxo de consulta simples. |
 | Nutrição - consulta | **Sim** | Inclui consulta nutricional. |
 | Nutrição - avaliações (composição corporal, antropometria, bioimpedância) | **Sim** | Inclui os códigos 20101090 e 20101104. |
-| Fonoaudiologia - sessão | **Sim** | Sessão de fono. |
-| Fonoaudiologia - laser | **Sim** | Laser terapêutico. |
-| Fonoaudiologia - avaliação/consulta | **Não** | Regra padrão; confirmar com a clínica se houver exceção. |
-| Fisioterapia - sessão | **Sim** | Sessão de fisio. |
-| Fisioterapia - avaliação/consulta | **Não** | Regra padrão. |
-| Psicologia - sessão | **Sim** | Sessão de psicoterapia. |
-| Psicologia - consulta | **Não** | Regra padrão. |
-| Exames e procedimentos (ecografia, ultrassom, Doppler, tomografia, ressonância, laboratório, cirurgia etc.) | **Sim** | Sempre, independentemente do convênio. |
+| Fonoaudiologia, fisioterapia e psicologia - consulta e sessão | **Sim** | Mudou em 23/12/2026: antes, só a sessão exigia. |
+| Outras terapias (laser, pilates, acupuntura, drenagem, hidroginástica, RPG) | **Sim** | Qualquer que seja o profissional. |
+| Coleta de preventivo, cardiotocografia, triagem e oximetria | **Sim** | Confirmado no documento de 23/12/2026. |
+| Exames e procedimentos (ecografia, US, Eco, Doppler, Holter, MAPA, citologia, tomografia, laboratório, cirurgia etc.) | **Sim** | Sempre, independentemente do convênio. |
 
 > A política é **soberana sobre o catálogo do portal**. Exemplo: o GDF Saúde tem `requires_medical_order_attachment=true` no `portals.json`, mas uma consulta simples ginecológica passa a **não** exigir pedido; um exame no GDF continua exigindo.
 
@@ -283,8 +279,8 @@ O vídeo entrega **sequência, rótulos e regras**, mas não entrega o DOM. Para
 1. **Captura do DOM ao vivo** de cada portal (trace/screenshot + HTML) para mapear `id`, `name` e seletores ASP.NET do Benner WES.
 2. **Vídeo ou acesso** aos formulários internos de Plan-Assiste, Amil, GDF, Postal, TJDFT, PF, TST e Conecta (o vídeo só mostra login de Plan-Assiste e Amil).
 3. **Credenciais/sessões** de cada portal (ou `storage_state`) para testar o fluxo completo.
-4. **Leitura dos códigos no iGUT**: o conector atual (`core/connectors/igut_api.py`) lê agenda, paciente, profissional e convênio, mas **ainda não lê o modal "Códigos e Guia"**. Para consultas simples o roteador usa o TUSS padrão `10101012`; para nutrição/exames é preciso enriquecer o `GuideJob.procedure_codes` via API/web do iGUT ou receber os códigos do CRM.
-5. **Confirmação da clínica** sobre exceções da regra de pedido médico (fono/fisio/psico: avaliação inicial exige ou não?).
+4. **Leitura dos códigos no iGUT**: o conector atual (`core/connectors/igut_api.py`) lê agenda, paciente, profissional e convênio, mas **ainda não lê o modal "Códigos e Guia"**. Para consultas simples o roteador usa o TUSS padrão `10101012`; para nutrição/exames é preciso enriquecer o `GuideJob.procedure_codes` via API/web do iGUT ou receber os códigos do CRM. Sem o código do exame ou da terapia, a auditoria para e avisa.
+5. ~~Confirmação da clínica sobre exceções da regra de pedido médico.~~ Respondido em 23/12/2026: fono, fisio e psico exigem pedido na consulta e na sessão.
 
 Sugestão de calibração (por portal):
 
@@ -301,5 +297,5 @@ Enquanto a calibração não é feita, o agente usa o `portal_flow` como guia se
 
 - O vídeo foi decupado e o fluxo **Saúde Caixa** está mapeado campo a campo.
 - O padrão **login → beneficiário (CPF/carteirinha) → prestador → tipo de guia → procedimento → validar → PDF → iGUT** se repete nos 9 portais.
-- A regra **"consulta simples não exige pedido; nutrição, fono sessão/laser, fisio sessão e psico sessão exigem"** está implementada e testada.
+- A regra **"consulta simples não exige pedido; exames, nutrição, fono, fisio, psico e outras terapias exigem"** está implementada e testada.
 - O que falta para "cliques exatos" é a captura do DOM/seletores de cada portal; o vídeo sozinho não contém essa informação.

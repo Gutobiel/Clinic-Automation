@@ -160,6 +160,12 @@ class IgutApiConnector:
             include_cancelled=include_cancelled,
         )
 
+    async def list_professional_ids(self) -> list[str]:
+        """Ids dos profissionais da clínica: a API só devolve a agenda do dia de um por vez."""
+        response = await self._request("GET", "/v2/callcenters/profissionais")
+        people = [p.get("Profissional") or p for p in response.get("data") or []]
+        return list(dict.fromkeys(str(p["id"]).strip() for p in people if p.get("id")))
+
     async def find_patients(self, name: str) -> list[dict[str, Any]]:
         """Busca pacientes por nome (mínimo 3 letras). Retorna os dados crus."""
         term = (name or "").strip()

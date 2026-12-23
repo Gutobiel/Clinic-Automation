@@ -5,6 +5,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
+from core.domain.medical_order_catalog import order_file_owner
 from core.domain.models import AntiGlosaIssue, AntiGlosaResult, GuideJob, PortalRoute
 
 
@@ -41,6 +42,20 @@ def _parse_date(raw: str | None) -> date | None:
     return None
 
 
+def _cpf(value: Any) -> str:
+    digits = re.sub(r"\D", "", str(value or ""))
+    return digits if len(digits) == 11 else ""
+
+
+def _file_name(doc: dict[str, Any]) -> str:
+    return str(doc.get("name") or doc.get("nome_arquivo") or doc.get("file_name") or "")
+
+
+def _with_ocr(doc: dict[str, Any]) -> dict[str, Any]:
+    """O CRM guarda os dados lidos do documento em `ocr_campos`."""
+    return {**doc, **(doc.get("ocr_campos") or {})}
+
+
 class AntiGlosaAuditor:
     """Audita carteirinha, validade, pedido médico (assinatura/carimbo/prazo) e códigos TUSS antes do portal."""
 
@@ -55,6 +70,7 @@ class AntiGlosaAuditor:
         *,
         medical_order_files: list[dict[str, Any]] | None = None,
         reference_date: date | None = None,
+        guide_exists: bool = False,
     ) -> AntiGlosaResult:
         dossier = dossier or {}
         ref_date = reference_date or _parse_date(job.appointment_date) or date.today()
@@ -64,7 +80,9 @@ class AntiGlosaAuditor:
         pac_info = dossier.get("paciente") or {}
         # A ficha do Drive grava "convenio_atual"; aceitamos as duas chaves.
         conv_info = dossier.get("convenio") or dossier.get("convenio_atual") or {}
-        docs_info = dossier.get("documentos") or {}
+        # O CRM grava uma lista de documentos (docs/03); fichas antigas usam {"pedido_medico": {...}}.
+        documents = dossier.get("documentos") or {}
+        docs_info = documents if isinstance(documents, dict) else {}
         card_doc = docs_info.get("carteirinha_convenio") or {}
 
         card_number = (
@@ -104,28 +122,47 @@ class AntiGlosaAuditor:
         order_doc = docs_info.get("pedido_medico") or dossier.get("pedido_medico") or {}
         order_files = list(medical_order_files or [])
         if isinstance(order_doc, dict) and order_doc.get("drive_file_id"):
-            order_files.append({"id": order_doc["drive_file_id"], "name": order_doc.get("file_name", "pedido_medico")})
+            order_files.append({"id": order_doc["drive_file_id"], "name": _file_name(order_doc)})
         elif isinstance(order_doc, list):
             order_files.extend(order_doc)
 
-        medical_order_file_id: str | None = None
-        if order_files:
-            first = order_files[0]
-            medical_order_file_id = str(first.get("id") or first.get("drive_file_id") or "") or None
+        # O pedido feito para este atendimento vem primeiro; depois, o mais recente enviado
+        # pelo CRM. O pedido de outro atendimento nunca serve.
+        own = [f for f in order_files if order_file_owner(_file_name(f)) == job.igut_appointment_id]
+        received = [f for f in order_files if not order_file_owner(_file_name(f))]
+        chosen = (own or received or [{}])[0]
+        medical_order_file_id = str(chosen.get("id") or chosen.get("drive_file_id") or "") or None
 
         if route.requires_medical_order_attachment:
             has_local_order = bool((job.metadata or {}).get("medical_order_local_path"))
+            folder_cpf, job_cpf = _cpf(pac_info.get("cpf")), _cpf(job.patient_cpf)
             if not medical_order_file_id and not has_local_order:
+                from_other = " O pedido que está lá é de outro atendimento." if order_files else ""
                 issues.append(
                     AntiGlosaIssue(
                         code="MISSING_MEDICAL_ORDER",
                         severity="BLOCKER",
-                        message="Pedido médico obrigatório não encontrado na pasta do paciente (03_Pedidos_Medicos).",
+                        message="Pedido médico obrigatório não encontrado na pasta do paciente (03_Pedidos_Medicos)." + from_other,
+                    )
+                )
+            elif not has_local_order and folder_cpf and job_cpf and folder_cpf != job_cpf:
+                issues.append(
+                    AntiGlosaIssue(
+                        code="PATIENT_MISMATCH",
+                        severity="BLOCKER",
+                        message="A pasta encontrada no Drive é de outro CPF; o pedido médico dela não foi usado.",
                     )
                 )
             else:
                 # Verifica alertas de OCR/qualidade (assinatura, carimbo, CRM, legibilidade)
-                order_meta = order_doc if isinstance(order_doc, dict) else {}
+                order_meta = _with_ocr(order_doc) if isinstance(order_doc, dict) else {}
+                if isinstance(documents, list):
+                    order_meta = next(
+                        (_with_ocr(d) for d in reversed(documents)
+                         if medical_order_file_id and d.get("drive_file_id") == medical_order_file_id), {},
+                    )
+                elif own and order_meta.get("drive_file_id") not in (None, medical_order_file_id):
+                    order_meta = {}  # a ficha antiga fala de outro arquivo
                 ocr_alerts = list(order_meta.get("ocr_alertas") or [])
                 if order_meta.get("possui_assinatura") is False:
                     ocr_alerts.append("Pedido médico sem assinatura do médico solicitante.")
@@ -143,7 +180,10 @@ class AntiGlosaAuditor:
                         )
                     )
 
-                raw_order_date = order_meta.get("data_pedido") or order_meta.get("data_emissao")
+                # Sem a data do pedido vale a do nome do arquivo: o pedido é desse dia ou mais antigo.
+                raw_order_date = (
+                    order_meta.get("data_pedido") or order_meta.get("data_emissao") or _file_name(chosen)[:10]
+                )
                 order_date = _parse_date(raw_order_date)
                 if order_date:
                     age_days = (ref_date - order_date).days
@@ -165,12 +205,16 @@ class AntiGlosaAuditor:
             or list(route.procedure_codes)
             or list((order_doc.get("codigos_tuss") if isinstance(order_doc, dict) else []) or [])
         )
-        if not tuss_codes:
+        if not tuss_codes and not guide_exists:
             issues.append(
                 AntiGlosaIssue(
                     code="MISSING_TUSS_CODES",
                     severity="BLOCKER",
-                    message="Nenhum código TUSS/procedimento identificado para solicitar a guia.",
+                    message=(
+                        "Falta o código (TUSS) deste exame ou terapia na agenda. O código de consulta não serve."
+                        if route.requires_medical_order_attachment
+                        else "Nenhum código TUSS/procedimento identificado para solicitar a guia."
+                    ),
                 )
             )
 
@@ -190,5 +234,6 @@ class AntiGlosaAuditor:
             extracted_card_number=card_number or None,
             extracted_card_expiry=expiry_date.isoformat() if expiry_date else (str(raw_expiry) if raw_expiry else None),
             medical_order_file_id=medical_order_file_id,
+            procedure_codes=[str(c) for c in tuss_codes],
             alert_message=alert_message,
         )

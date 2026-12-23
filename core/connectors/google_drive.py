@@ -135,15 +135,21 @@ class GoogleDriveConnector:
         headers = await self._auth_headers()
         params = {
             "q": query,
-            "fields": fields,
+            "fields": f"nextPageToken,{fields}",
             "supportsAllDrives": "true",
             "includeItemsFromAllDrives": "true",
-            "pageSize": "50",
+            "pageSize": "1000",
         }
+        files: list[dict[str, Any]] = []
         async with httpx.AsyncClient(timeout=25.0) as client:
-            resp = await client.get(f"{DRIVE_API_BASE}/files", headers=headers, params=params)
-            resp.raise_for_status()
-            return resp.json().get("files", [])
+            while True:  # o Drive devolve em páginas; sem ler todas, a pasta da paciente pode "sumir"
+                resp = await client.get(f"{DRIVE_API_BASE}/files", headers=headers, params=params)
+                resp.raise_for_status()
+                page = resp.json()
+                files += page.get("files", [])
+                if not page.get("nextPageToken"):
+                    return files
+                params["pageToken"] = page["nextPageToken"]
 
     async def find_patient_folder(
         self,
@@ -196,6 +202,11 @@ class GoogleDriveConnector:
         )
         if existing and existing.get("id"):
             return str(existing["id"])
+        return await self.create_patient_folder(cpf=cpf, name=name, root_folder_id=root_folder_id)
+
+    async def create_patient_folder(
+        self, *, cpf: str = "", name: str = "", root_folder_id: str | None = None
+    ) -> str | None:
         parent_id = root_folder_id or self.settings.google_drive_root_folder_id
         if not parent_id:
             return None
@@ -268,6 +279,7 @@ class GoogleDriveConnector:
         patient_folder_id: str,
         patch: dict[str, Any],
         append_guide: dict[str, Any] | None = None,
+        append_document: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         current = await self.read_patient_dossier(patient_folder_id)
         updated = _deep_merge(current, patch)
@@ -275,6 +287,14 @@ class GoogleDriveConnector:
             guides = list(updated.get("guias_emitidas") or [])
             guides.append(append_guide)
             updated["guias_emitidas"] = guides
+        if append_document:
+            # `documentos` é a lista do CRM (docs/03): só acrescenta. Fichas antigas têm um por categoria.
+            documents = updated.get("documentos") or []
+            updated["documentos"] = (
+                {**documents, append_document["categoria"]: append_document}
+                if isinstance(documents, dict)
+                else [*documents, append_document]
+            )
 
         content_bytes = json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8")
         safe_name = self.dossier_filename.replace("'", "\\'")

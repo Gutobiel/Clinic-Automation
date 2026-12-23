@@ -94,9 +94,10 @@ def dedupe_cids(obs: str) -> str:
 
 
 def same_doctor(logged: str, expected: str) -> bool:
-    """O topo do iGUT mostra 'MARCONDES.JUNIOR'; a agenda traz o nome completo."""
-    tokens = re.findall(r"[A-Z]+", normalize_text(logged))
-    names = re.findall(r"[A-Z]+", normalize_text(expected))
+    """O topo do iGUT mostra 'MARCONDES.JUNIOR'; a agenda traz o nome completo, às vezes com 'DR' antes."""
+    tokens, names = (
+        [w for w in re.findall(r"[A-Z]+", normalize_text(text)) if w not in ("DR", "DRA")] for text in (logged, expected)
+    )
     return len(tokens) >= 2 and all(t in names for t in tokens) and tokens[0] == names[0]
 
 
@@ -115,14 +116,14 @@ class IgutOrderAssistant:
             raise OrderPreparationError(f"Parei antes de clicar em '{what}': este botão é só do médico.")
         await target.click(timeout=timeout_ms or self.timeout_ms)
 
-    async def _poll(self, check: Callable[[], Awaitable[Any]], seconds: float | None = None) -> Any:
+    async def _poll(self, check: Callable[[], Awaitable[Any]], seconds: float | None = None, every: float = 0.2) -> Any:
         """Repete `check` até dar certo ou acabar o tempo; devolve o último resultado."""
         end = time.monotonic() + (self.timeout_ms / 1000 if seconds is None else seconds)
         while True:
             value = await check()
             if value or time.monotonic() >= end:
                 return value
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(every)
 
     async def _visible(self, locator: Any, what: str) -> Any:
         target = locator.filter(visible=True).first
@@ -205,7 +206,7 @@ class IgutOrderAssistant:
             self.today.strftime("%d/%m/%Y"),
         )
 
-    async def saved(self, before: int) -> bool:
+    async def saved(self, before: int, seconds: float = 5) -> bool:
         """Depois que o médico salva, o pedido novo aparece no histórico com a data de hoje."""
 
         async def grew() -> bool:
@@ -214,14 +215,14 @@ class IgutOrderAssistant:
             except PlaywrightError:
                 return False
 
-        return await self._poll(grew, 5)
+        return await self._poll(grew, seconds, every=1)
 
     # ------------------------------------------------------------------ passo a passo
 
     async def prepare(self, plan: OrderPlan, *, unidade: str) -> dict[str, Any]:
         """Deixa o pedido preenchido na tela, sem salvar. Retorna o que foi conferido."""
         try:
-            logged = await self.logged_doctor()
+            logged = await self._poll(self.logged_doctor)  # o topo da página pode demorar a aparecer
             if not same_doctor(logged, plan.medico):
                 raise OrderPreparationError(
                     f"O login é '{logged or 'não identificado'}', mas este pedido é de {plan.medico}. Entre com o login certo."

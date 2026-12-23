@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,19 @@ CONFERIR = "CONFERIR"
 PULAR = "PULAR"
 
 _TRIMESTRES = {"PRIMEIRO": 1, "SEGUNDO": 2, "TERCEIRO": 3, "I": 1, "II": 2, "III": 3, "1": 1, "2": 2, "3": 3}
+_ORDER_FILE = re.compile(r"_pedido_medico_igut-(\w+)\.pdf$", re.I)
 _AVISO_GESTANTE = "Se a paciente for gestante, o certo é Obstetrícia > Preventivo (CID Z34)."
+
+
+def order_file_name(signed_on: date, appointment_id: str) -> str:
+    """Nome do PDF em 03_Pedidos_Medicos. O número do atendimento diz de quem é o pedido."""
+    return f"{signed_on.isoformat()}_pedido_medico_igut-{appointment_id}.pdf"
+
+
+def order_file_owner(name: str) -> str:
+    """Número do atendimento no nome do PDF; vazio quando o arquivo não foi feito por este sistema."""
+    match = _ORDER_FILE.search(name.strip())
+    return match.group(1) if match else ""
 
 
 @dataclass
@@ -310,7 +323,7 @@ class MedicalOrderCatalog:
             )
 
         for cid in dict.fromkeys(r["cid"] for r in exams if r.get("cid_em_aberto")):
-            avisos.append(f"O CID {cid} está na lista 'Em aberto' do documento. Confirme que vale para esta paciente.")
+            avisos.append(f"O CID {cid} ainda está em dúvida no documento. Confirme que vale para esta paciente.")
         if len({r["cid"] for r in exams}) > 1:
             avisos.append("Este pedido fica com dois CIDs, um da triagem e um do exame. Confirme se pode ser um pedido só.")
         if any(r.get("area") == "GINECOLOGIA" for r in exams) and not only_gyn:

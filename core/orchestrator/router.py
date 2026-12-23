@@ -22,6 +22,10 @@ class PortalRouter:
     def __init__(self, tenant_pack: TenantPack) -> None:
         self.pack = tenant_pack
         self.medical_order_policy = MedicalOrderPolicy.from_tenant_config(tenant_pack.config)
+        proc_map = tenant_pack.procedures_map or {}
+        self.consult_codes = {str(proc_map.get("default_tuss_consulta", "10101012"))} | {
+            str(code) for table in proc_map.get("consultas_por_operadora", {}).values() for code in table.values()
+        }
 
     def resolve(
         self,
@@ -70,15 +74,19 @@ class PortalRouter:
             explicit_tuss_codes=explicit_tuss_codes,
         )
 
-        max_items = int(matched_portal_cfg.get("max_items_per_guide") or 10)
-        batches = [codes[i : i + max_items] for i in range(0, len(codes), max_items)] if codes else [[]]
-
         order_decision = self.medical_order_policy.evaluate(
             specialty=specialty,
             appointment_type=appointment_type,
             procedure_codes=codes,
         )
         is_exam = order_decision.rule_id == "exame"
+        # Código de consulta não autoriza exame nem terapia. Sem o código certo a lista
+        # fica vazia, e o Auditor Anti-Glosa para e pede o código.
+        if order_decision.required and self.consult_codes.issuperset(codes):
+            codes = []
+
+        max_items = int(matched_portal_cfg.get("max_items_per_guide") or 10)
+        batches = [codes[i : i + max_items] for i in range(0, len(codes), max_items)] if codes else [[]]
 
         # Tipo de guia: consulta simples = "Consulta"; exames, terapias/sessões e
         # solicitações com múltiplos procedimentos = "SP/SADT".
