@@ -1,11 +1,11 @@
-<!doctype html><html lang="pt-br"><meta charset="utf-8"><title>Réplica do iGUT (feita a partir do vídeo)</title>
+<!doctype html><html lang="pt-br"><meta charset="utf-8"><title>Réplica do iGUT (feita a partir do vídeo e das telas reais)</title>
 <!-- Cópia simples das telas do vídeo de 23/12/2026, com paciente inventada. Não é o iGUT.
-     Os subgrupos de Obstetrícia, Ginecologia e Cardiologia não aparecem no vídeo: os nomes vêm do documento.
+     Os nomes dos exames são os da lista do próprio iGUT, lidos em 23/12/2026, inclusive com os erros de digitação dele.
      Cada palavra no endereço (?aberta, ?icones, ?semcid...) liga uma situação para os testes. -->
 <style>
 [hidden]{display:none!important} body{margin:0;font:13px sans-serif} #topo{height:40px;display:flex;gap:14px}
 .pop{position:fixed;top:140px;left:260px;padding:16px;background:#fff;border:1px solid #888;z-index:9} .pop button{text-transform:uppercase}
-.ace{position:absolute;opacity:0;width:18px;height:18px;margin:0;z-index:2} .lbl::before{content:"[ ] "} .ace:checked+.lbl::before{content:"[x] "}
+.jconfirm{position:fixed;inset:0;background:#0006;z-index:99} .ace{position:absolute;opacity:0;width:18px;height:18px;margin:0;z-index:2} .lbl::before{content:"[ ] "} .ace:checked+.lbl::before{content:"[x] "}
 i{display:inline-block;width:12px;height:12px;background:#aaa} .colunas{display:flex;gap:24px} ul{list-style:none;margin:0;padding:0}
 </style>
 <div id="topo"><b>iGUT</b> Clínicas <div><a id="login" href="#">MARCONDES.JUNIOR<small id="cargo"></small></a><br>NOVAGESTA - MEDIC...</div>
@@ -60,9 +60,9 @@ const T = {'Todos Exames':{},
   'COMBO GINECOLOGICO':[['ECOGRAFIA DE ABDOME TOTAL','ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA','ECOGRAFIA MAMÁRIA BILATERAL','ECOGRAFIA AXILAR BILATERAL','ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA','ECOGRAFIA DE ARTÉRIAS CARÓTIDAS E VERTEBRAIS COM DOPPLERFLUXOMETRIA'],'Z01.4'],
   'MORFOLÓGICA DO I TRIMESTRE':[['OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO','DOPPLER ISOLADO DE ÓRGÃOS (ARTÉRIAS UTERINAS)'],'Z34'],
   'MORFOLÓGICA DO II TRIMESTRE':[['ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE'],'Z34'],'ECOCARDIOGRAMA FETAL':[['ECOCARDIOGRAMA FETAL'],'Z34'],
-  'ENDOVAGINAL':[['OBSTÉTRICA DO I TRIMESTRE ENDOVAGINAL'],'Z34'],'OBSTÉTRICA COM DOPPLERFLUXOMETRIA':[['OBSTÉTRICA COM DOPPLERFLUXOMETRIA'],'Z34'],
-  'OBSTÉTRICA SIMPLES + TRANSVAGINAL':[['ECOGRAFIA OBSTÉTRICA SIMPLES','ECOGRAFIA TRANSVAGINAL'],'Z34']},
- 'Cardiologia':{'MAPA E HOLTER':[['HOLTER 24H','MONITORIZAÇÃO MAPA'].concat(liga('doismapas') ? ['MAPA INFANTIL'] : []),'I10'],'CARDIOLÓGICOS':[['DOPPLER DAS CARÓTIDAS'],'I10']},
+  'ENDOVAGINAL':[['ECOGRAFIA OBSTÉTRICA DO I TRIMESTRE - ENDOVAGINAL'],'Z34'],'OBSTÉTRICA COM DOPPLERFLUXOMETRIA':[['ECOGRAFIA OBSTÉTRICA COM DOPPLERFLUXOMETRIA'],'Z34'],
+  'OBSTÉTRICA SIMPLES + TRANSVAGINAL':[['ECOGRAFIA OBSTÉTRICA SIMPLES','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO'],'Z34']},
+ 'Cardiologia':{'MAPA E HOLTER':[['ECG CONVENCIONAL DE 12 DERIVAÇÕES','HOLTER 24H'].concat(liga('doisholter') ? ['HOLTER 24H'] : []),'I10'],'CARDIOLÓGICOS':[['ECG CONVENCIONAL DE 12 DERIVAÇÕES','ECOCARDIOGRAMA','DOPPLER COLORIDO DAS ARETRIAS E CAROTIDAS'],'I10']},
  'EXAME LAB HOMEM':{},'EXAME LAB MULHER':{}};
 const NUTRI = 'SOLICITO:\n- Acompanhamento Nutricional\n- Avaliação da Composição Corporal por Bioimpedância\nCID: E63.9';
 const M = [['Pedido nutri',NUTRI],['Pedido nutri',NUTRI],['PEDIDO NUTRI (PLENUM)','OUTRO CONVÊNIO CID: E63.9'],['Rotina para nutricionista','LISTA DE EXAMES'],
@@ -96,7 +96,7 @@ function consulta() { const p = liga('outra') ? PACIENTES[0] : atual; cnome.text
  historico(hex, ['07/08/2020'].concat(liga('jatem') ? [HOJE] : [])); historico(hrel, ['13/08/2020']); tela('cons'); aba('pront'); }
 const historico = (pai, datas) => datas.forEach(d => { const x = novo(pai, 'div', ''); novo(x, 'a', d); novo(x, 'button', '▾'); });
 function aba(id) { ['pront','ex','rel'].forEach(x => el(x).hidden = x !== id); el('salvar').textContent = {pront:'Salvo automaticamente',ex:'Salvar Exames',rel:'Salvar Relatorio Medico'}[id]; }
-function salvar() { window.salvou = 1; if (!el('ex').hidden) historico(hex, [HOJE]); if (!el('rel').hidden) historico(hrel, [HOJE]); }
+function salvar() { window.salvou = 1; if (location.protocol === 'http:') fetch('/medico-salvou', {method: 'POST'}); if (!el('ex').hidden) historico(hex, [HOJE]); if (!el('rel').hidden) historico(hrel, [HOJE]); }
 
 const marcados = {}, poeCid = cid => { if (!liga('semcid')) obs.value += (obs.value ? ' ' : '') + 'CID: ' + (Q.get('cidtrocado') || cid); };
 for (const gr in T) novo(g, 'li', '').append(novo(g, 'a', gr, () => { s.innerHTML = '';
@@ -109,4 +109,9 @@ function exames(gr, su) { const [lista, cid] = T[gr][su], k = marcados[gr + su] 
 function modelos(q) { m.innerHTML = ''; M.filter(([n]) => strip(n).includes(strip(q))).forEach(([n, texto]) => { const li = novo(m, 'li', ''); novo(li, 'i', ''); novo(li, 'a', n, () => setTimeout(() => {
   escolhido.textContent = liga('modeloerrado') ? 'Relatório fono' : n; document.querySelector('iframe').contentDocument.body.innerText = texto; }, 200)); }); }
 modelos('');
+// Avisos que o iGUT põe na frente de tudo ao abrir: o segundo aparece um pouco depois.
+function avisar(texto, ok) { const j = novo(document.body, 'div', ''); j.className = 'jconfirm jconfirm-open'; novo(j, 'p', texto);
+ novo(j, 'button', 'Exportar Excel', () => window.exportou = 1); if (ok) novo(j, 'button', 'OK', () => j.remove()); else novo(j, 'div', 'x', () => j.remove()).className = 'jconfirm-closeIcon'; }
+if (liga('estoque')) { avisar('Controle de Estoque: 3 itens', false); setTimeout(() => avisar('Atenção, alertas importantes: produto abaixo do estoque mínimo', true), 900); }
+if (liga('avisonovo')) avisar('Seu certificado digital vence amanhã', true);
 </script></html>

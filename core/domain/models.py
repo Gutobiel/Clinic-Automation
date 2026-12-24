@@ -56,6 +56,7 @@ class AntiGlosaResult(BaseModel):
     extracted_card_number: str | None = None
     extracted_card_expiry: str | None = None
     medical_order_file_id: str | None = None
+    medical_order_doctor: str | None = None
     procedure_codes: list[str] = Field(default_factory=list)
     alert_message: str | None = None
 

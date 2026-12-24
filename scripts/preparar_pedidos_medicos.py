@@ -2,7 +2,8 @@ r"""Prepara no iGUT os pedidos médicos da agenda. O médico confere e assina.
 
   1) Só listar o que precisa de pedido (não abre o iGUT):
      .venv\Scripts\python.exe scripts\preparar_pedidos_medicos.py
-  2) Preencher na tela, um por vez, parando antes de salvar, e levar o PDF assinado ao Drive:
+  2) Procurar pedido já feito; se não houver, preencher na tela, um por vez, parando antes
+     de salvar; depois, levar o PDF assinado e os códigos ao Drive:
      .venv\Scripts\python.exe scripts\preparar_pedidos_medicos.py --preparar
   3) Testar com o paciente de teste (particular):
      ... --cpf 00000000000 --data 24/12/2026 --incluir-particular --preparar
@@ -34,8 +35,9 @@ from playwright.async_api import async_playwright
 from core.config.settings import AppSettings, load_tenant_pack
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
-from core.connectors.igut_order_pdf import check_order_pdf, is_pdf, keep_downloads, newest_pdf
+from core.connectors.igut_order_pdf import PdfCheck, check_order_pdf, is_pdf, keep_downloads, newest_pdf
 from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError
+from core.connectors.igut_records import IgutRecords
 from core.domain.medical_order_catalog import (
     CONFERIR,
     PREPARAR,
@@ -52,6 +54,7 @@ from scripts.watcher_agendamento_cpf import fetch_patient_appointments_by_cpf, n
 
 DONE_FILE = ROOT / "data" / "pedidos_assinados.json"
 ORDERS_SUBFOLDER = "03_Pedidos_Medicos"
+ORDER_MAX_AGE_DAYS = 30  # o mesmo limite do Auditor Anti-Glosa
 
 
 def load_done() -> dict[str, dict[str, Any]]:
@@ -103,7 +106,7 @@ def show(plans: list[OrderPlan], done: dict[str, dict[str, Any]], router: Portal
     ]
     without_code = sum(bool(r and r.requires_medical_order_attachment and not r.procedure_codes) for r in routes)
     if without_code:
-        print(f"\n{without_code} pedido(s) sem o código do exame na agenda: a autorização vai parar e pedir o código.")
+        print(f"\n{without_code} pedido(s) sem o código do exame na agenda: o programa vai procurar em 'Códigos', no iGUT.")
     consults = sum(bool(r and not r.requires_medical_order_attachment) for r in routes)
     if consults:
         print(f"\n{consults} consulta(s) com pedido de triagem: o sistema autoriza só a consulta. Peça a triagem à parte no convênio.")
@@ -154,7 +157,10 @@ async def patient_folder(drive: GoogleDriveConnector, patient: dict[str, Any]) -
     return folder
 
 
-async def send_to_drive(settings: AppSettings, plan: OrderPlan, pdf: Path, signed_on: date) -> str:
+async def send_to_drive(
+    settings: AppSettings, plan: OrderPlan, pdf: Path, signed_on: date, *,
+    check: PdfCheck | None = None, codes: list[str] | None = None,
+) -> str:
     """Guarda o PDF em 03_Pedidos_Medicos e anota na ficha. O nome do arquivo liga o pedido ao atendimento."""
     drive = GoogleDriveConnector(settings)
     if not drive.is_configured():
@@ -174,7 +180,8 @@ async def send_to_drive(settings: AppSettings, plan: OrderPlan, pdf: Path, signe
         "igut_appointment_id": appointment_id,
         "ocr_resumo": f"Pedido médico: {plan.resumo()}",
         "ocr_campos": {
-            "data_pedido": signed_on.isoformat(), "medico": plan.medico, "cids": plan.cids, "possui_assinatura": True,
+            "data_pedido": signed_on.isoformat(), "medico": check.assinado_por[0] if check and check.assinado_por else plan.medico,
+            "cids": plan.cids, "possui_assinatura": True, "codigos_tuss": codes or [], "sessoes": check.sessoes if check else "",
         },
         "ocr_alertas": [],
     }
@@ -189,23 +196,75 @@ async def send_to_drive(settings: AppSettings, plan: OrderPlan, pdf: Path, signe
     return name
 
 
-async def deliver_pdf(browser: Any, settings: AppSettings, plan: OrderPlan) -> None:
-    """A pessoa baixa o PDF assinado no iGUT; o sistema confere e guarda no Drive."""
-    appointment_id = plan.appointment["appointment_id"]
-    signed_on = date.fromisoformat(load_done()[appointment_id]["assinado_em"][:10])
-    folder = Path(settings.downloads_dir).resolve() / "pedidos_medicos" / appointment_id
-    await keep_downloads(browser, folder)
-    print("  Falta o PDF: no iGUT, abra o pedido salvo e baixe (a setinha de baixar).")
-    while True:
-        raw = (await ask("  Depois de baixar, aperte ENTER (ou arraste o PDF aqui; P deixa para depois): ")).strip("\"' ")
-        if raw.lower() == "p":
-            print("  Ficou pendente: na próxima vez, o programa pede este PDF de novo.")
-            return
-        pdf = Path(raw) if raw else newest_pdf(folder)
-        if not pdf or not is_pdf(pdf):
-            print("  Não achei o PDF. Espere o iGUT terminar de baixar e tente de novo.")
+async def saved_pdf(page: Any, plan: OrderPlan, signed_on: date, folder: Path) -> tuple[str, Path] | None:
+    """PDF que o iGUT guardou quando o médico salvou. None se não achar um que combine com o pedido."""
+    records, done = IgutRecords(page), load_done()
+    mine = done[plan.appointment["appointment_id"]].get("igut")
+    taken = {info.get("igut") for info in done.values()}
+    for order in await records.orders(plan, signed_on):
+        if order.data != signed_on or (order.key != mine if mine else order.key in taken):
             continue
-        check = check_order_pdf(pdf, plan, signed_on)
+        pdf = await records.download(order, plan, folder)
+        if pdf and (mine or check_order_pdf(pdf, plan, signed_on).parecido):
+            return order.key, pdf
+    return None
+
+
+async def order_codes(page: Any, router: PortalRouter, plan: OrderPlan) -> list[str]:
+    """Códigos do atendimento em "Códigos e Guia". O da consulta não serve para exame nem para terapia."""
+    try:
+        rows = await IgutRecords(page).codes(plan.appointment["appointment_id"])
+    except (OrderPreparationError, PlaywrightError) as exc:
+        print(f"  Não consegui ler os códigos no iGUT ({str(exc).splitlines()[0]}).")
+        return []
+    useful = [
+        (code, name) for code, name in rows
+        if code not in router.consult_codes and (plan.relatorio or not name.upper().startswith("CONSULTA"))
+    ]
+    if useful:
+        print("  Códigos no iGUT: " + "; ".join(f"{code} {name}" for code, name in useful))
+    else:
+        print("  ATENÇÃO: em 'Códigos' deste atendimento não há o código do exame ou da terapia. Coloque lá antes de autorizar.")
+    return list(dict.fromkeys(code for code, _ in useful))
+
+
+async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: PortalRouter, plan: OrderPlan) -> None:
+    """Pega o PDF assinado no Prontuário, confere e guarda no Drive. Se não achar, a pessoa baixa."""
+    appointment_id = plan.appointment["appointment_id"]
+    info = load_done()[appointment_id]
+    signed_on = date.fromisoformat(info["assinado_em"][:10])
+    other_doctor = plan.appointment["professional"]["name"] if info.get("ja_existia") else ""
+    folder = Path(settings.downloads_dir).resolve() / "pedidos_medicos" / appointment_id
+    found: tuple[str, Path] | None = None
+    for attempt in range(4):  # o iGUT leva uns segundos para guardar o PDF
+        try:
+            found = await saved_pdf(page, plan, signed_on, folder)
+        except (OrderPreparationError, PlaywrightError) as exc:
+            print(f"  Não consegui pegar o PDF sozinho ({str(exc).splitlines()[0]}).")
+            break
+        if found or attempt == 3:
+            break
+        await asyncio.sleep(2)
+    explained = False
+    while True:
+        if found:
+            key, pdf = found
+        else:
+            if not explained:
+                await keep_downloads(browser, folder)
+                print("  Falta o PDF: no iGUT, abra o Prontuário da paciente, aba Exames (ou Relatórios), e clique em PDF no pedido certo.")
+                explained = True
+            raw = (await ask("  Depois de baixar, aperte ENTER (ou arraste o PDF aqui; P deixa para depois): ")).strip("\"' ")
+            if raw.lower() == "p":
+                print("  Ficou pendente: na próxima vez, o programa procura este PDF de novo.")
+                return
+            key, chosen = "", Path(raw) if raw else newest_pdf(folder)
+            if not chosen or not is_pdf(chosen):
+                print("  Não achei o PDF. Espere o iGUT terminar de baixar e tente de novo.")
+                continue
+            pdf = chosen
+        found = None
+        check = check_order_pdf(pdf, plan, signed_on, other_doctor=other_doctor)
         if check.recusado:
             print(f"  NÃO ENVIEI: {check.recusado}")
             continue
@@ -216,12 +275,15 @@ async def deliver_pdf(browser: Any, settings: AppSettings, plan: OrderPlan) -> N
             if (await ask("  O PDF é o pedido certo, assinado pelo médico? [s/N] ")).lower() != "s":
                 print("  Não enviei. Baixe o PDF certo.")
                 continue
+        if plan.relatorio:
+            print(f"  Sessões escritas no pedido: {check.sessoes or 'o texto não diz um número. Confira com o convênio.'}")
+        codes = await order_codes(page, router, plan)
         try:
-            name = await send_to_drive(settings, plan, pdf, signed_on)
+            name = await send_to_drive(settings, plan, pdf, signed_on, check=check, codes=codes)
         except Exception as exc:
             print(f"  Não consegui enviar ao Drive ({exc}). O PDF está em {pdf}. Ficou pendente.")
             return
-        mark(appointment_id, pdf=name, pedido=None)
+        mark(appointment_id, pdf=name, pedido=None, igut=key or None)
         print(f"  PDF no Drive, em {ORDERS_SUBFOLDER}: {name}")
         return
 
@@ -229,12 +291,44 @@ async def deliver_pdf(browser: Any, settings: AppSettings, plan: OrderPlan) -> N
 # ---------------------------------------------------------------------- iGUT
 
 
+async def use_existing(page: Any, settings: AppSettings, plan: OrderPlan) -> bool:
+    """Antes de fazer um pedido, vê no Prontuário se um médico já fez um que sirva. Quem decide usar é a pessoa."""
+    today, appointment_id = date.today(), plan.appointment["appointment_id"]
+    # A triagem é de cada consulta: a de uma consulta anterior não vale.
+    since = today if "triagem" in plan.regras else today - timedelta(days=ORDER_MAX_AGE_DAYS)
+    records, taken = IgutRecords(page), {info.get("igut") for info in load_done().values()}
+    folder = Path(settings.downloads_dir).resolve() / "pedidos_medicos" / appointment_id
+    for order in await records.orders(plan, since):
+        if order.key in taken:
+            continue  # já foi usado em outro atendimento
+        pdf = await records.download(order, plan, folder)
+        check = pdf and check_order_pdf(pdf, plan, order.data, other_doctor=plan.appointment["professional"]["name"])
+        if not check or check.recusado or not check.parecido:
+            continue
+        if not check.assinado:
+            print(f"  Há um pedido de {order.data:%d/%m/%Y} no iGUT, mas sem assinatura digital: não serve.")
+            continue
+        print(f"  JÁ EXISTE um pedido de {order.data:%d/%m/%Y}, assinado por {', '.join(check.assinado_por)}.")
+        print(f"    Confira se quiser: {pdf}")
+        for doubt in check.duvidas:
+            print(f"    - {doubt}")
+        # Se tudo bate, ENTER usa; se há dúvida, só com um "s".
+        question = "  Usar este pedido? [s/N] " if check.duvidas else "  Usar este pedido, sem fazer outro? [S/n] "
+        answer = (await ask(question)).lower()
+        if answer == "s" or (not answer and not check.duvidas):
+            mark(appointment_id, assinado_em=order.data.isoformat(), pedido=asdict(plan), igut=order.key, ja_existia=True)
+            return True
+    return False
+
+
 async def fill_and_sign(page: Any, settings: AppSettings, unidade: str, plan: OrderPlan) -> bool:
-    """Preenche o pedido e espera o médico salvar. Quem salva é ele, na mesma janela."""
+    """Usa o pedido que já existe ou preenche um novo e espera o médico salvar. Quem salva é ele, na mesma janela."""
     assistant = IgutOrderAssistant(page)
     while True:
         try:
             await page.goto(settings.igut_web_url)
+            if await use_existing(page, settings, plan):
+                return True
             result = await assistant.prepare(plan, unidade=unidade)
             break
         except (OrderPreparationError, PlaywrightError) as exc:
@@ -265,6 +359,7 @@ async def fill_and_sign(page: Any, settings: AppSettings, unidade: str, plan: Or
 
 
 async def run_orders(browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> None:
+    router = PortalRouter(load_tenant_pack(settings.tenant_slug))
     context = browser.contexts[0]
     # Sem isto, o Playwright responde "Cancelar" sozinho às perguntas do iGUT, no lugar do médico.
     context.on("dialog", lambda dialog: None)
@@ -281,7 +376,7 @@ async def run_orders(browser: Any, settings: AppSettings, unidade: str, plans: l
             a = plan.appointment
             print(f"\n>>> {a['patient']['name']} | {a['appointment_type']}")
             if a["appointment_id"] in load_done() or await fill_and_sign(page, settings, unidade, plan):
-                await deliver_pdf(browser, settings, plan)
+                await deliver_pdf(browser, page, settings, router, plan)
 
 
 async def prepare_all(settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> None:

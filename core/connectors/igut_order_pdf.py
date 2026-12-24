@@ -1,7 +1,7 @@
 """Recebe o PDF do pedido assinado e confere antes de ele ir para o Drive.
 
-A tela que abre o pedido salvo não aparece no vídeo. Por isso nada é clicado aqui:
-a pessoa abre e baixa o PDF no iGUT, e o sistema guarda o arquivo e confere.
+O PDF vem do Prontuário (core/connectors/igut_records.py). Se o sistema não o achar
+lá, a pessoa baixa no iGUT e o sistema guarda o arquivo e confere do mesmo jeito.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509.oid import NameOID
 from pypdf import PdfReader
 
-from core.connectors.igut_orders import same_doctor
+from core.connectors.igut_orders import find_sessions, same_doctor
 from core.domain.medical_order_catalog import OrderPlan
 from core.domain.medical_order_policy import normalize_text
 
@@ -30,6 +30,9 @@ class PdfCheck:
     recusado: str = ""  # não pode ir para o Drive
     duvidas: list[str] = field(default_factory=list)  # a pessoa olha o PDF e responde
     assinado_por: list[str] = field(default_factory=list)
+    assinado: bool = False
+    parecido: bool = False  # traz pelo menos um exame do pedido ou, no relatório, um CID dele
+    sessoes: str = ""
 
 
 async def keep_downloads(browser: Any, folder: Path) -> None:
@@ -86,8 +89,16 @@ def _signers(data: bytes) -> dict[str, str]:
     return found
 
 
-def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date) -> PdfCheck:
-    """Confere se o PDF é o pedido desta paciente, assinado pelo médico certo no dia certo."""
+def _exam_lines(text: str) -> set[str]:
+    """Cada linha, sem número de item nem quantidade, para 'transvaginal' não valer por 'transvaginal com doppler'."""
+    return {_flat(re.sub(r"^[\s\d.)–-]+|[\s\d()x–-]+$", "", line)) for line in text.splitlines()}
+
+
+def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_doctor: str = "") -> PdfCheck:
+    """Confere se o PDF é o pedido desta paciente, assinado pelo médico certo no dia certo.
+
+    `other_doctor`: num pedido que já existia, também vale a assinatura do médico do atendimento.
+    """
     result = PdfCheck()
     data = path.read_bytes()
     try:
@@ -119,18 +130,25 @@ def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date) -> PdfCheck:
         if not re.search(rf"\b0?{signed_on.day} {month} (?:20)?{signed_on:%y}\b", words):
             result.duvidas.append(f"Não achei no PDF a data da assinatura ({signed_on:%d/%m/%Y}).")
         exams = [e for item in plan.exames for e in item.marcar or [item.lista_tem]]
-        missing = [e for e in exams if _flat(e) not in flat]
+        lines = _exam_lines(text)
+        # O nome comprido pode quebrar em duas linhas: aí o texto está lá, mas uma pessoa confirma.
+        missing = [e for e in exams if _flat(e) not in lines]
         if missing:
             result.duvidas.append(f"Não achei no PDF: {', '.join(missing)}.")
-        enough = any if plan.relatorio and plan.relatorio.cids_modo == "qualquer" else all
-        if not enough(_flat(c) in flat for c in plan.cids):
+        # A chave da assinatura tem letras e números que podem parecer um CID.
+        body = flat.split("ASSINADODIGITALMENTE")[0]
+        cids = [_flat(c) in body for c in plan.cids]
+        if not (any(cids) if plan.relatorio and plan.relatorio.cids_modo == "qualquer" else all(cids)):
             result.duvidas.append(f"Não achei no PDF o CID {', '.join(plan.cids)}.")
+        result.parecido = any(cids) if plan.relatorio else any(_flat(e) in flat for e in exams)
+        result.sessoes = find_sessions(" ".join(text.split())) if plan.relatorio else ""
 
     if b"/ByteRange" not in data:
         result.duvidas.append("O PDF não tem assinatura digital. Confira se aparece a assinatura do médico.")
         return result
-    result.assinado_por = list(signers)
-    if not any(same_doctor(s, plan.medico) or same_doctor(plan.medico, s) for s in result.assinado_por):
+    result.assinado, result.assinado_por = True, list(signers)
+    right = [d for d in (plan.medico, other_doctor) if d]
+    if not any(same_doctor(s, d) or same_doctor(d, s) for s in result.assinado_por for d in right):
         who = ", ".join(result.assinado_por) or "alguém que não consegui identificar"
         result.duvidas.append(f"O PDF foi assinado por {who}, e o pedido é de {plan.medico}.")
     return result

@@ -1,0 +1,127 @@
+"""Lê do iGUT o que já está guardado: pedidos salvos, PDFs e códigos do atendimento.
+
+Nada aqui grava. São as mesmas consultas que o iGUT faz ao abrir o Prontuário da
+paciente e a tela "Códigos e Guia", feitas de dentro da página, com o login que já
+está aberto. Nenhum atendimento é aberto por causa destas leituras.
+"""
+from __future__ import annotations
+
+import base64
+import re
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, unquote, urlsplit
+
+from core.connectors.igut_orders import OrderPreparationError, _alnum, _digits
+from core.domain.medical_order_catalog import OrderPlan
+
+# exames_<n>_<AAAAMMDD>_<atendimento>_<prontuário>_<CPF>_<NOME>.pdf
+_STORED_FILE = re.compile(r"^(?:exames|relatoriomedico)_\d+_(\d{4})(\d{2})(\d{2})_(\d+)_(\d+)_(\d{11})_", re.I)
+
+_FETCH = """async ({path, method, kind}) => {
+    const answer = await fetch(path, {method});
+    if (!answer.ok) return {status: answer.status};
+    if (kind !== 'bytes') return {status: 200, url: answer.url, body: await answer.text()};
+    const bytes = new Uint8Array(await answer.arrayBuffer());
+    let raw = '';
+    for (let i = 0; i < bytes.length; i += 32768) raw += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    return {status: 200, url: answer.url, body: btoa(raw)};
+}"""
+_ORDER_ROWS = r"""html => {
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    return [...page.querySelectorAll('a[href]')].map(a => {
+        const link = a.getAttribute('href').match(/\/consultas\/arquivopdf\/(\d+)\/(EXAMES|RELATORIOS)$/);
+        const row = a.closest('tr');
+        const day = link && row && row.cells[1] && row.cells[1].textContent.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+        return day ? [link[2], link[1], +day[3], +day[2], +day[1]] : null;
+    }).filter(Boolean);
+}"""
+_CODE_ROWS = """html => {
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    if (!page.querySelector('#ultimo_seq_pai')) return null;
+    const value = name => ((page.querySelector(`[name="${name}"]`) || {}).value || '').trim();
+    return [...page.querySelectorAll('input[name]')].map(e => e.name.match(/^exame(\\d+)$/)).filter(Boolean)
+        .map(([, n]) => [value(`exame${n}`), value(`exameDesc${n}`)]).filter(([code]) => code);
+}"""
+
+
+@dataclass(frozen=True)
+class SavedOrder:
+    """Pedido (EXAMES) ou relatório (RELATORIOS) já salvo no Prontuário."""
+
+    tipo: str
+    numero: str
+    data: date
+
+    @property
+    def key(self) -> str:
+        return f"{self.tipo}/{self.numero}"
+
+
+class IgutRecords:
+    def __init__(self, page: Any) -> None:
+        self.page = page
+
+    async def _get(self, path: str, what: str, *, method: str = "GET", kind: str = "text") -> tuple[str, str]:
+        answer = await self.page.evaluate(_FETCH, {"path": path, "method": method, "kind": kind})
+        if answer["status"] != 200 or "/usuarios/login" in answer["url"]:
+            raise OrderPreparationError(f"O iGUT não mostrou {what}. Confira se o login ainda está aberto.")
+        return answer["url"], answer["body"]
+
+    async def _json(self, path: str, what: str) -> dict[str, Any]:
+        _, body = await self._get(path, what)
+        found = await self.page.evaluate("text => { try { return JSON.parse(text); } catch { return null; } }", body)
+        if not isinstance(found, dict):
+            raise OrderPreparationError(f"O iGUT não mostrou {what}. Confira se o login ainda está aberto.")
+        return found
+
+    async def patient_id(self, plan: OrderPlan) -> str:
+        """Número do cadastro, pela mesma busca da aba Emergência: NOME|CPF|número|..."""
+        patient = plan.appointment["patient"]
+        name = " ".join(str(patient["name"]).split())
+        found = await self._json(f"/pacientes/lista?query={quote(name)}", "a busca de pacientes")
+        rows = [str(s.get("value") if isinstance(s, dict) else s).split("|") for s in found.get("suggestions") or []]
+        rows = [r for r in rows if len(r) > 2 and _digits(r[1]) == _digits(patient["cpf"])]
+        if len(rows) != 1:
+            raise OrderPreparationError(f"Achei {len(rows)} cadastros no iGUT com o CPF da agenda. Confira qual é o certo.")
+        if _alnum(rows[0][0]) != _alnum(name) or not rows[0][2].isdigit():
+            raise OrderPreparationError(f"O nome no iGUT ({rows[0][0]}) é diferente do nome na agenda ({name}).")
+        return rows[0][2]
+
+    async def orders(self, plan: OrderPlan, since: date) -> list[SavedOrder]:
+        """Pedidos do mesmo tipo salvos desde `since`, do mais novo para o mais antigo. Os inativados ficam de fora."""
+        patient = await self.patient_id(plan)
+        _, html = await self._get(f"/pacientes/prontuario/{patient}", "o Prontuário")
+        off = (await self._json(f"/consultas/inativacoesdopaciente/{patient}", "os documentos inativados")).get("inativados") or {}
+        wanted = "RELATORIOS" if plan.relatorio else "EXAMES"
+        found = {SavedOrder(kind, number, date(y, m, d)) for kind, number, y, m, d in await self.page.evaluate(_ORDER_ROWS, html)}
+        keep = [o for o in found if o.tipo == wanted and o.data >= since and f"{o.tipo}:{o.numero}" not in off]
+        return sorted(keep, key=lambda o: (o.data, int(o.numero)), reverse=True)
+
+    async def download(self, order: SavedOrder, plan: OrderPlan, folder: Path) -> Path | None:
+        """Baixa o PDF. None quando o iGUT não guardou o arquivo; para se o arquivo for de outra pessoa ou outro dia."""
+        url, body = await self._get(f"/consultas/arquivopdf/{order.numero}/{order.tipo}", "o PDF do pedido", kind="bytes")
+        data, name = base64.b64decode(body), _STORED_FILE.match(unquote(urlsplit(url).path.rsplit("/", 1)[-1]))
+        if not data.startswith(b"%PDF-") or not name:
+            return None
+        year, month, day, _, _, cpf = name.groups()
+        if cpf != _digits(plan.appointment["patient"]["cpf"]):
+            raise OrderPreparationError("O PDF guardado no iGUT é de outro CPF. Não usei.")
+        if date(int(year), int(month), int(day)) != order.data:
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"igut_{order.tipo.lower()}_{order.numero}.pdf"
+        path.write_bytes(data)
+        return path
+
+    async def codes(self, appointment_id: str) -> list[tuple[str, str]]:
+        """Código e nome de cada linha de "Códigos e Guia" do atendimento."""
+        if not str(appointment_id).isdigit():
+            return []
+        _, html = await self._get(f"/consultas/examesnovo/{appointment_id}/CONSULTA", "os códigos do atendimento", method="POST")
+        rows = await self.page.evaluate(_CODE_ROWS, html)
+        if rows is None:
+            raise OrderPreparationError("O iGUT não mostrou os códigos do atendimento.")
+        return [(_digits(code), " ".join(name.split())) for code, name in rows if _digits(code)]

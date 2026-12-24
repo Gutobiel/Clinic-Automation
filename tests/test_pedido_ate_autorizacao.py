@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 import pytest
@@ -27,6 +28,7 @@ from cryptography.x509.oid import NameOID
 from playwright.async_api import Error as PlaywrightError
 from test_medical_orders import CAT, MARCONDES, ROOT, appt
 
+from core.agent.browser_ai_agent import BrowserAiAgent
 from core.api.mock_portal import _build_minimal_pdf
 from core.auditor.anti_glosa import AntiGlosaAuditor
 from core.config import settings as configuracao
@@ -35,9 +37,10 @@ from core.connectors import google_drive
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_order_pdf import check_order_pdf, newest_pdf
-from core.connectors.igut_orders import same_doctor
+from core.connectors.igut_orders import OrderPreparationError, same_doctor
+from core.connectors.igut_records import IgutRecords
 from core.domain.medical_order_catalog import order_file_name, order_file_owner
-from core.domain.models import GuideJob, GuideJobStatus, PortalExecutionResult
+from core.domain.models import BrowserActionDecision, GuideJob, GuideJobStatus, PortalExecutionResult
 from core.orchestrator.router import PortalRouter
 from core.orchestrator.runner import GuideOrchestrator
 from scripts import demo_interativa_convenio as atalho1
@@ -270,6 +273,18 @@ def test_auditor_pede_o_codigo_do_exame_em_vez_de_usar_o_de_consulta() -> None:
         assert [i.code for i in result.issues] == ["MISSING_TUSS_CODES"] and "não serve" in result.alert_message
 
 
+def test_auditor_usa_os_codigos_lidos_no_igut_so_do_pedido_deste_atendimento() -> None:
+    def ficha(file_id: str) -> dict:
+        campos = {"codigos_tuss": ["40901300"], "medico": MARCONDES}
+        return {"documentos": [{"categoria": "pedido_medico", "drive_file_id": file_id, "ocr_campos": campos}]}
+
+    result, codes = audit([MEU], ficha("arq0"), procedure_codes=[])
+    assert (codes, result.procedure_codes, result.medical_order_doctor) == ([], ["40901300"], MARCONDES)
+    assert audit([MEU], ficha("arq0"))[0].procedure_codes == ["40901300"]
+    assert audit([MEU], ficha("outro"), procedure_codes=[])[1] == ["MISSING_TUSS_CODES"]
+    assert audit([DO_CRM], ficha("arq0"), procedure_codes=[])[1] == ["MISSING_TUSS_CODES"]
+
+
 # ---------------------------------------------------------------------- PDF
 
 
@@ -305,6 +320,14 @@ def test_confere_o_pdf_antes_de_enviar(tmp_path) -> None:
     assert "não tem assinatura digital" in doubt(signer="")
     assert "assinado por CAMILA LOPES" in doubt(signer="CAMILA LOPES GUERRA DE OLIVEIRA")
     assert "imagem" in doubt([""])
+    # "Transvaginal com doppler" é outro exame, e a chave da assinatura não vale como CID.
+    assert "ECOGRAFIA TRANSVAGINAL" in doubt([*LINHAS[:2], "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA", *LINHAS[3:]])
+    assert "CID Z01.4" in doubt([*LINHAS[:3], LINHAS[4], "Assinado digitalmente por X. Chave 9z014c"])
+    assert check([*LINHAS[:2], "1) Ecografia transvaginal  (1)", *LINHAS[3:]]).duvidas == []
+    # Pedido que já existia: também vale a assinatura do médico do atendimento.
+    pdf.write_bytes(order_pdf(signer="CAMILA LOPES GUERRA DE OLIVEIRA"))
+    assert check_order_pdf(pdf, plan, HOJE, other_doctor="Dra. Camila Lopes Guerra de Oliveira").duvidas == []
+    assert check_order_pdf(pdf, plan, HOJE, other_doctor="Outra Pessoa").duvidas != []
     pdf.write_bytes(b"%PDF-1.4\nincompleto")
     assert "não abriu" in check_order_pdf(pdf, plan, HOJE).recusado
 
@@ -465,17 +488,89 @@ async def test_modo_benner_do_atalho_1_nao_pede_exame_sem_conferir_o_pedido(sett
     assert await atalho1.main() == 1 and "foram ocultados" in capsys.readouterr().out
 
 
-async def test_conector_que_nao_anexa_o_pedido_para_e_avisa(drive, settings) -> None:
+async def test_com_pedido_a_ia_opera_o_saude_caixa_e_o_gdf(drive, settings, monkeypatch) -> None:
+    """A clínica respondeu que é a IA que envia o pedido no portal; antes, o sistema parava e pedia para fazer à mão."""
+    for name in ("PORTAL_AMHP_URL", "PORTAL_SAUDE_CAIXA_USER", "SAUDE_CAIXA_USER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
+    ficha = {"documentos": []}
+    folder = drive.patient(f"PACIENTE - {CPF}", ficha, {MEU: order_pdf()})
+    order = {"categoria": "pedido_medico", "drive_file_id": drive.orders(folder)[MEU]["id"], "ocr_campos": {"codigos_tuss": ["40901300"], "medico": MARCONDES}}
+    drive.inside(folder)["ficha_paciente.json"]["data"] = json.dumps({"documentos": [order]}).encode()
+    settings.openai_api_key = "x"
+    orch, used = orchestrator(settings)
+    caixa = await run(orch, id="a", insurance_name="Saúde Caixa", procedure_codes=[])
+    gdf = await run(orch, id="b", batch_index=1, insurance_name="INAS - GDF Saúde", specialty="Fonoaudiologia", appointment_type="Consulta")
+    assert [caixa["status"], gdf["status"]] == [GuideJobStatus.IN_ANALYSIS] * 2 and used == []
+    first, second = orch.browser_agent.calls
+    assert first["start_url"] == "https://portal.amhp.com.br/" and first["portal_credentials"]["username"] == "clinica"
+    assert first["job"].procedure_codes == ["40901300"] and first["job"].metadata["medical_order_doctor"] == MARCONDES
+    assert second["start_url"].endswith("/sp-sadt") and first["custom_goal"] is second["custom_goal"] is None
+    for call in (first, second):
+        assert Path(call["medical_order_local_path"]).read_bytes().startswith(b"%PDF")
+        assert call["route"].requires_medical_order_attachment
+    # Guia que alguém já autorizou à mão: o sistema só baixa, mesmo sem o código.
+    await run(orch, id="c", batch_index=2, insurance_name="Saúde Caixa", procedure_codes=[], igut_appointment_id="778",
+              metadata={"existing_authorization": "123", "medical_order_local_path": "x"})
+    assert used == ["caixa []"]
+
+
+async def test_sem_ia_ou_com_codigos_demais_nada_vai_ao_convenio(drive, settings) -> None:
     drive.patient(f"PACIENTE - {CPF}", {}, {MEU: order_pdf()})
     orch, used = orchestrator(settings)
-    caixa = await run(orch, id="a", insurance_name="Saúde Caixa")
-    gdf = await run(orch, id="b", batch_index=1, insurance_name="INAS - GDF Saúde", specialty="Fonoaudiologia", appointment_type="Consulta")
-    for result in (caixa, gdf):
-        assert result["status"] == GuideJobStatus.AWAITING_HUMAN_2FA and "Nada foi enviado" in result["denial_reason"]
+    settings.openai_api_key = settings.gemini_api_key = ""
+    sem_chave = await run(orch, id="a", insurance_name="Saúde Caixa")
+    settings.openai_api_key = "x"
+    muitos = await run(orch, id="b", batch_index=1, insurance_name="INAS - GDF Saúde", procedure_codes=[f"4090130{n}" for n in range(5)])
+    for result, reason in ((sem_chave, "chave da IA"), (muitos, "aceita até 4")):
+        assert result["status"] == GuideJobStatus.AWAITING_HUMAN_2FA
+        assert reason in result["denial_reason"] and "Nada foi enviado" in result["denial_reason"]
     assert used == [] and orch.browser_agent.calls == []
-    # Depois de autorizar à mão e vincular o número, o sistema baixa a guia, mesmo sem o código.
-    await run(orch, id="c", batch_index=2, insurance_name="Saúde Caixa", procedure_codes=[], metadata={"existing_authorization": "123"})
-    assert used == ["caixa []"]
+
+
+PORTAL = """<!doctype html><meta charset="utf-8"><a href="#x" onclick="window.menu=1">SP/SADT Solicitado</a>
+<input type="file" id="anexo"><button onclick="document.title='enviou '+(anexo.files.length ? anexo.files[0].name : 'SEM PEDIDO');
+fim.textContent='Em análise'">Validar</button><p id="fim"></p>"""
+
+
+async def test_ia_nunca_envia_ao_convenio_sem_o_pedido_anexado(settings, tmp_path) -> None:
+    order, page = tmp_path / "pedido.pdf", tmp_path / "portal.html"
+    order.write_bytes(order_pdf())
+    page.write_text(PORTAL, encoding="utf-8")
+    settings.ai_provider, settings.openai_api_key, settings.playwright_headless = "openai", "x", True
+    settings.storage_state_dir, settings.screenshots_dir = str(tmp_path / "s"), str(tmp_path / "p")
+
+    async def play(*script: dict, steps: int = 6) -> tuple[PortalExecutionResult, list[str]]:
+        moves, titles = list(script), []
+
+        class Agent(BrowserAiAgent):
+            async def _decide_with_openai(self, *, obs, **_):
+                titles.append(obs["title"])
+                move = moves.pop(0) if len(moves) > 1 else moves[0]
+                if isinstance(move, Exception):
+                    raise move
+                target = next((e["id"] for e in obs["elements"] if move.get("em") in (e["text"], e["dom_id"])), None)
+                return BrowserActionDecision(thought="x", element_id=target, **{k: v for k, v in move.items() if k != "em"})
+
+        j = job(insurance_name="Saúde Caixa")
+        route = ROUTER.resolve(j.insurance_name, j.specialty, j.appointment_type, j.procedure_codes)
+        result = await Agent(settings).execute_guide_flow(
+            job=j, route=route, start_url=page.as_uri(), medical_order_local_path=str(order), max_steps=steps,
+        )
+        return result, titles
+
+    send, attach = {"action": "click", "em": "Validar"}, {"action": "upload", "em": "anexo", "value": "C:/outro/arquivo.pdf"}
+    done = {"action": "done", "portal_status": "IN_ANALYSIS", "guide_number": "55"}
+    outcomes = await asyncio.gather(
+        play(send), play(send, attach, send, done), play(done), play(attach, {**done, "portal_status": "RUNNING"}), play(RuntimeError("fora do ar")),
+    )
+    blocked, good, unproved, unfinished, silent = outcomes
+    assert blocked[0].final_status == "AWAITING_HUMAN_2FA" and "não foi enviada" in blocked[0].denial_reason
+    assert not any("enviou" in t for t in blocked[1])
+    assert (good[0].final_status, good[0].guide_number) == ("IN_ANALYSIS", "55")
+    assert good[1][-1] == "enviou pedido.pdf"  # e nunca o arquivo que a IA inventou
+    for result in (unproved[0], unfinished[0], silent[0]):
+        assert result.final_status == "AWAITING_HUMAN_2FA" and "Confira no portal" in result.denial_reason
 
 
 async def test_consulta_sem_pedido_segue_pelo_mesmo_caminho_de_antes(drive, settings) -> None:
@@ -503,37 +598,168 @@ async def test_codigo_informado_depois_na_agenda_chega_ao_job_parado(settings) -
 # ---------------------------------------------------------------------- caminho inteiro
 
 
+class FakeIgut:
+    """Réplica das telas mais as consultas de leitura do iGUT, com os formatos vistos no iGUT real em 23/12/2026."""
+
+    def __init__(self) -> None:
+        self.orders: dict[str, dict] = {}
+        self.off: dict[str, dict] = {}
+        self.codes: dict[str, list[tuple[str, str]]] = {}
+        self.when_saved: bytes | None = None
+        self.files: dict[str, bytes] = {}
+        self.address = ""
+
+    def save(self, number: str, pdf: bytes | None, day: date = HOJE, *, kind: str = "EXAMES", cpf: str = CPF) -> None:
+        self.orders[f"{kind}/{number}"] = {"pdf": pdf, "day": day, "cpf": cpf}
+
+    def answer(self, method: str, target: str) -> tuple[int, str, bytes, dict]:
+        path = unquote(urlsplit(target).path)
+        html = "text/html; charset=utf-8"
+        if path == "/igut_replica.html":
+            return 200, html, (ROOT / "tests/fixtures/igut_replica.html").read_bytes(), {}
+        if path == "/pacientes/lista":
+            rows = ["PACIENTE TESTE SILVA|111.111.111-11|1|77|PARTICULAR||x", "PACIENTE TESTE SILVA|529.982.247-25|2|77|PARTICULAR||x"]
+            return 200, html, json.dumps({"query": "x", "suggestions": rows}).encode(), {}
+        if path == "/pacientes/prontuario/2":
+            rows = "".join(
+                f"<tr><td><input type=checkbox value={k.split('/')[1]}></td><td title='A, , +-1'><center><a href='#'>{o['day']:%d/%m/%Y} <br></a></center></td>"
+                f"<td>MEDICO</td><td><a href='/consultas/arquivopdf/{k.split('/')[1]}/{k.split('/')[0]}' target=_blank>PDF</a></td></tr>"
+                for k, o in self.orders.items()
+            )
+            return 200, html, f"<table>{rows}</table>".encode(), {}
+        if path == "/consultas/inativacoesdopaciente/2":
+            return 200, "application/json", json.dumps({"ok": True, "inativados": self.off or []}).encode(), {}
+        if match := re.fullmatch(r"/consultas/arquivopdf/(\d+)/(\w+)", path):
+            order = self.orders[f"{match[2]}/{match[1]}"]
+            if order["pdf"] is None:
+                return 200, html, b"<html>sem arquivo</html>", {}
+            kind = "exames" if match[2] == "EXAMES" else "relatoriomedico"
+            name = f"{kind}_{match[1]}_{order['day']:%Y%m%d}_777_2_{order['cpf']}_PACIENTE TESTE SILVA.pdf"
+            self.files["/guardado/" + name] = order["pdf"]
+            return 302, html, b"", {"Location": "/guardado/" + quote(name)}
+        if method == "POST" and (match := re.fullmatch(r"/consultas/examesnovo/(\d+)/CONSULTA", path)):
+            rows = self.codes.get(match[1], [])
+            fields = "".join(
+                f"<article><input name=exameTabela{n} value=22><input name=exame{n} value='{code}'><input name=exameDesc{n} value='{name}'></article>"
+                for n, (code, name) in enumerate(rows, 1)
+            )
+            return 200, html, f"<input id=ultimo_seq_pai value={len(rows)}><div id=linhaExame0>{fields}</div>".encode(), {}
+        if method == "POST" and path == "/medico-salvou":
+            self.save("900", self.when_saved)
+            return 200, html, b"", {}
+        if path in self.files:
+            return 200, "application/pdf", self.files[path], {"Content-Disposition": 'attachment; filename="pedido.pdf"'}
+        return 404, html, b"", {}
+
+
 @pytest.fixture
-def igut_baixa_pdf():
-    """Endereço que entrega o PDF como arquivo, no lugar da tela do iGUT que não aparece no vídeo."""
-    files = {}
+def igut(settings):
+    fake = FakeIgut()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            data = files[self.path]
-            self.send_response(200)
-            self.send_header("Content-Type", "application/pdf")
-            self.send_header("Content-Disposition", 'attachment; filename="pedido.pdf"')
-            self.send_header("Content-Length", str(len(data)))
+            status, kind, data, extra = fake.answer(self.command, self.path)
+            self.send_response(status)
+            for name, value in {"Content-Type": kind, "Content-Length": str(len(data)), **extra}.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
+
+        do_POST = do_GET
 
         def log_message(self, *args) -> None:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}", files
+    fake.address = f"http://127.0.0.1:{server.server_port}"
+    settings.igut_web_url = f"{fake.address}/igut_replica.html"
+    yield fake
     server.shutdown()
 
 
-async def test_do_preenchimento_ate_o_portal(drive, settings, respostas, igut_baixa_pdf, tmp_path, capsys) -> None:
+async def test_usa_o_pedido_que_o_medico_ja_fez(settings, respostas, igut, capsys) -> None:
     from playwright.async_api import async_playwright
 
-    address, files = igut_baixa_pdf
+    plan = CAT.plan(appt("US Transvaginal", aid="777", conv="PARTICULAR"), incluir_particular=True)
+    triage = CAT.plan(appt("Triagem", aid="778", conv="PARTICULAR"), incluir_particular=True)
+    ontem = HOJE - timedelta(days=1)
+
+    def dated(day: date, exam: str = "ECOGRAFIA TRANSVAGINAL", cid: str = "Obs: CID: Z01.4") -> list[str]:
+        return [*LINHAS[:2], exam, cid, f"Brasília, {day:%d/%m/%Y}"]
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        page = await browser.new_page()
+        await page.goto(settings.igut_web_url)
+
+        async def offered(which=plan) -> tuple[bool, str]:
+            programa.DONE_FILE.unlink(missing_ok=True)
+            respostas["_perguntas"].clear()
+            used = await programa.use_existing(page, settings, which)
+            return used, " ".join(respostas["_perguntas"])
+
+        # Nada disto serve, e a pessoa nem é perguntada: outro exame, sem assinatura, antigo, inativado, sem arquivo.
+        igut.save("1", order_pdf(dated(ontem, "MAMOGRAFIA")), ontem)
+        igut.save("2", order_pdf(dated(ontem), signer=""), ontem)
+        igut.save("3", order_pdf(dated(HOJE - timedelta(days=31))), HOJE - timedelta(days=31))
+        igut.save("4", order_pdf(dated(ontem)), ontem)
+        igut.off = {"EXAMES:4": {"usuario": "x"}}
+        igut.save("5", None, ontem)
+        igut.save("6", order_pdf(dated(ontem)), ontem, kind="RELATORIOS")
+        assert await offered() == (False, "") and "sem assinatura digital: não serve" in capsys.readouterr().out
+
+        # Um pedido que bate em tudo: ENTER usa, "n" faz outro.
+        igut.save("7", order_pdf(dated(ontem)), ontem)
+        respostas["sem fazer outro"] = "n"
+        assert (await offered())[0] is False
+        respostas["sem fazer outro"] = ""
+        assert (await offered())[0] is True
+        done = programa.load_done()["777"]
+        assert (done["assinado_em"], done["igut"], done["ja_existia"]) == (ontem.isoformat(), "EXAMES/7", True)
+        # O mesmo pedido não serve para outro atendimento.
+        programa.DONE_FILE.unlink()
+        programa.mark("555", assinado_em=ontem.isoformat(), pdf="x.pdf", igut="EXAMES/7")
+        respostas["_perguntas"].clear()
+        assert await programa.use_existing(page, settings, plan) is False and respostas["_perguntas"] == []
+
+        # Bate só em parte (sem CID): mostra a dúvida, e ENTER sozinho não usa.
+        del igut.orders["EXAMES/7"]
+        igut.save("8", order_pdf(dated(ontem, cid="Obs:")), ontem)
+        respostas["Usar este pedido? [s/N]"] = ""
+        used, asked = await offered()
+        assert not used and "[s/N]" in asked and "CID Z01.4" in capsys.readouterr().out
+
+        # A triagem de ontem é de outra consulta.
+        igut.save("9", order_pdf([*LINHAS[:2], "TRIAGEM", "OXIMETRIA NÃO INVASIVA", "CID: R06.0", f"{ontem:%d/%m/%Y}"]), ontem)
+        assert await offered(triage) == (False, "")
+
+        # PDF de outra pessoa no lugar do dela: para.
+        igut.orders = {}
+        igut.save("10", order_pdf(dated(ontem)), ontem, cpf="11144477735")
+        with pytest.raises(OrderPreparationError, match="outro CPF"):
+            await offered()
+        stranger = CAT.plan({**appt("Triagem"), "patient": {"name": "Paciente Teste Silva", "cpf": "111.444.777-35"}})
+        with pytest.raises(OrderPreparationError, match="0 cadastros"):
+            await IgutRecords(page).orders(stranger, HOJE)
+
+        # Códigos: o de consulta não vale para o exame.
+        igut.codes["777"] = [("90050390", "CONSULTA GINECOLOGIA"), ("4.09.01.300", "US - Transvaginal (útero, ovário)"), ("10101012", "Consulta")]
+        assert await programa.order_codes(page, ROUTER, plan) == ["40901300"]
+        assert await programa.order_codes(page, ROUTER, triage) == [] and "Coloque lá" in capsys.readouterr().out
+        await browser.close()
+
+
+@pytest.mark.parametrize("guardado", [True, False], ids=["pdf_no_prontuario", "pessoa_baixa"])
+async def test_do_preenchimento_ate_o_portal(guardado, drive, settings, respostas, igut, tmp_path, capsys) -> None:
+    from playwright.async_api import async_playwright
+
+    address, files = igut.address, igut.files
+    igut.codes["777"] = [("40901300", "US - Transvaginal")]
     folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
     files["/errado"] = order_pdf([LINHAS[0], "Paciente: Outra Pessoa Qualquer", *LINHAS[2:]])
     files["/certo"] = order_pdf()
+    igut.when_saved = files["/certo"] if guardado else None
     plan = CAT.plan(appt("US Transvaginal", aid="777", conv="PARTICULAR"), incluir_particular=True)
     baixados = Path(settings.downloads_dir) / "pedidos_medicos" / "777"
 
@@ -582,24 +808,30 @@ async def test_do_preenchimento_ate_o_portal(drive, settings, respostas, igut_ba
             await programa.run_orders(browser, settings, "Asa Norte", [plan])
             assert await page().evaluate("window.salvou === 1 && window.finalizou === undefined")
 
-            # O PDF ficou para depois: o pedido volta do registro, sem ser preenchido de novo e sem depender da agenda.
-            waiting = programa.waiting_pdf(programa.load_done())
-            assert waiting == [plan] and drive.orders(folder) == {}
-            respostas["Depois de baixar"] = person_downloads
-            del respostas["Só depois que ele salvar"]
-            await programa.run_orders(browser, settings, "Asa Norte", waiting)
+            if not guardado:
+                # O PDF ficou para depois: o pedido volta do registro, sem ser preenchido de novo e sem depender da agenda.
+                waiting = programa.waiting_pdf(programa.load_done())
+                assert waiting == [plan] and drive.orders(folder) == {}
+                respostas["Depois de baixar"] = person_downloads
+                del respostas["Só depois que ele salvar"]
+                await programa.run_orders(browser, settings, "Asa Norte", waiting)
         finally:
             chrome.kill()
             chrome.wait()
 
     said = capsys.readouterr().out
-    assert "NÃO ENVIEI: Este PDF não traz o nome nem o CPF" in said and MEU in said
+    assert ("NÃO ENVIEI: Este PDF não traz o nome nem o CPF" in said) is not guardado and MEU in said
+    assert any("Depois de baixar" in q for q in respostas["_perguntas"]) is not guardado
+    assert "Códigos no iGUT: 40901300 US - Transvaginal" in said
+    assert drive.ficha(folder)["documentos"][-1]["ocr_campos"]["codigos_tuss"] == ["40901300"]
     done = programa.load_done()["777"]
-    assert done == {"assinado_em": done["assinado_em"], "pdf": MEU}  # os dados da paciente saem do registro
+    # Os dados da paciente saem do registro; o número do pedido fica, para não ser usado em outro atendimento.
+    assert done == {"assinado_em": done["assinado_em"], "pdf": MEU, **({"igut": "EXAMES/900"} if guardado else {})}
 
     # A autorização acha esse mesmo PDF e o entrega ao portal.
     orch, _ = orchestrator(settings)
-    assert (await run(orch))["status"] == GuideJobStatus.IN_ANALYSIS
+    assert (await run(orch, procedure_codes=[]))["status"] == GuideJobStatus.IN_ANALYSIS
+    assert orch.browser_agent.calls[0]["job"].procedure_codes == ["40901300"]  # o código veio do iGUT
     assert Path(orch.browser_agent.calls[0]["medical_order_local_path"]).read_bytes() == files["/certo"]
 
 
@@ -621,7 +853,7 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
 
     agenda = {
         "10": [slot("US Transvaginal", "1"), slot("Triagem", "2")],
-        "20": [slot("Consulta em consultório", "3"), slot("Triagem", "4"), slot("Consulta", "5")],
+        "20": [slot("MAPA", "3"), slot("Triagem", "4"), slot("Consulta", "5")],
     }
     prepared: list[str] = []
 
@@ -658,7 +890,7 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
     said = await run_program()
     assert "agenda de 2 profissionais" in said and "5 atendimento(s)" in said
     assert "3 pedido(s) sem o código" in said and "1 consulta(s) com pedido de triagem" in said
-    assert "FALTA o PDF no Drive." in said and "PDF no Drive.\n" in said and "código certo" in said
+    assert "FALTA o PDF no Drive." in said and "PDF no Drive.\n" in said and "não existe na lista do iGUT" in said
     assert "FALTA O PDF NO DRIVE: 1" in said and "- 22/12/2026 Paciente Teste Silva" in said
     assert prepared == []  # sem --preparar, só lista
     await run_program("--preparar")

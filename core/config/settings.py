@@ -71,6 +71,12 @@ class AppSettings(BaseModel):
     in_analysis_wait_seconds: int = 300
     in_analysis_poll_interval_seconds: int = 20
 
+    @property
+    def has_browser_ai(self) -> bool:
+        """Há uma IA de verdade para operar o portal, e não só o planejador local."""
+        keys = {"openai": self.openai_api_key, "gemini": self.gemini_api_key}
+        return any(keys.values()) if self.ai_provider == "auto" else bool(keys.get(self.ai_provider))
+
     @classmethod
     def load(cls, tenant_slug: str | None = None) -> "AppSettings":
         resolved_slug = tenant_slug or os.getenv("TENANT_SLUG", "nova-gesta")

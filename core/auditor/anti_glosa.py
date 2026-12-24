@@ -133,6 +133,7 @@ class AntiGlosaAuditor:
         chosen = (own or received or [{}])[0]
         medical_order_file_id = str(chosen.get("id") or chosen.get("drive_file_id") or "") or None
 
+        order_meta: dict[str, Any] = {}
         if route.requires_medical_order_attachment:
             has_local_order = bool((job.metadata or {}).get("medical_order_local_path"))
             folder_cpf, job_cpf = _cpf(pac_info.get("cpf")), _cpf(job.patient_cpf)
@@ -203,6 +204,7 @@ class AntiGlosaAuditor:
         tuss_codes = (
             list(job.procedure_codes)
             or list(route.procedure_codes)
+            or (list(order_meta.get("codigos_tuss") or []) if own else [])  # lidos em "Códigos", no iGUT
             or list((order_doc.get("codigos_tuss") if isinstance(order_doc, dict) else []) or [])
         )
         if not tuss_codes and not guide_exists:
@@ -234,6 +236,7 @@ class AntiGlosaAuditor:
             extracted_card_number=card_number or None,
             extracted_card_expiry=expiry_date.isoformat() if expiry_date else (str(raw_expiry) if raw_expiry else None),
             medical_order_file_id=medical_order_file_id,
+            medical_order_doctor=str(order_meta.get("medico") or "") or None,
             procedure_codes=[str(c) for c in tuss_codes],
             alert_message=alert_message,
         )

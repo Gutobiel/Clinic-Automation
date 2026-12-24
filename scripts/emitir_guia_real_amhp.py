@@ -263,7 +263,7 @@ async def main() -> None:
         insurance_name=s["operator"],
         card_number=card_digits,
         doctor_name="Dr. Marcondes Carneiro Leite Junior",
-        doctor_crm="14450",
+        doctor_crm="17641",
         doctor_cbo="225250",
         specialty="Ginecologia e Obstetricia",
         appointment_type=guide_type,

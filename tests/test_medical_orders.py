@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, dedupe_cids, find_cids, same_doctor
+from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, dedupe_cids, find_cids, find_sessions, same_doctor
 from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, MedicalOrderCatalog
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,8 +42,9 @@ def test_exame_da_agenda_vira_pedido(tipo: str, subgrupo: str, cid: str) -> None
 
 
 @pytest.mark.parametrize("tipo", [
-    "Ecografia Morfológica", "Morfológica III trimestre", "COMBO gineco", "Consulta em consultório", "Ecografia pélvica",
-    "Triagem + Procedimento X", "Ecografia",
+    "Ecografia Morfológica", "Morfológica III trimestre", "Morfológica 1 ou 2 trim", "Ecografia pélvica", "Triagem + Procedimento X",
+    "Ecografia", "Ecografia Ambulatorial - 20 MIN", "Ecocardiograma", "Exames cardiológicos", "Rotina Preventivo", "Retorno fono",
+    "Transvaginal simples", "Us mama direita", "Consulta implanon", "Procedimento",
 ])
 def test_na_duvida_confere(tipo: str) -> None:
     assert CAT.plan(appt(tipo)).decisao == CONFERIR
@@ -91,11 +92,14 @@ GO, G, O = "Ginecologia e Obstetrícia", "Ginecologia", "Obstetrícia"
     ("Coleta de preventivo - gestante", GO, "Obstetrícia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z34"),
     ("Coleta de preventivo", G, "Ginecologia", "COLETA DE PREVENTIVO", "COLETA DE MATERIAL CÉRVICO-VAGINAL", "Z01.4"),
     ("Citologia oncótica", G, "Ginecologia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z01.4"),
-    ("Preventivo", G, "Ginecologia", "PREVENTIVO", "CITOLOGIA ONCÓTICA", "Z01.4"),
+    # Resposta da clínica: "preventivo" sozinho é a coleta.
+    ("Preventivo", G, "Ginecologia", "COLETA DE PREVENTIVO", "COLETA DE MATERIAL CÉRVICO-VAGINAL", "Z01.4"),
     ("Mamografia digital bilateral", G, "Ginecologia", "MAMOGRAFIA DIGITAL BILATERAL", "MAMOGRAFIA DIGITAL BILATERAL", "Z01.4"),
     ("Holter 24h", GO, "Cardiologia", "MAPA E HOLTER", "HOLTER 24H", "I10"),
-    ("MAPA", GO, "Cardiologia", "MAPA E HOLTER", "MAPA", "I10"),
-    ("Doppler das carótidas", GO, "Cardiologia", "CARDIOLÓGICOS", "DOPPLER DAS CARÓTIDAS", "I10"),
+    ("Doppler das carótidas", GO, "Cardiologia", "CARDIOLÓGICOS", "DOPPLER COLORIDO DAS ARETRIAS E CAROTIDAS", "I10"),
+    ("Ecografia obstétrica sem doppler", O, "Ecografia", "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "ECOGRAFIA OBSTÉTRICA SIMPLES", "Z34"),
+    ("US Obstétrico com Doppler", O, "Ecografia", "OBSTÉTRICA COM DOPPLERFLUXOMETRIA", "ECOGRAFIA OBSTÉTRICA COM DOPPLERFLUXOMETRIA", "Z34"),
+    ("Obstétrica 1 trimestre endovaginal", O, "Ecografia", "ENDOVAGINAL", "ECOGRAFIA OBSTÉTRICA DO I TRIMESTRE - ENDOVAGINAL", "Z34"),
     ("Ecografia obstétrica", O, "Ecografia", "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "ECOGRAFIA OBSTÉTRICA SIMPLES", "Z34"),
     ("US Transvaginal c/ doppler", G, "Ecografia", "COMBO GINECOLÓGICO", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA", "Z01.4"),
 ])
@@ -114,24 +118,19 @@ def test_todo_pedido_leva_cid_e_so_modelo_permitido() -> None:
 
 
 @pytest.mark.parametrize(("tipo", "esp", "motivo"), [
-    ("Laser", "Fonoaudiologia", "Receituários"),
-    ("Pilates", "Fisioterapia", "Receituários"),
-    ("Consulta em consultório", "Nutrição", "conferir o código"),
-    ("Contagem de folículos", GO, "em dúvida"),
-    ("Oximetria", GO, "em dúvida"),
+    ("MAPA", GO, "não existe na lista do iGUT"),
+    ("MAPA e Holter", GO, "não existe na lista do iGUT"),
+    ("RPG", "Fisioterapia", "não está no documento"),
     ("Holter 48h", GO, "Não reconheci"),
     ("Ecografia de carótidas com doppler", GO, "dois lugares"),
     ("Ecografia de tireoide", GO, "doppler"),
-    ("Ecografia obstétrica sem doppler", O, "clareza"),
     ("Ecografia obstétrica + transvaginal com doppler", O, "CIDs diferentes"),
-    ("Consulta + preventivo", GO, "coleta"),
-    ("Consulta retorno", GO, "RETORNO"),
-    ("Consulta online", GO, "ONLINE"),
+    ("Consulta retorno", "Nutrição", "RETORNO"),
+    ("Consulta online", "Psicologia", "ONLINE"),
     ("Consulta", "", "especialidade"),
     ("", GO, "não diz o tipo"),
     ("Vacina + Procedimento X", GO, "PROCEDIMENTO X"),
     ("Triagem neonatal", "Pediatria", "NEONATAL"),
-    ("Triagem", "Enfermagem", "não é médico"),
     ("Ecografia transvaginal", "Nutrição", "não é médico"),
     ("Fisioterapia", "Nutrição", "de outra"),
     ("Consulta + sessão de fisioterapia", GO, "pedidos diferentes"),
@@ -149,6 +148,12 @@ def test_para_e_explica_quando_ha_duvida(tipo: str, esp: str, motivo: str) -> No
     ("Rotina pediatria", "Pediatria"), ("Puericultura", "Pediatria"), ("Consulta", "Pediatria"), ("Exame lab homem", GO),
     ("Laboratório", GO), ("Revisão de laudo de mamografia", GO), ("Coprológico funcional", GO), ("Atestado", GO),
     ("Liberação para atividade física", GO), ("Relatório de viagem", GO), ("Relatório para trabalho remoto", GO),
+    # Respostas da clínica em 23/12/2026.
+    ("Laser", "Fonoaudiologia"), ("LASER CO2", GO), ("Acupuntura", GO), ("Pilates", "Fisioterapia"), ("Drenagem", "Fisioterapia"),
+    ("Hidroginástica", GO), ("Contagem de folículos", GO), ("Amniocentese para cariótipo fetal", GO), ("Câmara hiperbárica", GO),
+    ("Implanon", GO), ("Implanom", GO), ("Consulta retorno", GO), ("Retorno - 30 MIN", GO), ("Consulta online", GO),
+    ("Teleatendimento", GO), ("Rotina 1o Tri", O), ("Cardiotocografia anteparto - Cortesia", O), ("Horário bloqueado", GO),
+    ("EMERGENCIA", GO),
 ])
 def test_pula_o_que_o_documento_manda_pular(tipo: str, esp: str) -> None:
     plan = CAT.plan(appt(tipo, esp=esp))
@@ -179,16 +184,47 @@ def test_avisos_ao_medico() -> None:
     def avisos(tipo: str, esp: str = GO) -> str:
         return " ".join(CAT.plan(appt(tipo, esp=esp)).avisos)
 
-    assert "R06.0" in avisos("Triagem") and "I10" in avisos("Holter 24h")
+    assert avisos("Triagem") == "" and avisos("Holter 24h") == ""  # a clínica confirmou estes CIDs
+    assert "carótidas de fora" in avisos("COMBO") and "seis exames" in avisos("COMBO com carótidas")
     assert "gestante" in avisos("Coleta de preventivo") and "gestante" not in avisos("Coleta de preventivo", G)
     assert "dois CIDs" in avisos("Consulta com coleta de preventivo")
     assert "marca todos" in avisos("Morfológica do I trimestre", O)
 
 
-def test_assina_o_medico_do_atendimento() -> None:
-    camila = {"professional": {"name": "CAMILA LOPES GUERRA DE OLIVEIRA", "specialty": GO}}
-    assert CAT.plan({**appt("Triagem"), **camila}).medico == "CAMILA LOPES GUERRA DE OLIVEIRA"
-    assert CAT.plan({**appt("Encaminhamento para nutricionista"), **camila}).medico == MARCONDES
+def test_todo_pedido_sai_no_login_do_dr_marcondes() -> None:
+    """A clínica respondeu que tudo é feito no perfil dele; antes, valia o médico do atendimento."""
+    for tipo, esp in (("Triagem", GO), ("US Transvaginal", GO), ("Encaminhamento para nutricionista", GO), ("Triagem", "Enfermagem")):
+        outra = {"professional": {"name": "CAMILA LOPES GUERRA DE OLIVEIRA", "specialty": esp}}
+        plan = CAT.plan({**appt(tipo), **outra})
+        assert (plan.decisao, plan.medico) == (PREPARAR, MARCONDES)
+
+
+@pytest.mark.parametrize(("tipo", "regras"), [
+    ("Consulta Em Consultorio (No Horario Normal Ou Preestabelecido)", ["triagem"]), ("Consulta em consultório", ["triagem"]),
+    ("CONSULTA GINECOLOGIA Oximetria Não Invasiva", ["triagem"]), ("Oximetria", ["triagem"]), ("PRIMEIRA CONSULTA - 1 Hora", ["triagem"]),
+    ("Consulta + preventivo", ["triagem", "coleta_preventivo"]), ("Consulta + Implanon", ["triagem"]),
+    ("US - Transvaginal (útero, ovário, anexos e vagina)", ["transvaginal"]), ("US Simples e TV", ["obstetrica_simples_transvaginal"]),
+    ("Obstétrica Simples e TV - Marcondes", ["obstetrica_simples_transvaginal"]), ("Transvaginal - Marcondes", ["transvaginal"]),
+    ("Obstétrica convencio com doppler colorido", ["obstetrica_doppler"]), ("Us Gestacional com Doppler", ["obstetrica_doppler"]),
+    ("Us Gestacional", ["obstetrica_simples"]), ("Us Mama", ["mamaria"]), ("Us Regiao Axilar", ["axilar"]),
+    ("Ecodopplercardiograma Fetal com Mapeamento de Fluxo em Cores", ["ecocardiograma_fetal"]),
+    ("US Outros exames - COMBO", ["combo"]), ("COMBO COM CARÓTIDAS", ["combo_carotidas"]), ("Holter 24 horas", ["holter"]),
+])
+def test_nomes_que_a_agenda_real_usa(tipo: str, regras: list[str]) -> None:
+    plan = CAT.plan(appt(tipo))
+    assert (plan.decisao, plan.regras) == (PREPARAR, regras), plan.motivo
+
+
+def test_nome_de_outro_profissional_no_tipo_nao_e_ignorado() -> None:
+    assert CAT.plan(appt("Transvaginal - Outra Pessoa")).decisao == CONFERIR
+    assert CAT.plan(appt("Transvaginal - Marcondes + Procedimento X")).decisao == CONFERIR
+    assert len(CAT.plan(appt("COMBO")).exames[0].marcar) == 5 and CAT.plan(appt("COMBO com carótidas")).exames[0].marcar is None
+
+
+def test_numero_de_sessoes_no_texto_do_pedido() -> None:
+    assert find_sessions("1- Sessão de terapia ——— 10 sessões") == "10"
+    assert find_sessions("Paciente realizará 4 (quatro) sessões.") == "4"
+    assert find_sessions("Sessão individual") == "" == find_sessions("4 sessões ou 10 sessões")
 
 
 def test_triagem_em_horario_proprio_nao_tira_a_coleta() -> None:
@@ -261,9 +297,10 @@ async def test_para_quando_algo_nao_bate() -> None:
     async with replica("?antiga") as page:
         with pytest.raises(OrderPreparationError, match="não de hoje"):
             await prepare(page, "Triagem")
-    async with replica() as page:
+    async with replica("?login=CAMILA.OLIVEIRA") as page:
         with pytest.raises(OrderPreparationError, match="Entre com o login certo"):
             await prepare(page, "US Transvaginal", professional={"name": "CAMILA LOPES GUERRA DE OLIVEIRA", "specialty": ""})
+    async with replica() as page:
         with pytest.raises(OrderPreparationError, match="CPF da agenda"):
             await prepare(page, "Triagem", patient={"name": "Paciente Teste Silva", "cpf": "12345678909"})
     async with replica() as page:
@@ -272,7 +309,7 @@ async def test_para_quando_algo_nao_bate() -> None:
             await IgutOrderAssistant(page, timeout_ms=2500).prepare(plan, unidade="Asa Norte")
 
 
-NADA_SALVO = "[window.salvou, window.finalizou, window.novo, window.unidadeErrada].every(x => x === undefined)"
+NADA_SALVO = "[window.salvou, window.finalizou, window.novo, window.unidadeErrada, window.exportou].every(x => x === undefined)"
 
 
 async def fill_many(cases: list[tuple], *, timeout_ms: int) -> list[dict]:
@@ -306,12 +343,14 @@ async def test_preenche_os_grupos_novos_sem_consulta_aberta() -> None:
         ("?icones", "Citologia oncótica", G, {}, ["CITOLOGIA ONCÓTICA"], "CID: Z01.4"),
         ("", "Cardiotocografia", O, {}, ["IC: AVALIAR VITALIDADE FETAL"], "CID: Z34"),
         ("", "Mamografia digital bilateral", G, {}, ["MAMOGRAFIA DIGITAL BILATERAL"], "CID: Z01.4"),
-        ("", "MAPA e Holter", GO, {}, ["HOLTER 24H", "MONITORIZAÇÃO MAPA"], "CID: I10"),
-        ("?aberta", "Doppler das carótidas", GO, {}, ["DOPPLER DAS CARÓTIDAS"], "CID: I10"),
+        ("?estoque", "Holter 24h", GO, {}, ["HOLTER 24H"], "CID: I10"),
+        ("?aberta", "Doppler das carótidas", GO, {}, ["DOPPLER COLORIDO DAS ARETRIAS E CAROTIDAS"], "CID: I10"),
+        ("", "COMBO", G, {}, ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA DE ABDOME TOTAL", "ECOGRAFIA MAMÁRIA BILATERAL",
+                              "ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"], "CID: Z01.4"),
         ("?convenio=SAUDE CAIXA", "Ecografia mamária e axilar", G, {"insurance": {"name": "Saúde Caixa"}},
          ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA MAMÁRIA BILATERAL"], "CID: Z01.4"),
         ("?aberta&icones", "Obstétrica simples + transvaginal", O, {"unit": {"name": "Unidade Asa Norte"}},
-         ["ECOGRAFIA OBSTÉTRICA SIMPLES", "ECOGRAFIA TRANSVAGINAL"], "CID: Z34"),
+         ["ECOGRAFIA OBSTÉTRICA SIMPLES", "ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO"], "CID: Z34"),
     ]
     for case, result in zip(cases, await fill_many(cases, timeout_ms=6000), strict=True):
         assert (result.get("marcados"), result["obs"], result["cid1"]) == (case[4], case[5], ""), (case[:3], result)
@@ -324,6 +363,7 @@ async def test_relatorio_cid_digitado_e_avisos() -> None:
         ("?lacuna", "Consulta Psicologia", "Psicologia", {}, "CID: F41", "espaço em branco"),
         ("", "Consulta", "Nutrição", {}, "Acompanhamento Nutricional", ""),
         ("?semcid", "US Transvaginal", G, {}, "CID-10: Z01.4", "campo CID-10"),
+        ("?semcid", "Triagem", G, {}, "CID-10: R06.0", "campo CID-10"),
         ("?jatem", "Triagem", G, {}, "CID: R06.0", "Já existe pedido salvo hoje"),
     ]
     results = await fill_many(cases, timeout_ms=6000)
@@ -358,10 +398,10 @@ async def test_para_quando_o_pedido_nao_bate() -> None:
         ("?comecado", "Triagem", G, {}, "pedido começado"),
         ("?outrosexames", "Triagem", G, {}, "pedido começado"),
         ("?cidtrocado=I20", "Holter 24h", GO, {}, "CID diferente do documento: I20"),
-        ("?semcid", "Triagem", G, {}, "não digita este CID"),
-        ("?semcid", "Holter 24h", GO, {}, "não digita este CID"),
+        ("?semcid", "Consulta com coleta de preventivo", G, {}, "não trouxe os CIDs R06.0, Z01.4"),
+        ("?avisonovo", "Triagem", G, {}, "certificado digital vence"),
         ("?desmarca", "Consulta com coleta de preventivo", G, {}, "marcações"),
-        ("?doismapas", "MAPA", GO, {}, "Achei 2 exames"),
+        ("?doisholter", "Holter 24h", GO, {}, "Achei 2 exames"),
         ("?relcomecado", "Sessão", "Fonoaudiologia", {}, "relatório começado"),
         ("?modeloerrado", "Sessão", "Fonoaudiologia", {}, "modelo escolhido na tela é 'Relatório fono'"),
         ("?fonodobrado", "Sessão", "Fonoaudiologia", {}, "Achei 2 vezes"),
@@ -376,7 +416,7 @@ async def test_nome_que_nao_existe_na_tela_mostra_o_que_ha() -> None:
     async with replica() as page:
         plan = CAT.plan(appt("Holter 24h", conv="PARTICULAR"), incluir_particular=True)
         plan.exames[0].marcar = ["HOLTER DE TRÊS CANAIS"]
-        with pytest.raises(OrderPreparationError, match="Na tela aparece: HOLTER 24H, MONITORIZAÇÃO MAPA"):
+        with pytest.raises(OrderPreparationError, match="Na tela aparece: ECG CONVENCIONAL DE 12 DERIVAÇÕES, HOLTER 24H"):
             await IgutOrderAssistant(page, timeout_ms=2500).prepare(plan, unidade="Asa Norte")
 
 

@@ -93,6 +93,12 @@ def dedupe_cids(obs: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", re.sub(rf"\bCID:?\s*({_CID})", keep, obs, flags=re.I)).strip()
 
 
+def find_sessions(text: str) -> str:
+    """Número de sessões escrito no texto: '1- Sessão de terapia ——— 10 sessões' -> '10'. Vazio se não houver um só."""
+    found = set(re.findall(r"\b(\d{1,3})\s*(?:\(\w+\)\s*)?SESSOES\b", normalize_text(text)))
+    return found.pop() if len(found) == 1 else ""
+
+
 def same_doctor(logged: str, expected: str) -> bool:
     """O topo do iGUT mostra 'MARCONDES.JUNIOR'; a agenda traz o nome completo, às vezes com 'DR' antes."""
     tokens, names = (
@@ -114,7 +120,36 @@ class IgutOrderAssistant:
         label = await target.evaluate("e => [e.innerText, e.value, e.title].filter(Boolean).join(' ')")
         if _FORBIDDEN.search(normalize_text(label)):
             raise OrderPreparationError(f"Parei antes de clicar em '{what}': este botão é só do médico.")
-        await target.click(timeout=timeout_ms or self.timeout_ms)
+        end = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
+        while True:
+            left = max(200, (end - time.monotonic()) * 1000)
+            try:
+                return await target.click(timeout=min(2000, left))
+            except PlaywrightError as exc:
+                if time.monotonic() >= end:
+                    raise
+                if "intercepts pointer events" in str(exc):
+                    await self._close_notices(what)
+
+    async def _close_notices(self, what: str) -> None:
+        """Ao abrir, o iGUT cobre a tela com avisos de estoque. Fecha só esses; qualquer outro é com a pessoa."""
+        shown = await self.page.evaluate_handle(
+            "() => {" + _JS + "return [...document.querySelectorAll('.jconfirm-open')].filter(seen).pop() || null; }"
+        )
+        notice = shown.as_element()
+        if not notice:
+            return
+        text = " ".join((await notice.inner_text()).split())
+        if "ESTOQUE" not in normalize_text(text):
+            raise OrderPreparationError(f"Há um aviso do iGUT na frente de '{what}': \"{text[:150]}\". Responda ao aviso e tente de novo.")
+        close = (await notice.evaluate_handle(
+            "n => [...n.querySelectorAll('button')].find(b => b.textContent.trim().toUpperCase() === 'OK')"
+            " || n.querySelector('.jconfirm-closeIcon')"
+        )).as_element()
+        if not close:
+            raise OrderPreparationError("O aviso de estoque do iGUT não tem botão de fechar. Feche à mão e tente de novo.")
+        await self._click(close, "fechar o aviso de estoque", timeout_ms=3000)
+        await asyncio.sleep(0.5)  # o aviso some aos poucos
 
     async def _poll(self, check: Callable[[], Awaitable[Any]], seconds: float | None = None, every: float = 0.2) -> Any:
         """Repete `check` até dar certo ou acabar o tempo; devolve o último resultado."""
@@ -491,24 +526,23 @@ class IgutOrderAssistant:
 
         names = set()
         for exam in item.marcar:
-            box = await self._exam_box(panel, exam, place, partial=item.nome_parcial)
+            box = await self._exam_box(panel, exam, place)
             await self._check(box, exam)
             names.add(await box.evaluate("(c) => {" + _JS + "return labelOf(c); }"))
         return names
 
-    async def _exam_box(self, panel: Any, name: str, place: str, *, partial: bool = False) -> Any:
-        """Caixinha do exame no subgrupo aberto. Com `partial`, o único exame que tem a palavra."""
+    async def _exam_box(self, panel: Any, name: str, place: str) -> Any:
+        """Caixinha do exame no subgrupo aberto."""
         found = 0
 
         async def look() -> Any:
             nonlocal found
             handle = await panel.evaluate_handle(
-                "(root, {name, partial}) => {" + _JS + r"""
-                    const words = s => (s || '').split(/[^\p{L}\p{N}]+/u).map(norm);
-                    const hits = boxes(root).filter(b => b.shown && (partial ? words(b.name).includes(name) : norm(b.name) === name));
+                "(root, name) => {" + _JS + """
+                    const hits = boxes(root).filter(b => b.shown && norm(b.name) === name);
                     return hits.length === 1 ? hits[0].c : hits.length;
                 }""",
-                {"name": _alnum(name), "partial": partial},
+                _alnum(name),
             )
             element = handle.as_element()
             found = 1 if element else await handle.json_value()
@@ -552,10 +586,8 @@ class IgutOrderAssistant:
         missing = [c for code, c in wanted.items() if code not in found]
         if not missing:
             return text
-        if len(missing) > 1 or any(i.cid_em_aberto and i.cid in missing for i in plan.exames):
-            raise OrderPreparationError(
-                f"O iGUT não trouxe o CID {', '.join(missing)}. O sistema não digita este CID: confira com o médico."
-            )
+        if len(missing) > 1:
+            raise OrderPreparationError(f"O iGUT não trouxe os CIDs {', '.join(missing)}. Confira com o médico.")
         field = await self._visible(self.page.get_by_placeholder("CID-10"), "campo CID-10")
         await field.fill(missing[0])
         return f"CID-10: {missing[0]}" + (f" | Obs: {text}" if text else "")
@@ -608,4 +640,7 @@ class IgutOrderAssistant:
             avisos.append("Já existe relatório salvo hoje para esta paciente, no histórico à esquerda. Confira se não é o mesmo.")
         if re.search(r"_{3,}|\.{4,}|\[\s*\]", text):
             avisos.append("O modelo tem espaço em branco. Complete antes de salvar.")
-        return {"conteudo": text, "marcados": [item.modelo], "avisos": avisos, "pedidos_hoje": before}
+        return {
+            "conteudo": text, "marcados": [item.modelo], "avisos": avisos, "pedidos_hoje": before,
+            "sessoes": find_sessions(text),
+        }

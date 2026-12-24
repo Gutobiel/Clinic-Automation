@@ -1,19 +1,26 @@
 {
-  "_fonte": "Documento 'Pedido médico no iGUT: passo a passo' e vídeo 'passo a passo v2' (23/12/2026)",
+  "_fonte": "Documento 'Pedido médico no iGUT: passo a passo' e vídeo 'passo a passo v2', respostas da clínica e nomes lidos no próprio iGUT (23/12/2026)",
   "_como_ler": [
     "termos: palavras que têm de aparecer no tipo do agendamento. Vale o começo da palavra (NUTRI acha NUTRICIONISTA); com até 3 letras, só a palavra inteira. Uma lista dentro da lista quer dizer 'qualquer uma destas'.",
     "aceita: outras palavras que podem vir junto sem mudar o pedido.",
     "Se sobrar uma palavra que a regra não conhece, a regra não vale e o sistema marca CONFERIR.",
     "TRI1, TRI2 e TRI3 são o 1º, o 2º e o 3º trimestre, de qualquer jeito que a agenda escreva.",
-    "cid_em_aberto: o documento ainda tem dúvida sobre este CID. O sistema só aceita se o próprio iGUT trouxer; nunca digita."
+    "expressoes: trechos que a agenda escreve de outro jeito, trocados antes de ler as palavras.",
+    "medico: a clínica faz todos os pedidos no login dele, qualquer que seja o profissional da agenda.",
+    "sempre: pula mesmo que o agendamento cite um exame. so_medico: não vale para nutrição, fono, fisio e psicologia."
   ],
   "unidade_padrao": "Asa Norte",
-  "medico_terapias": "MARCONDES CARNEIRO LEITE JUNIOR",
+  "medico": "MARCONDES CARNEIRO LEITE JUNIOR",
+  "expressoes": {
+    "(NO HORARIO NORMAL OU PREESTABELECIDO)": "", "(UTERO, OVARIO, ANEXOS E VAGINA)": "", "(POR FETO)": "",
+    "SEM DOPPLER": "SIMPLES", "SIMPLES E TV": "OBSTETRICA SIMPLES TRANSVAGINAL"
+  },
   "sinonimos": {
     "US": "ECOGRAFIA", "USG": "ECOGRAFIA", "ECO": "ECOGRAFIA", "ULTRASSOM": "ECOGRAFIA", "ULTRASSONOGRAFIA": "ECOGRAFIA",
-    "ECODOPPLER": "ECOGRAFIA DOPPLER", "OBST": "OBSTETRICA", "OBSTETRICO": "OBSTETRICA"
+    "ECODOPPLER": "ECOGRAFIA DOPPLER", "OBST": "OBSTETRICA", "OBSTETRICO": "OBSTETRICA",
+    "GESTACIONAL": "OBSTETRICA", "TV": "TRANSVAGINAL", "ECODOPPLERCARDIOGRAMA": "ECOCARDIOGRAMA"
   },
-  "palavras_neutras": ["A", "O", "E", "DE", "DO", "DA", "DOS", "DAS", "EM", "NO", "NA", "COM", "PARA", "POR", "AO", "EXAME", "AMBULATORIAL"],
+  "palavras_neutras": ["A", "O", "E", "DE", "DO", "DA", "DOS", "DAS", "EM", "NO", "NA", "COM", "PARA", "POR", "AO", "EXAME", "EXAMES", "AMBULATORIAL", "AMBULATORIO"],
   "pular": [
     {"termos": ["PEZINHO"], "motivo": "Teste do pezinho é só particular."},
     {"termos": ["OSTEOPATIA", "INFANTIL"], "motivo": "Osteopatia infantil é só particular."},
@@ -30,36 +37,44 @@
     {"termos": ["PREPARTO", "PEDIATR"], "aceita": ["CONSULTA"], "motivo": "Pré-parto com pediatra não precisa de pedido."},
     {"termos": ["PEDIATR"], "aceita": ["CONSULTA"], "motivo": "Rotina de pediatria não precisa de pedido."},
     {"termos": [["ATESTADO", "LIBERACAO", "VIAGEM", "TELETRABALHO"]], "motivo": "Atestado, liberação, viagem e trabalho são só com o médico."},
-    {"termos": ["TRABALHO", ["REMOTO", "RELATORIO"]], "motivo": "Atestado, liberação, viagem e trabalho são só com o médico."}
+    {"termos": ["TRABALHO", ["REMOTO", "RELATORIO"]], "motivo": "Atestado, liberação, viagem e trabalho são só com o médico."},
+    {"termos": [["RETORNO", "ONLINE", "TELEATENDIMENTO", "TELECONSULTA"]], "aceita": ["CONSULTA"], "so_medico": true, "motivo": "Retorno e consulta online não precisam de triagem."},
+    {"termos": [["PILATES", "DRENAGEM", "HIDROGINASTICA"]], "motivo": "A clínica não faz."},
+    {"termos": [["ACUPUNTURA", "LASER"]], "motivo": "É só particular."},
+    {"termos": [["IMPLANO", "CARIOTIPO", "FOLICUL", "HIPERBARICA"]], "aceita": ["ECOGRAFIA", "FETAL"], "motivo": "Não é a clínica que faz a autorização."},
+    {"termos": ["ROTINA", ["TRI1", "TRI2", "TRI3", "TROMBOFILIA", "DHEG", "CONTROLE", "GINECOLOGICA", "ECLAMPSIA"]], "motivo": "Rotina de laboratório está fora por enquanto."},
+    {"termos": ["CORTESIA"], "sempre": true, "motivo": "Cortesia: não há autorização de convênio."},
+    {"termos": [["COPARTICIPACAO", "TRANSACO", "TRANSASOCO", "REPASSE", "BLOQUEADO"]], "sempre": true, "motivo": "Não é atendimento de paciente."},
+    {"termos": ["EMERGENCIA"], "motivo": "Atendimento aberto pela aba Emergência, não é horário da agenda."}
   ],
   "consulta": {
-    "aceita": ["PRIMEIRA", "1", "1A", "GINECO", "OBSTETR", "PRENATAL", "GESTANTE"]
+    "aceita": ["PRIMEIRA", "1", "1A", "GINECO", "OBSTETR", "PRENATAL", "GESTANTE", "CONSULTORIO", "SEMANAL", "TRIAGEM", "OXIMETRIA", "NAO", "INVASIVA"]
   },
   "exames": [
     {"id": "obstetrica_simples_transvaginal", "termos": ["OBSTETRICA", "TRANSVAGINAL"], "aceita": ["ECOGRAFIA", "SIMPLES"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "marcar": "TODOS", "lista_tem": "ECOGRAFIA OBSTÉTRICA SIMPLES", "cid": "Z34"},
     {"id": "morfologica_1", "termos": ["MORFOLOG", "TRI1"], "aceita": ["ECOGRAFIA", "FETAL"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": "TODOS", "lista_tem": "OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL", "cid": "Z34", "aviso": "O sistema marca todos os exames da morfológica do I trimestre, como no vídeo. Confira se a paciente vai fazer todos."},
     {"id": "morfologica_2", "termos": ["MORFOLOG", "TRI2"], "aceita": ["ECOGRAFIA", "FETAL"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO II TRIMESTRE", "marcar": ["ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE"], "cid": "Z34"},
     {"id": "translucencia", "termos": ["TRANSLUCENCIA"], "aceita": ["ECOGRAFIA", "OBSTETRICA", "NUCAL", "TRI1"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": ["OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL"], "cid": "Z34"},
-    {"id": "ecocardiograma_fetal", "termos": ["ECOCARDIO", "FETAL"], "grupo": "Ecografia", "subgrupo": "ECOCARDIOGRAMA FETAL", "marcar": ["ECOCARDIOGRAMA FETAL"], "cid": "Z34"},
-    {"id": "obstetrica_doppler", "termos": ["OBSTETRICA", "DOPPLER"], "aceita": ["ECOGRAFIA", "FLUXOMETRIA"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA COM DOPPLERFLUXOMETRIA", "marcar": ["OBSTÉTRICA COM DOPPLERFLUXOMETRIA"], "cid": "Z34"},
-    {"id": "endovaginal", "termos": ["ENDOVAGINAL"], "aceita": ["ECOGRAFIA", "OBSTETRICA", "TRI1"], "grupo": "Ecografia", "subgrupo": "ENDOVAGINAL", "marcar": ["OBSTÉTRICA DO I TRIMESTRE ENDOVAGINAL"], "cid": "Z34"},
+    {"id": "ecocardiograma_fetal", "termos": ["ECOCARDIO", "FETAL"], "aceita": ["MAPEAMENTO", "FLUXO", "CORES"], "grupo": "Ecografia", "subgrupo": "ECOCARDIOGRAMA FETAL", "marcar": ["ECOCARDIOGRAMA FETAL"], "cid": "Z34"},
+    {"id": "obstetrica_doppler", "termos": ["OBSTETRICA", "DOPPLER"], "aceita": ["ECOGRAFIA", "FLUXOMETRIA", "COLORIDO", "CONVENC"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA COM DOPPLERFLUXOMETRIA", "marcar": ["ECOGRAFIA OBSTÉTRICA COM DOPPLERFLUXOMETRIA"], "cid": "Z34"},
+    {"id": "endovaginal", "termos": ["ENDOVAGINAL"], "aceita": ["ECOGRAFIA", "OBSTETRICA", "TRI1"], "grupo": "Ecografia", "subgrupo": "ENDOVAGINAL", "marcar": ["ECOGRAFIA OBSTÉTRICA DO I TRIMESTRE - ENDOVAGINAL"], "cid": "Z34"},
+    {"id": "combo_carotidas", "termos": ["COMBO", "CAROTIDA"], "aceita": ["ECOGRAFIA", "GINECO", "OUTROS"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": "TODOS", "lista_tem": "ECOGRAFIA DE ARTÉRIAS CARÓTIDAS E VERTEBRAIS COM DOPPLERFLUXOMETRIA", "cid": "Z01.4", "aviso": "O sistema marca os seis exames do combo do iGUT. Confira se a paciente vai fazer todos."},
+    {"id": "combo", "termos": ["COMBO"], "aceita": ["ECOGRAFIA", "GINECO", "OUTROS"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA DE ABDOME TOTAL", "ECOGRAFIA MAMÁRIA BILATERAL", "ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"], "cid": "Z01.4", "aviso": "A agenda diz só 'combo': o sistema marca cinco exames e deixa as carótidas de fora. Confira se é isso."},
     {"id": "transvaginal_doppler", "termos": ["TRANSVAGINAL", "DOPPLER"], "aceita": ["ECOGRAFIA", "FLUXOMETRIA"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"], "cid": "Z01.4"},
     {"id": "transvaginal", "termos": ["TRANSVAGINAL"], "aceita": ["ECOGRAFIA"], "grupo": "Ecografia", "subgrupo": "ECOGRAFIA TRANSVAGINAL", "marcar": ["ECOGRAFIA TRANSVAGINAL"], "cid": "Z01.4"},
     {"id": "abdome_total", "termos": ["ABDOM", "TOTAL"], "aceita": ["ECOGRAFIA"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA DE ABDOME TOTAL"], "cid": "Z01.4"},
-    {"id": "mamaria", "termos": ["ECOGRAFIA", ["MAMARIA", "MAMAS"]], "aceita": ["BILATERAL"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA MAMÁRIA BILATERAL"], "cid": "Z01.4"},
-    {"id": "axilar", "termos": ["ECOGRAFIA", ["AXILAR", "AXILAS"]], "aceita": ["BILATERAL"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA AXILAR BILATERAL"], "cid": "Z01.4"},
+    {"id": "mamaria", "termos": ["ECOGRAFIA", ["MAMARIA", "MAMAS", "MAMA"]], "aceita": ["BILATERAL"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA MAMÁRIA BILATERAL"], "cid": "Z01.4"},
+    {"id": "axilar", "termos": ["ECOGRAFIA", ["AXILAR", "AXILAS"]], "aceita": ["BILATERAL", "REGIAO"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA AXILAR BILATERAL"], "cid": "Z01.4"},
     {"id": "tireoide", "termos": ["ECOGRAFIA", "TIREOIDE", "DOPPLER"], "aceita": ["FLUXOMETRIA"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA"], "cid": "Z01.4"},
     {"id": "obstetrica_simples", "termos": ["ECOGRAFIA", "OBSTETRICA"], "aceita": ["SIMPLES"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "marcar": ["ECOGRAFIA OBSTÉTRICA SIMPLES"], "cid": "Z34"},
     {"id": "cardiotocografia", "termos": ["CARDIOTOCO"], "aceita": ["ANTEPARTO"], "grupo": "Obstetrícia", "subgrupo": "CARDIOTOCOGRAFIA ANTEPARTO", "marcar": ["IC: AVALIAR VITALIDADE FETAL"], "cid": "Z34"},
-    {"id": "coleta_preventivo", "area": "GINECOLOGIA", "termos": ["COLETA", "PREVENTIVO"], "aceita": ["GINECO"], "grupo": "Ginecologia", "subgrupo": "COLETA DE PREVENTIVO", "marcar": ["COLETA DE MATERIAL CÉRVICO-VAGINAL"], "cid": "Z01.4"},
+    {"id": "coleta_preventivo", "area": "GINECOLOGIA", "termos": ["PREVENTIVO"], "aceita": ["COLETA", "GINECO"], "grupo": "Ginecologia", "subgrupo": "COLETA DE PREVENTIVO", "marcar": ["COLETA DE MATERIAL CÉRVICO-VAGINAL"], "cid": "Z01.4"},
     {"id": "citologia_oncotica", "area": "GINECOLOGIA", "termos": ["CITOLOGIA", "ONCOTICA"], "aceita": ["PREVENTIVO", "GINECO"], "grupo": "Ginecologia", "subgrupo": "PREVENTIVO", "marcar": ["CITOLOGIA ONCÓTICA"], "cid": "Z01.4"},
-    {"id": "preventivo", "area": "GINECOLOGIA", "sem_consulta": true, "termos": ["PREVENTIVO"], "aceita": ["GINECO"], "grupo": "Ginecologia", "subgrupo": "PREVENTIVO", "marcar": ["CITOLOGIA ONCÓTICA"], "cid": "Z01.4", "aviso": "A agenda diz só 'preventivo'. Se for a coleta, o certo é Ginecologia > Coleta de preventivo."},
     {"id": "preventivo_obstetricia", "area": "OBSTETRICIA", "termos": [["PREVENTIVO", "ONCOTICA"]], "aceita": ["COLETA", "CITOLOGIA", "OBSTETR", "PRENATAL", "GESTANTE"], "grupo": "Obstetrícia", "subgrupo": "PREVENTIVO", "marcar": ["CITOLOGIA ONCÓTICA"], "cid": "Z34"},
     {"id": "mamografia", "termos": ["MAMOGRAFIA"], "aceita": ["DIGITAL", "BILATERAL"], "grupo": "Ginecologia", "subgrupo": "MAMOGRAFIA DIGITAL BILATERAL", "marcar": ["MAMOGRAFIA DIGITAL BILATERAL"], "cid": "Z01.4"},
-    {"id": "holter", "termos": ["HOLTER"], "aceita": ["CARDIOLOGIA", "24H", "24", "H", "HS", "HORAS"], "grupo": "Cardiologia", "subgrupo": "MAPA E HOLTER", "marcar": ["HOLTER 24H"], "cid": "I10", "cid_em_aberto": true},
-    {"id": "mapa", "termos": ["MAPA"], "aceita": ["CARDIOLOGIA", "24H", "24", "H", "HS", "HORAS"], "grupo": "Cardiologia", "subgrupo": "MAPA E HOLTER", "marcar": ["MAPA"], "nome_parcial": true, "cid": "I10", "cid_em_aberto": true},
-    {"id": "doppler_carotidas", "termos": ["DOPPLER", "CAROTIDA"], "aceita": ["CARDIOLOGIA"], "grupo": "Cardiologia", "subgrupo": "CARDIOLÓGICOS", "marcar": ["DOPPLER DAS CARÓTIDAS"], "cid": "I10", "cid_em_aberto": true},
-    {"id": "triagem", "termos": ["TRIAGEM"], "aceita": ["OXIMETRIA", "NAO", "INVASIVA"], "grupo": "Ecografia", "subgrupo": "SEM CATEGORIA", "marcar": ["TRIAGEM", "OXIMETRIA NÃO INVASIVA"], "cid": "R06.0", "cid_em_aberto": true}
+    {"id": "holter", "termos": ["HOLTER"], "aceita": ["CARDIOLOGIA", "24H", "24", "H", "HS", "HORAS"], "grupo": "Cardiologia", "subgrupo": "MAPA E HOLTER", "marcar": ["HOLTER 24H"], "cid": "I10"},
+    {"id": "doppler_carotidas", "termos": ["DOPPLER", "CAROTIDA"], "aceita": ["CARDIOLOGIA", "COLORIDO", "ARTERIAS"], "grupo": "Cardiologia", "subgrupo": "CARDIOLÓGICOS", "marcar": ["DOPPLER COLORIDO DAS ARETRIAS E CAROTIDAS"], "cid": "I10"},
+    {"id": "triagem", "termos": [["TRIAGEM", "OXIMETRIA"]], "aceita": ["NAO", "INVASIVA"], "grupo": "Ecografia", "subgrupo": "SEM CATEGORIA", "marcar": ["TRIAGEM", "OXIMETRIA NÃO INVASIVA"], "cid": "R06.0"}
   ],
   "relatorios": [
     {"id": "nutricao", "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"]},
@@ -67,7 +82,7 @@
     {"id": "fisioterapia", "termos": ["FISIO"], "aceita": ["PELVICA"], "filtro": "relatório clínico fisio", "modelo": "Relatório Clínico Fisioterapeutico", "cids": ["N80.0", "R10.2"], "cids_modo": "qualquer", "aviso": "O modelo traz justificativa de assoalho pélvico e 4 sessões. Confirme que é o caso."},
     {"id": "psicologia", "termos": [["PSICOLOG", "PSICOTERAP"]], "filtro": "psicólogo", "modelo": "Encaminho paciente para acompanhamento com psicólogo", "cids": ["F41"], "aviso": "O modelo traz CID F41 (ansiedade) e 10 sessões. Confirme que é o caso."}
   ],
-  "terapias_aceitam": ["SESSAO", "SESSOES", "CONSULTA", "AVALIACAO", "TERAPIA", "ATENDIMENTO", "ACOMPANHAMENTO", "ENCAMINHAMENTO", "PRIMEIRA", "1", "1A", "INDIVIDUAL"],
+  "terapias_aceitam": ["SESSAO", "SESSOES", "CONSULTA", "AVALIACAO", "TERAPIA", "ATENDIMENTO", "ACOMPANHAMENTO", "ENCAMINHAMENTO", "PRIMEIRA", "1", "1A", "INDIVIDUAL", "CONSULTORIO"],
   "nao_medicos": ["ENFERM", "TECNIC", "NUTRI", "FONO", "FISIO", "PSICOLOG", "PSICOTERAP"],
   "modelos_proibidos": [
     "Rotina para nutricionista", "Encaminhamento para nutricionista 3",
@@ -76,14 +91,12 @@
     "Encaminhamento — Fisioterapia", "Encaminhamento — Osteopatia", "Evolução - Pilates/RPG"
   ],
   "conferir": [
-    {"termos": ["CONSULTORIO"], "motivo": "Consulta em consultório: conferir o código certo antes de pedir."},
-    {"termos": ["COMBO"], "motivo": "COMBO: a agenda não diz quais exames entram."},
     {"termos": ["MORFOLOG"], "motivo": "Morfológica: só há pedido para o I e o II trimestre, e a agenda não diz com clareza qual é."},
     {"termos": ["CAROTIDA"], "motivo": "Carótidas aparece em dois lugares no iGUT: Combo ginecológico (Z01.4) e Cardiologia (I10). Confira qual pedir."},
     {"termos": ["TIREOIDE"], "motivo": "No iGUT só existe a ecografia de tireoide COM doppler, e a agenda não fala em doppler."},
-    {"termos": [["LASER", "PILATES", "ACUPUNTURA", "DRENAGEM", "HIDROGINASTICA", "RPG"]], "motivo": "Esta terapia só tem modelo na aba Receituários, que o sistema não preenche. Faça este pedido à mão."},
-    {"termos": [["FOLICUL", "CARIOTIPO", "HIPERBARICA", "IMPLANON", "CARDIOLOGIC"]], "motivo": "O CID deste pedido ainda está em dúvida no documento."},
-    {"termos": ["OXIMETRIA"], "motivo": "Oximetria sem triagem: o lugar certo ainda está em dúvida no documento."},
+    {"termos": ["RPG"], "motivo": "RPG não está no documento do pedido médico."},
+    {"termos": ["MAPA"], "motivo": "O exame MAPA não existe na lista do iGUT: em Cardiologia > MAPA e Holter só há ECG e Holter 24h. Peça ao médico para dizer qual pedir."},
+    {"termos": [["CARDIOLOGIC", "ECOCARDIO"]], "motivo": "Exame cardiológico: a agenda não diz qual (Holter, ECG, ecocardiograma ou carótidas)."},
     {"termos": [["ECOGRAFIA", "DOPPLER"]], "motivo": "A agenda não diz com clareza qual exame pedir."}
   ]
 }

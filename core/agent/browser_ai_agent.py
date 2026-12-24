@@ -22,6 +22,11 @@ FORBIDDEN_CLICK_PATTERNS = re.compile(
     r"(esqueci|esqueceu|recuperar\s+(?:minha\s+|sua\s+)?(?:senha|acesso|usu[aá]rio)|redefinir\s+senha|reset\s*password|alterar\s+senha|forgot\s+password)",
     re.I,
 )
+# Botões que mandam a solicitação ao convênio. Com pedido obrigatório, só depois de anexar o PDF.
+SUBMIT_CLICK_PATTERNS = re.compile(
+    r"\b(validar|concluir|finalizar|transmitir|submeter|executar|enviar(?!\s+(?:arquivo|anexo|documento))"
+    r"|solicitar\s+(?:itens|autoriza\w*|guia))\b"
+)
 CAPTCHA_OR_2FA_PATTERNS = re.compile(
     r"(recaptcha|hcaptcha|turnstile|não\s+sou\s+um\s+robô|digite\s+os\s+caracteres|código\s+de\s+verificação|autenticação\s+em\s+dois\s+fatores|token\s+sms)",
     re.I,
@@ -324,6 +329,9 @@ class BrowserAiAgent:
         analysis_polls = 0
         downloaded_pdf = False
         result: PortalExecutionResult | None = None
+        needs_order = route.requires_medical_order_attachment
+        order_attached = False
+        blocked_submits = 0
 
         vp_width = int(os.getenv("BROWSER_WIDTH", "1024"))
         vp_height = int(os.getenv("BROWSER_HEIGHT", "620"))
@@ -527,6 +535,32 @@ class BrowserAiAgent:
                             )
                             break
 
+                        # Guardrail 3: nada vai ao convênio antes de o pedido médico estar anexado
+                        if needs_order and not order_attached and self._is_submit(target_meta or {}):
+                            blocked_submits += 1
+                            steps_executed[-1]["error"] = "Bloqueado: anexe o pedido médico (action='upload') antes de enviar."
+                            action_log.append("Envio bloqueado: falta anexar o pedido médico")
+                            if blocked_submits < 3:
+                                continue
+                            decision = BrowserActionDecision(
+                                thought="Não achei onde anexar o pedido médico antes de enviar.",
+                                action="needs_human",
+                                denial_reason="Não achei onde anexar o pedido médico. A solicitação não foi enviada ao convênio.",
+                            )
+
+                    if decision.action == "done" and needs_order and decision.portal_status != "DENIED":
+                        # Só vale como resultado a guia autorizada ou em análise, e com o pedido anexado aqui.
+                        known = bool(job.guide_number)  # volta para acompanhar uma guia já pedida
+                        if not (order_attached or known) or decision.portal_status not in ("AUTHORIZED", "IN_ANALYSIS"):
+                            decision = BrowserActionDecision(
+                                thought=decision.thought,
+                                action="needs_human",
+                                denial_reason=(
+                                    "A IA terminou sem confirmar o pedido anexado e a guia autorizada ou em análise. "
+                                    "Confira no portal antes de pedir de novo."
+                                ),
+                            )
+
                     if decision.action == "needs_human":
                         shot = str(Path(self.settings.screenshots_dir) / f"{job.id}_needs_human.png")
                         await page.screenshot(path=shot, full_page=True)
@@ -643,9 +677,11 @@ class BrowserAiAgent:
                         action_log.append(f"Selecionou '{val[:24]}' em '{label_hint[:18]}'")
 
                     elif decision.action == "upload":
-                        file_path = decision.value or medical_order_local_path or ""
+                        # Com pedido, o único arquivo que sai daqui é o PDF conferido pelo auditor.
+                        file_path = medical_order_local_path or ("" if needs_order else decision.value) or ""
                         if file_path and Path(file_path).exists():
                             await locator.set_input_files(file_path)
+                            order_attached = True
                             action_log.append(f"Anexou arquivo '{Path(file_path).name}'")
 
                     elif decision.action == "click":
@@ -768,6 +804,14 @@ class BrowserAiAgent:
         result.video_path = video_path
         return result
 
+    @staticmethod
+    def _is_submit(element: dict[str, Any]) -> bool:
+        """Botão que envia a solicitação. Link de menu com endereço próprio não conta."""
+        href = str(element.get("href") or "")
+        if element.get("tag") == "a" and href and not href.startswith(("#", "javascript:")):
+            return False
+        return bool(SUBMIT_CLICK_PATTERNS.search(_norm(f"{element.get('text', '')} {element.get('label', '')}")))
+
     async def _observe_page(self, page: Page) -> dict[str, Any]:
         return await page.evaluate(DOM_OBSERVE_JS)
 
@@ -865,6 +909,16 @@ class BrowserAiAgent:
             except Exception as exc:
                 logger.warning("Gemini planner falhou (%s); usando fallback semântico.", exc)
 
+        if provider != "heuristic" and route.requires_medical_order_attachment:
+            # O planejador local não conhece as telas de exame: com pedido médico, é melhor parar.
+            return (
+                BrowserActionDecision(
+                    thought="A IA não respondeu.",
+                    action="needs_human",
+                    denial_reason="A IA não respondeu no meio da autorização. Confira no portal se algo foi enviado.",
+                ),
+                provider,
+            )
         return (
             self._semantic_decide(
                 obs=obs,
@@ -905,6 +959,7 @@ class BrowserAiAgent:
                 "card_number": "{{PATIENT_CARD}}",
             },
             "doctor": {"name": job.doctor_name, "crm": job.doctor_crm, "cbo": job.doctor_cbo, "specialty": job.specialty},
+            "requesting_doctor": (job.metadata or {}).get("medical_order_doctor"),
             "appointment_type": job.appointment_type,
             "guide_type": route.guide_type,
             "requires_medical_order": route.requires_medical_order_attachment,
@@ -967,13 +1022,28 @@ class BrowserAiAgent:
             "7. Se a guia estiver 'AUTORIZADA', primeiro clique no botão 'Baixar Guia PDF' (se existir e downloaded_pdf_already=false); "
             "no passo seguinte (quando downloaded_pdf_already=true), retorne action='done', portal_status='AUTHORIZED' preenchendo guide_number, auth_password e validity_date extraídos do texto da página.\n"
             "8. Se a guia estiver 'NEGADA', retorne action='done', portal_status='DENIED' e denial_reason com o motivo exato.\n"
-            "9. Responda APENAS um objeto JSON com campos: thought (raciocínio claro em pt-BR para exibir no HUD), action (click|fill|select|upload|wait|refresh|done|needs_human|fail), "
+            "9. PEDIDO MÉDICO: se `requires_medical_order` for true, anexe o pedido ANTES de Validar, Enviar ou Concluir. "
+            "O profissional SOLICITANTE é `requesting_doctor` (quem assinou o pedido) e o EXECUTANTE é `doctor` (o da agenda). "
+            "Se o portal não tiver o exame, o código ou o profissional, use action='needs_human'; nunca escolha um parecido.\n"
+            "10. Responda APENAS um objeto JSON com campos: thought (raciocínio claro em pt-BR para exibir no HUD), action (click|fill|select|upload|wait|refresh|done|needs_human|fail), "
             "element_id (int|null), value (string|null), wait_seconds (float|null), portal_status (RUNNING|IN_ANALYSIS|AUTHORIZED|DENIED|AWAITING_HUMAN_2FA), "
             "guide_number (string|null), auth_password (string|null), validity_date (string|null), denial_reason (string|null).\n\n"
             f"DADOS DA TAREFA:\n{json.dumps(task_ctx, ensure_ascii=False)}\n\n"
             f"HISTÓRICO RECENTE:\n{json.dumps(safe_history, ensure_ascii=False)}\n\n"
             f"ESTADO ATUAL DA PÁGINA:\n{json.dumps(obs, ensure_ascii=False)}"
         )
+
+    @staticmethod
+    def _fill_placeholders(decision: BrowserActionDecision, job: GuideJob) -> BrowserActionDecision:
+        """A IA só vê marcadores; os dados da paciente entram aqui, no computador da clínica."""
+        if decision.value:
+            decision.value = (
+                decision.value
+                .replace("{{PATIENT_NAME}}", job.patient_name or "")
+                .replace("{{PATIENT_CPF}}", job.patient_cpf or "")
+                .replace("{{PATIENT_CARD}}", job.card_number or "")
+            )
+        return decision
 
     async def _decide_with_openai(self, **kwargs: Any) -> BrowserActionDecision:
         prompt = self._build_llm_prompt(**kwargs)
@@ -1006,15 +1076,7 @@ class BrowserAiAgent:
                 msg = resp.json()["choices"][0]["message"]
                 content = msg.get("content")
                 if content:
-                    decision = BrowserActionDecision.model_validate_json(content)
-                    if decision.value:
-                        decision.value = (
-                            decision.value
-                            .replace("{{PATIENT_NAME}}", job.patient_name or "")
-                            .replace("{{PATIENT_CPF}}", job.patient_cpf or "")
-                            .replace("{{PATIENT_CARD}}", job.card_number or "")
-                        )
-                    return decision
+                    return self._fill_placeholders(BrowserActionDecision.model_validate_json(content), job)
                 last_err = f"content=None refusal={msg.get('refusal')}"
                 logger.warning("OpenAI tentativa %d retornou %s; tentando novamente...", attempt + 1, last_err)
             raise ValueError(last_err)
@@ -1035,7 +1097,7 @@ class BrowserAiAgent:
             )
             resp.raise_for_status()
             text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            return BrowserActionDecision.model_validate_json(text)
+            return self._fill_placeholders(BrowserActionDecision.model_validate_json(text), kwargs["job"])
 
     def _semantic_decide(
         self,

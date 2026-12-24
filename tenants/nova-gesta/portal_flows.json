@@ -28,7 +28,9 @@
     "regras": [
       "Usar o número da carteirinha e conferir o nome completo para evitar cobrança de homônimos.",
       "Nunca alterar ou recuperar senha do portal do convênio.",
-      "Consulta simples sem pedido médico usa o fluxo de Consulta; exames, sessões e solicitações com múltiplos procedimentos usam SP/SADT."
+      "Consulta simples sem pedido médico usa o fluxo de Consulta; exames, sessões e solicitações com múltiplos procedimentos usam SP/SADT.",
+      "Com pedido médico: depois de salvar o cabeçalho e os eventos, anexar o PDF em 'Anexar Arquivos' (SOLICITAÇÃO MÉDICA, Responsável AMHPDF) antes de Validar.",
+      "Se o portal pedir um segundo profissional: solicitante = quem assinou o pedido; executante = o médico da agenda."
     ]
   },
   "plan_assiste": {
@@ -124,6 +126,8 @@
     },
     "regras": [
       "CID-10 Principal é obrigatório no GDF Saúde mesmo em consultas de rotina.",
+      "Com pedido médico: usar SP/SADT, no máximo 4 procedimentos, e anexar o PDF como '05 - Pedido do profissional de saúde' antes de Concluir.",
+      "Com pedido médico: solicitante = quem assinou o pedido; executante = o médico da agenda.",
       "No campo Procedimento, não deixar espaço após o código TUSS 10101012.",
       "Não esquecer a etapa pós-autorização 'Capturar guia > Solicitar itens' antes de faturar/imprimir.",
       "Em Ginecologia e Obstetrícia a clínica também abre agenda/guia de Triagem (Oximetria 41401514) quando aplicável."

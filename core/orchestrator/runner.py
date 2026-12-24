@@ -11,7 +11,7 @@ from typing import Any
 from core.agent.browser_ai_agent import BrowserAiAgent
 from core.auditor.anti_glosa import AntiGlosaAuditor
 from core.config.settings import AppSettings, TenantPack, load_tenant_pack
-from core.connectors.benner_wes import BennerWesConnector
+from core.connectors.benner_wes import DEFAULT_AMHP_URL, BennerWesConnector
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_web import IgutWebScraper, _build_doc_name
@@ -477,15 +477,37 @@ class GuideOrchestrator:
             )
         )
 
+        # Os conectores do Saúde Caixa e do GDF só pedem consulta e não anexam nada. Com pedido, quem opera é a IA.
+        credentials = portal_credentials_override or self._portal_credentials(route.portal_key)
+        cannot_send = ""
+        if route.requires_medical_order_attachment and not guide_exists:
+            if len(job.procedure_codes) > route.max_items_per_guide:
+                cannot_send = (
+                    f"São {len(job.procedure_codes)} códigos, e {route.display_name} aceita até "
+                    f"{route.max_items_per_guide} por guia. Divida os códigos em dois atendimentos."
+                )
+            elif use_benner or use_maida:
+                if not self.settings.has_browser_ai:
+                    cannot_send = "Falta a chave da IA (OPENAI_API_KEY ou GEMINI_API_KEY) no arquivo .env."
+                elif not (medical_order_local_path and Path(medical_order_local_path).is_file()):
+                    cannot_send = "O PDF do pedido médico não chegou a este computador."
+                if use_benner and not target_url_override:
+                    # O Saúde Caixa só abre por dentro do Portal do Associado AMHP.
+                    start_url = os.getenv("PORTAL_AMHP_URL") or DEFAULT_AMHP_URL
+                if use_benner and not credentials.get("username"):
+                    credentials = self._portal_credentials("amhp")
+                if use_maida and not target_url_override:
+                    start_url = self.pack.portals["gdf_saude"]["sp_sadt_url"]
+                max_steps_override = max(max_steps_override, 70)  # login, cabeçalho, eventos, anexo e validação
+                custom_goal = None  # o texto dos atalhos é para consulta sem anexo
+                use_benner = use_maida = False
+            if audit.medical_order_doctor:
+                job = self.store.update_job(job.id, metadata_patch={"medical_order_doctor": audit.medical_order_doctor}) or job
+
         exec_result: PortalExecutionResult
-        if route.requires_medical_order_attachment and (use_benner or use_maida) and not guide_exists:
-            # Estes dois conectores só pedem consulta: não têm o passo de anexar o pedido.
+        if cannot_send:
             exec_result = PortalExecutionResult(
-                final_status="AWAITING_HUMAN_2FA",
-                denial_reason=(
-                    f"O pedido médico está pronto, mas o sistema ainda não sabe anexá-lo em {route.display_name}. "
-                    "Nada foi enviado ao convênio: faça esta autorização à mão."
-                ),
+                final_status="AWAITING_HUMAN_2FA", denial_reason=f"{cannot_send} Nada foi enviado ao convênio."
             )
         elif use_benner:
             exec_result = await self._execute_benner_wes(
@@ -512,7 +534,7 @@ class GuideOrchestrator:
                 job=job,
                 route=route,
                 start_url=start_url,
-                portal_credentials=portal_credentials_override or self._portal_credentials(route.portal_key),
+                portal_credentials=credentials,
                 medical_order_local_path=medical_order_local_path,
                 headless_override=headless_override,
                 slow_mo_override=slow_mo_override,
