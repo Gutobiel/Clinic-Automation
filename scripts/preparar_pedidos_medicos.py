@@ -23,7 +23,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -446,25 +446,44 @@ async def run_orders(browser: Any, settings: AppSettings, unidade: str, plans: l
                 await deliver_pdf(browser, page, settings, router, plan)
 
 
-async def approve(plans: list[OrderPlan]) -> tuple[list[OrderPlan], DailyApproval | None]:
-    """Mostra a lista do dia e recebe uma aprovação só. Quem o médico tirar da lista não é feito."""
-    if not plans:
-        return [], None
-    print(f"\n=== PARA APROVAR: {len(plans)} pedido(s) ===")
-    for number, p in enumerate(plans, 1):
-        a = p.appointment
-        print(f"{number:3}. {a.get('time', '')} {a['patient']['name']} | {a['appointment_type']}{GUIAS[p.guia]} | {a['insurance']['name']}")
-        print(f"       {p.resumo()} | CID {', '.join(p.cids)}")
-        for w in p.avisos:
-            print(f"       ATENÇÃO: {w}")
-    print(f"\nO programa vai salvar cada um no iGUT, com a assinatura de {plans[0].medico}, e finalizar.")
+async def ask_numbers(question: str, valid: Iterable[int]) -> set[int]:
     while True:
-        answer = await ask("Números que NÃO devem ser feitos (ex.: 3, 7), ou ENTER se todos estão certos: ")
-        out = {int(n) for n in re.findall(r"\d+", answer)}
-        if re.fullmatch(r"[\d\s,;e]*", answer) and out <= set(range(1, len(plans) + 1)):
-            break
+        answer = await ask(question)
+        numbers = {int(n) for n in re.findall(r"\d+", answer)}
+        if re.fullmatch(r"[\d\s,;e]*", answer) and numbers <= set(valid):
+            return numbers
         print("  Não entendi. Escreva só os números da lista, separados por vírgula.")
-    chosen = [p for number, p in enumerate(plans, 1) if number not in out]
+
+
+async def approve(plans: list[OrderPlan], maybe: list[OrderPlan]) -> tuple[list[OrderPlan], DailyApproval | None]:
+    """Mostra a lista do dia e recebe uma aprovação só. Quem o médico tirar da lista não é feito.
+
+    `maybe` são as coletas que a agenda não diz: só entram as que o médico escolher.
+    """
+    if not plans and not maybe:
+        return [], None
+    listed = dict(enumerate([*plans, *maybe], 1))
+    sure, unsure = range(1, len(plans) + 1), range(len(plans) + 1, len(listed) + 1)
+
+    def lines(numbers: Iterable[int]) -> None:
+        for number in numbers:
+            p = listed[number]
+            a = p.appointment
+            print(f"{number:3}. {a.get('time', '')} {a['patient']['name']} | {a['appointment_type']}{GUIAS[p.guia]} | {a['insurance']['name']}")
+            print(f"       {p.resumo()} | CID {', '.join(p.cids)}")
+            for w in p.avisos:
+                print(f"       ATENÇÃO: {w}")
+
+    print(f"\n=== PARA APROVAR: {len(plans)} pedido(s) ===")
+    lines(sure)
+    if maybe:
+        print(f"\n=== PODE TER COLETA DE PREVENTIVO: {len(maybe)} consulta(s) ===")
+        print("A agenda diz só consulta. São pacientes novas ou que não vêm há mais de 6 meses.")
+        lines(unsure)
+    print(f"\nO programa vai salvar cada um no iGUT, com a assinatura de {listed[1].medico}, e finalizar.")
+    out = await ask_numbers("Números que NÃO devem ser feitos (ex.: 3, 7), ou ENTER se todos estão certos: ", sure) if plans else set()
+    more = await ask_numbers("Números em que VAI ter coleta (ex.: 8, 9), ou ENTER se nenhuma: ", unsure) if maybe else set()
+    chosen = [p for number, p in listed.items() if (number in more if p.talvez_apos else number not in out)]
     who = await ask(f"Para aprovar {len(chosen)} pedido(s), escreva o nome do médico que aprova (ENTER cancela): ") if chosen else ""
     return (chosen, DailyApproval.of(who, chosen)) if who else ([], None)
 
@@ -510,15 +529,23 @@ async def run_list(browser: Any, settings: AppSettings, unidade: str, plans: lis
         await ask(f"\nEntre no iGUT com o login de {plans[0].medico} e aperte ENTER... ")
 
     print("\nVendo no Prontuário se algum médico já fez o pedido...")
-    todo = []
+    todo, maybe = [], []
     for plan in plans:
         try:
-            if plan.chave not in load_done() and not await use_existing(page, settings, plan, sozinho=True):
+            if plan.chave in load_done() or await use_existing(page, settings, plan, sozinho=True):
+                continue
+            if not plan.talvez_apos:
                 todo.append(plan)
+                continue
+            last = await IgutRecords(page).last_consult(plan)
+            if last is None or (date.fromisoformat(plan.appointment["date"][:10]) - last).days > plan.talvez_apos:
+                maybe.append(plan)
         except (OrderPreparationError, PlaywrightError) as exc:
+            if any(p.appointment is plan.appointment and reason == why(exc) for p, reason in problems):
+                continue  # o mesmo motivo já foi dito no outro pedido desta consulta
             print(f">>> {plan.appointment['patient']['name']} | {plan.appointment['appointment_type']}{GUIAS[plan.guia]}")
             problem(plan, why(exc))
-    todo, approval = await approve(todo)
+    todo, approval = await approve(todo, maybe)
     for plan in plans:
         if plan.chave in load_done():
             await deliver(plan)
@@ -649,8 +676,10 @@ async def main() -> None:
     for p in waiting:
         print(f"- {date.fromisoformat(p.appointment['date'][:10]):%d/%m/%Y} {p.appointment['patient']['name']} | {p.resumo()}")
 
+    # A coleta que a agenda não diz só existe na lista aprovada: é lá que o médico diz quem vai ter.
+    maybe = catalog.possible_coletas(appts, incluir_particular=args.incluir_particular) if args.aprovar_lista else []
     todo = waiting + [
-        p for p in plans
+        p for p in plans + maybe
         if p.decisao == PREPARAR and not {"pdf", "pedido"} & done.get(p.chave, {}).keys()
     ]
     start = args.preparar or args.aprovar_lista

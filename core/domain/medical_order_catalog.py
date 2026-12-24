@@ -66,6 +66,7 @@ class OrderPlan:
     regras: list[str] = field(default_factory=list)  # ids das regras usadas
     guias: list[str] = field(default_factory=list)  # guias do convênio: "" é a do atendimento; "triagem", "coleta" e "exame" são separadas
     codigos: list[str] = field(default_factory=list)  # códigos da guia, quando a regra já diz
+    talvez_apos: int = 0  # coleta que a agenda não diz: só entra se o médico confirmar e a última consulta tiver mais dias que isso
 
     @property
     def guia(self) -> str:
@@ -390,6 +391,33 @@ class MedicalOrderCatalog:
         """
         whole = self.plan(appt, **options)
         return [self.plan(appt, **options, guia=g) for g in whole.guias] if len(whole.guias) > 1 else [whole]
+
+    def possible_coletas(self, appts: list[dict[str, Any]], *, incluir_particular: bool = False) -> list[OrderPlan]:
+        """O pedido da coleta para as consultas de ginecologia em que a agenda diz só "Consulta".
+
+        A equipe marca de forma genérica e acrescenta a coleta antes de autorizar. Quem vai ter, o médico
+        diz na aprovação do dia: aqui nada é decidido.
+        """
+        rule = self.data["consulta"]["coleta_talvez"]
+        never = {normalize_text(n) for n in rule["nunca_profissional"]}
+        found = []
+        for appt in appts:
+            prof, kind = appt.get("professional") or {}, self._kind(appt)
+            said = self.orders(appt, incluir_particular=incluir_particular)
+            if (
+                "CONSULTA" not in self._words(kind)
+                or any(p.decisao == CONFERIR or "coleta_preventivo" in p.regras for p in said)
+                or not _any(self._words(kind) + self._words(_text(prof.get("specialty"))), ["GINECO"])
+                or normalize_text(prof.get("name")) in never
+                or _any(self._words(normalize_text((appt.get("insurance") or {}).get("name"))), rule["nunca_convenio"])
+            ):
+                continue
+            with_coleta = {**appt, "appointment_type": f"{appt['appointment_type']} + Coleta de preventivo"}
+            for plan in self.orders(with_coleta, incluir_particular=incluir_particular):
+                if plan.decisao == PREPARAR and plan.regras == ["coleta_preventivo"]:
+                    plan.appointment, plan.talvez_apos = appt, rule["dias_sem_consulta"]
+                    found.append(plan)
+        return found
 
     def guide_type(self, plan: OrderPlan) -> str:
         """Tipo de atendimento da guia separada: o da agenda é o da consulta."""

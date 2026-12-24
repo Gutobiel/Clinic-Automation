@@ -1198,6 +1198,59 @@ async def test_uma_aprovacao_para_a_lista_inteira(tela, drive, settings, respost
     assert (done["777"]["aprovado_por"], done["777"]["igut"], "aprovado_por" in done["779"]) == ("Marcondes Junior", "EXAMES/900", False)
 
 
+def consulta(aid: str = "778", *, tipo: str = "Consulta - 20 min", conv: str = "GDF Saúde", esp: str = "Ginecologia", medico: str = "ANA EXEMPLO") -> dict:
+    return {**appt(tipo, aid=aid, conv=conv), "professional": {"name": medico, "specialty": esp}}
+
+
+@pytest.mark.parametrize(("mudou", "coletas"), [
+    ({}, 1), ({"tipo": "Primeira consulta"}, 1), ({"esp": "Ginecologia e Obstetrícia"}, 1),
+    ({"conv": "Postal Saúde"}, 1),  # sem triagem neste convênio, mas com coleta
+    ({"conv": "Amil"}, 0), ({"medico": MARCONDES}, 0),  # em três meses, nenhuma coleta
+    ({"conv": "PARTICULAR"}, 0), ({"esp": "Obstetrícia"}, 0), ({"esp": "Pediatria"}, 0), ({"esp": "Nutrição"}, 0), ({"esp": ""}, 0),
+    ({"tipo": "Consulta com coleta de preventivo"}, 0),  # a agenda já diz: o pedido vem pelo caminho normal
+    ({"tipo": "Triagem"}, 0), ({"tipo": "US Transvaginal"}, 0), ({"tipo": "Consulta com algo estranho"}, 0),
+])
+def test_consulta_que_pode_ter_coleta(mudou, coletas) -> None:
+    slot = consulta(**mudou)
+    found = CAT.possible_coletas([slot])
+    assert [(p.chave, p.cids, p.codigos, p.talvez_apos) for p in found] == [("778-coleta", ["Z01.4"], ["41301099"], 180)] * coletas
+    assert all(p.appointment is slot for p in found)  # guarda a agenda como ela está
+    # Nada muda para quem não passou pela aprovação: a coleta não entra sozinha.
+    assert ("coleta" in [p.guia for p in CAT.orders(slot)]) == (mudou.get("tipo") == "Consulta com coleta de preventivo")
+
+
+@pytest.mark.parametrize(("visitas", "resposta", "salvos"), [
+    ([], "2", ["TRIAGEM|OXIMETRIA NÃO INVASIVA", "COLETA DE MATERIAL CÉRVICO-VAGINAL"]),  # paciente nova, e o médico confirma
+    ([], "", ["TRIAGEM|OXIMETRIA NÃO INVASIVA"]),  # sem confirmar, não entra
+    ([200], "2", ["TRIAGEM|OXIMETRIA NÃO INVASIVA", "COLETA DE MATERIAL CÉRVICO-VAGINAL"]),
+    ([200, 60], None, ["TRIAGEM|OXIMETRIA NÃO INVASIVA"]),  # veio há dois meses: nem pergunta
+])
+async def test_medico_diz_na_lista_quem_vai_ter_coleta(visitas, resposta, salvos, tela, drive, settings, respostas, igut, capsys) -> None:
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    igut.visits = [(HOJE - timedelta(days=d), "Consulta Ginecologia") for d in visitas]
+    slot = {**consulta(conv="PARTICULAR"), "date": HOJE.isoformat()}
+    if resposta is not None:
+        respostas["VAI ter coleta"] = lambda replies=iter(["1", resposta]): asyncio.sleep(0, next(replies))  # "1" é a triagem: não vale
+    browser, _ = await tela()
+    plans = CAT.orders(slot, incluir_particular=True) + CAT.possible_coletas([slot], incluir_particular=True)
+    assert await programa.run_list(browser, settings, "Asa Norte", plans) == []
+    assert [s["itens"] for s in igut.sent] == salvos and igut.finished == 1
+    assert ("PODE TER COLETA DE PREVENTIVO: 1" in capsys.readouterr().out) == (resposta is not None)
+    assert f"Para aprovar {len(salvos)} pedido(s)" in respostas["_perguntas"][-1]
+    assert set(drive.orders(folder)) == {order_file_name(HOJE, f"778-{g}") for g in ["triagem", "coleta"][:len(salvos)]}
+
+
+async def test_sem_ver_as_consultas_anteriores_a_coleta_vai_para_alguem(tela, drive, settings, igut) -> None:
+    drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    igut.visits = None
+    slot = {**consulta(conv="PARTICULAR"), "date": HOJE.isoformat()}
+    browser, _ = await tela()
+    plans = CAT.orders(slot, incluir_particular=True) + CAT.possible_coletas([slot], incluir_particular=True)
+    problems = await programa.run_list(browser, settings, "Asa Norte", plans)
+    assert [(p.chave, "consultas anteriores" in reason) for p, reason in problems] == [("778-coleta", True)]
+    assert [s["itens"] for s in igut.sent] == ["TRIAGEM|OXIMETRIA NÃO INVASIVA"]
+
+
 @pytest.mark.parametrize(("query", "igut_faz", "salvos", "motivos"), [
     ("", {"signed": "N"}, 1, ["SEM a assinatura digital", "Não comecei este"]),
     ("", {"save_answer": (500, b"")}, 1, ["não confirmou", "Não comecei este"]),
@@ -1363,6 +1416,13 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
     # Uma aprovação para a lista inteira: por enquanto, só com o cadastro de teste.
     await run_program("--aprovar-lista", "--cpf", CPF)
     assert modes[2:] == [programa.run_list] and prepared == ["1"]
+    # A coleta que a agenda não diz só vai para a lista que o médico aprova.
+    agenda["10"].append({**slot("Consulta", "6"), "professional": {"id": "10", "name": "ANA EXEMPLO", "specialty": "Ginecologia"}})
+    await run_program("--aprovar-lista", "--cpf", CPF)
+    assert prepared == ["1", "6-triagem", "6-coleta"]
+    await run_program("--preparar", "--cpf", CPF)
+    assert prepared == ["1", "6-triagem"]
+    agenda["10"].pop()
     with pytest.raises(SystemExit):
         await run_program("--aprovar-lista")
     assert "ainda está em teste" in capsys.readouterr().err

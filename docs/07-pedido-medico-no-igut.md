@@ -27,8 +27,11 @@ O médico confere a lista inteira uma vez, e o programa faz o resto. **Só foi t
 
 1. O programa olha o Prontuário. Pedido que um médico já fez, e que bate em tudo, é usado e não precisa de aprovação.
 2. Ele mostra os outros, com exame, CID e avisos. O médico escreve os números que não devem ser feitos e, para aprovar o resto, o nome dele.
-3. Sem perguntar mais nada, o programa preenche, confere a tela de novo, salva (isso assina), finaliza e guarda o PDF no Drive. Os pedidos da mesma paciente vão no mesmo atendimento.
-4. No fim, mostra quem precisa de alguém, com o motivo.
+3. Se houver consultas que **podem ter coleta de preventivo**, elas aparecem numa segunda parte da mesma lista. O médico escreve os números das que vão ter; ENTER quer dizer nenhuma.
+4. Sem perguntar mais nada, o programa preenche, confere a tela de novo, salva (isso assina), finaliza e guarda o PDF no Drive. Os pedidos da mesma paciente vão no mesmo atendimento.
+5. No fim, mostra quem precisa de alguém, com o motivo.
+
+**De onde vem a pergunta da coleta.** A recepção marca só "Consulta", e a equipe acrescenta a triagem e a coleta antes de autorizar. Em 233 consultas autorizadas (15/12/2026 a 07/01/2027), 89 tinham triagem, 48 coleta, 27 as duas e 123 nenhuma das duas. A coleta entrou em 37 das 59 pacientes novas ou sem consulta há mais de 6 meses, e em 11 das 75 que tinham vindo há menos tempo (sem contar os dois profissionais que não fizeram nenhuma no período). Por isso o programa pergunta só das primeiras e nunca decide sozinho.
 
 - **A aprovação vale só naquele dia** e só para o que estava na lista. Se mudar a paciente, o convênio, o exame ou o CID, precisa aprovar de novo.
 - **Param só aquele pedido:** qualquer motivo de "Quando o programa para", CID que precisou ser digitado, modelo com espaço em branco, ou pedido parecido já feito, mas com dúvida.
@@ -179,7 +182,7 @@ O registro local `data/pedidos_assinados.json` guarda os dados do pedido só at�
 
 **Perguntas para a clínica:**
 
-1. Como saber, na véspera, que a consulta é com coleta de preventivo? A agenda nem sempre diz.
+1. Como a equipe sabe, antes de autorizar, que a consulta vai ter coleta de preventivo? A agenda diz só "Consulta". Hoje o programa pergunta ao médico na lista do dia.
 2. Em MPU, PF, Câmara, Proasa, E-Vida, BACEN, TRF e Serpro, só parte das consultas tem triagem. O que decide? Hoje o sistema prepara para todas.
 3. DIU e colposcopia não estão no documento e aparecem na agenda. Quem faz o pedido, e qual é?
 4. O MAPA é pedido por escrito. O documento diz CID I10, mas um pedido já feito traz I49. Qual vale? Enquanto não houver resposta, continua CONFERIR; o Holter não serve no lugar, porque mede outra coisa.

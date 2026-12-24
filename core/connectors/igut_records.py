@@ -118,13 +118,25 @@ class IgutRecords:
         tabs = {"RELATORIOS"} if plan.relatorio else {"EXAMES"} if made_here else {"EXAMES", "RELATORIOS"}
         if not made_here and (plan.guia in ("triagem", "coleta") or "triagem" in plan.regras):
             # São de cada consulta: o que foi pedido até o dia da consulta anterior já foi usado nela.
-            days = await self.page.evaluate(_CONSULT_DAYS, html)
-            this = date.fromisoformat(str(plan.appointment["date"])[:10])
-            before = [d for d in (date(*day) for day in days or []) if d < this]
-            since = max([since, *(d + timedelta(days=1) for d in before)]) if days is not None else date.today()
+            before = await self._consults_before(plan, html)
+            since = max([since, *(d + timedelta(days=1) for d in before)]) if before is not None else date.today()
         found = {SavedOrder(kind, number, date(y, m, d)) for kind, number, y, m, d in await self.page.evaluate(_ORDER_ROWS, html)}
         keep = [o for o in found if o.tipo in tabs and o.data >= since and f"{o.tipo}:{o.numero}" not in off]
         return sorted(keep, key=lambda o: (o.data, int(o.numero)), reverse=True)
+
+    async def _consults_before(self, plan: OrderPlan, html: str) -> list[date] | None:
+        """Dias das consultas anteriores a este atendimento. None se o Prontuário não mostrar a tabela."""
+        days = await self.page.evaluate(_CONSULT_DAYS, html)
+        this = date.fromisoformat(str(plan.appointment["date"])[:10])
+        return None if days is None else [d for d in (date(*day) for day in days) if d < this]
+
+    async def last_consult(self, plan: OrderPlan) -> date | None:
+        """Consulta anterior da paciente. None se esta for a primeira."""
+        _, html = await self._get(f"/pacientes/prontuario/{await self.patient_id(plan)}", "o Prontuário")
+        before = await self._consults_before(plan, html)
+        if before is None:
+            raise OrderPreparationError("O iGUT não mostrou as consultas anteriores da paciente.")
+        return max(before, default=None)
 
     async def download(self, order: SavedOrder, plan: OrderPlan, folder: Path) -> Path | None:
         """Baixa o PDF. None quando o iGUT não guardou o arquivo; para se o arquivo for de outra pessoa ou outro dia."""
