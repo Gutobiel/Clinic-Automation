@@ -10,6 +10,7 @@
     "sempre: pula mesmo que o agendamento cite um exame. so_medico: não vale para nutrição, fono, fisio e psicologia.",
     "guias: pedidos que vão em guia separada quando fazem parte de uma consulta, com o código que as guias já autorizadas no iGUT trazem.",
     "sem_triagem: convênios em que a equipe nunca pede a guia da triagem (1.510 consultas, de 01/10 a 23/12/2026). Se a agenda escrever Triagem ou Oximetria, o pedido é feito.",
+    "acrescentar: false = na consulta de gineco ou obstetrícia, só entra a triagem ou a coleta que a agenda escrever (decisão de 24/12/2026, até a equipe dizer em quais consultas elas entram). true = vale sem_triagem e coleta_talvez.",
     "coleta_talvez: a agenda diz só Consulta e a equipe acrescenta a coleta antes de autorizar. O programa mostra ao médico as pacientes novas ou há mais dias que isso sem consulta, e ele diz quais vão ter (233 consultas autorizadas, de 15/12/2026 a 07/01/2027). 'nunca': em 3 meses, nenhuma coleta.",
     "no_pdf: nome que tem de estar no PDF, quando não são todos os de 'marcar'.",
     "junta: quando a agenda pede estas regras no mesmo horário, vale esta no lugar delas (um pedido e uma guia, como a equipe autoriza)."
@@ -59,6 +60,7 @@
   ],
   "consulta": {
     "aceita": ["PRIMEIRA", "1", "1A", "GINECO", "OBSTETR", "PRENATAL", "GESTANTE", "CONSULTORIO", "SEMANAL", "TRIAGEM", "OXIMETRIA", "NAO", "INVASIVA"],
+    "acrescentar": false,
     "sem_triagem": ["POSTAL", "AMIL", "FASCAL", "CBMDF", "PLENUM", "TST", "BRB", "PMDF", "TRT"],
     "coleta_talvez": {"dias_sem_consulta": 180, "nunca_convenio": ["AMIL", "PLENUM", "CBMDF"], "nunca_profissional": ["MARCONDES CARNEIRO LEITE JUNIOR"]}
   },

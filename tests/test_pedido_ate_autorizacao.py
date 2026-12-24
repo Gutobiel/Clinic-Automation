@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509.oid import NameOID
 from playwright.async_api import Error as PlaywrightError
-from test_medical_orders import CAT, MARCONDES, ROOT, appt
+from test_medical_orders import CAT, EM_USO, MARCONDES, ROOT, appt
 
 from core.agent.browser_ai_agent import BrowserAiAgent
 from core.api.mock_portal import _build_minimal_pdf
@@ -40,7 +40,7 @@ from core.connectors.igut_order_pdf import check_order_pdf, newest_pdf
 from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, OrderSavedError, same_doctor
 from core.connectors.igut_records import IgutRecords
 from core.connectors.igut_web import IgutWebScraper
-from core.domain.medical_order_catalog import order_file_name, order_file_owner
+from core.domain.medical_order_catalog import MedicalOrderCatalog, order_file_name, order_file_owner
 from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 from core.domain.models import BrowserActionDecision, GuideJob, GuideJobStatus, PortalExecutionResult
@@ -435,6 +435,7 @@ class FakePortal:
 
 def orchestrator(settings: AppSettings) -> tuple[GuideOrchestrator, list[str]]:
     orch = GuideOrchestrator(settings, browser_agent=FakePortal())
+    orch.order_catalog = CAT  # com a triagem automática ligada
     used: list[str] = []
 
     async def fixed(name: str, **call) -> PortalExecutionResult:
@@ -610,12 +611,11 @@ def horario(tipo: str, aid: str = "777", conv: str = "Saúde Caixa", esp: str = 
     }
 
 
-async def jobs_of(settings: AppSettings, slots: list[dict], *, catalog: bool = True) -> list[dict]:
+async def jobs_of(settings: AppSettings, slots: list[dict], *, catalog: MedicalOrderCatalog | None = CAT) -> list[dict]:
     """Os pedidos de guia que a agenda gera, na ordem, sem o que muda a cada vez (id e horário). Num banco novo."""
     settings.db_path = str(Path(settings.db_path).with_name(f"jobs{len(list(Path(settings.db_path).parent.glob('*.db')))}.db"))
     orch, _ = orchestrator(settings)
-    if not catalog:
-        orch.order_catalog = None
+    orch.order_catalog = catalog
     created = (await orch._create_jobs_from_appointments(slots))["jobs"]
     return [{k: v for k, v in j.items() if k not in ("id", "created_at", "updated_at")} for j in created]
 
@@ -631,7 +631,10 @@ async def test_a_guia_da_consulta_continua_igual(settings) -> None:
         ), 1)
         for m, conv in enumerate(("Saúde Caixa", "INAS - GDF", "TJDF", "Postal Saúde", "Amil", "PARTICULAR", "Convênio Sem Portal"))
     ]
-    before, now = await jobs_of(settings, slots, catalog=False), await jobs_of(settings, slots)
+    before, now = await jobs_of(settings, slots, catalog=None), await jobs_of(settings, slots)
+    # Como a clínica usa hoje, sem acrescentar a triagem: tudo igual a antes, e nenhuma guia a mais.
+    assert GuideOrchestrator(settings).order_catalog.data == EM_USO.data
+    assert await jobs_of(settings, slots, catalog=EM_USO) == before
     separate = [j for j in now if j["metadata"].get("guia")]
     assert before and [j for j in now if j not in separate] == before
     assert {j["metadata"]["guia"] for j in separate} == {"triagem"}
@@ -1369,6 +1372,7 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
     }
     prepared: list[str] = []
     modes: list = []
+    monkeypatch.setattr(programa.MedicalOrderCatalog, "load", lambda path: CAT)  # com a triagem automática ligada
 
     class Api(IgutApiConnector):
         async def _request(self, method, path, body=None):
@@ -1422,7 +1426,12 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
     assert prepared == ["1", "6-triagem", "6-coleta"]
     await run_program("--preparar", "--cpf", CPF)
     assert prepared == ["1", "6-triagem"]
+    # Como a clínica usa hoje: nem a triagem nem a coleta entram sem a agenda pedir.
+    monkeypatch.setattr(programa.MedicalOrderCatalog, "load", lambda path: EM_USO)
+    await run_program("--aprovar-lista", "--cpf", CPF)
+    assert prepared == ["1"]
     agenda["10"].pop()
+    monkeypatch.setattr(programa.MedicalOrderCatalog, "load", lambda path: CAT)
     with pytest.raises(SystemExit):
         await run_program("--aprovar-lista")
     assert "ainda está em teste" in capsys.readouterr().err

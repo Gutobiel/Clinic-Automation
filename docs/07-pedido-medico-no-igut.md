@@ -27,7 +27,7 @@ O médico confere a lista inteira uma vez, e o programa faz o resto. **Só foi t
 
 1. O programa olha o Prontuário. Pedido que um médico já fez, e que bate em tudo, é usado e não precisa de aprovação.
 2. Ele mostra os outros, com exame, CID e avisos. O médico escreve os números que não devem ser feitos e, para aprovar o resto, o nome dele.
-3. Se houver consultas que **podem ter coleta de preventivo**, elas aparecem numa segunda parte da mesma lista. O médico escreve os números das que vão ter; ENTER quer dizer nenhuma.
+3. (Desligado por enquanto.) Se houver consultas que **podem ter coleta de preventivo**, elas aparecem numa segunda parte da mesma lista. O médico escreve os números das que vão ter; ENTER quer dizer nenhuma.
 4. Sem perguntar mais nada, o programa preenche, confere a tela de novo, salva (isso assina), finaliza e guarda o PDF no Drive. Os pedidos da mesma paciente vão no mesmo atendimento.
 5. No fim, mostra quem precisa de alguém, com o motivo.
 
@@ -64,12 +64,13 @@ Uma regra só vale quando explica **todas** as palavras do agendamento. Palavra 
 | Mamografia | Exames > Ginecologia > Mamografia digital bilateral | Z01.4 |
 | Holter, doppler das carótidas | Exames > Cardiologia | I10 |
 | Triagem ou oximetria | Exames > Ecografia, sem subgrupo: Triagem e Oximetria | R06.0 |
-| Consulta de ginecologia ou obstetrícia, inclusive "em consultório" | Um pedido de triagem e, quando a agenda diz que é coleta, outro da coleta. Se a consulta trouxer um exame, mais um | o de cada pedido |
+| Consulta de ginecologia ou obstetrícia, inclusive "em consultório" | Um pedido de triagem e outro da coleta, só quando a agenda diz (ver abaixo). Se a consulta trouxer um exame, mais um | o de cada pedido |
 | Nutrição | Relatório > Pedido nutri | E63.9 |
 | Fonoaudiologia | Relatório > SESSÃO FONO | P92.5 e N64.0 |
 | Fisioterapia | Relatório > Relatório Clínico Fisioterapeutico | N80.0 ou R10.2 |
 | Psicologia | Relatório > Encaminho paciente para acompanhamento com psicólogo | F41 |
 
+- **Triagem e coleta automáticas: desligadas desde 24/12/2026**, até a equipe dizer em quais consultas elas entram. Se a agenda diz só "Consulta", o programa não faz pedido nem guia de triagem ou de coleta. Quando a equipe acrescenta uma guia, ela chega ao programa como outro horário da mesma paciente, e o pedido sai dali. Conferido no iGUT em 24/12/2026, só lendo: das 22 triagens acrescentadas nos próximos dias, o programa reconheceu todas; das 9 coletas, nenhuma, porque a equipe usa "Procedimento - Ambulatório", "Rotina Preventivo" e "Rotina Ginecológica", e esses nomes não dizem que é coleta. Antes de religar, o programa precisa ver se a equipe já acrescentou a coleta, para não fazer duas. Para religar: `"acrescentar": true`, em `tenants/nova-gesta/medical_orders.json`. O item seguinte e a pergunta da coleta só valem com isso ligado.
 - **Triagem na consulta:** não é pedida em Postal, Amil, Fascal, Bombeiros (CBMDF), Plenum, TST, BRB, PMDF e TRT, porque a equipe não pede nesses convênios (1.510 consultas, de 01/10 a 23/12/2026). Se a agenda escrever Triagem ou Oximetria, o pedido é feito.
 - **MAPA:** não existe na lista de exames do iGUT, por isso vira CONFERIR. O médico o pede por escrito, na aba Relatório.
 - **Sessões:** o número é lido no texto do relatório (fisioterapia 4, psicologia 10). Os modelos de nutrição e fono não dizem um número.
@@ -182,8 +183,8 @@ O registro local `data/pedidos_assinados.json` guarda os dados do pedido só at�
 
 **Perguntas para a clínica:**
 
-1. Como a equipe sabe, antes de autorizar, que a consulta vai ter coleta de preventivo? A agenda diz só "Consulta". Hoje o programa pergunta ao médico na lista do dia.
-2. Em MPU, PF, Câmara, Proasa, E-Vida, BACEN, TRF e Serpro, só parte das consultas tem triagem. O que decide? Hoje o sistema prepara para todas.
+1. Como a equipe sabe, antes de autorizar, que a consulta vai ter coleta de preventivo? A agenda diz só "Consulta". A pergunta ao médico, na lista do dia, está pronta, mas desligada até a resposta.
+2. Em MPU, PF, Câmara, Proasa, E-Vida, BACEN, TRF e Serpro, só parte das consultas tem triagem. O que decide? Enquanto não houver resposta, o sistema não acrescenta triagem em nenhuma.
 3. DIU e colposcopia não estão no documento e aparecem na agenda. Quem faz o pedido, e qual é?
 4. O MAPA é pedido por escrito. O documento diz CID I10, mas um pedido já feito traz I49. Qual vale? Enquanto não houver resposta, continua CONFERIR; o Holter não serve no lugar, porque mede outra coisa.
 5. "COMBO" sem a palavra carótidas são mesmo os cinco exames sem as carótidas?

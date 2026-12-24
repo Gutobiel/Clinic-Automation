@@ -320,9 +320,14 @@ class MedicalOrderCatalog:
         reports = list({f.regra["id"]: f.regra for f in found if f.tipo == "terapia"}.values())
         is_consult = any(f.tipo == "consulta" for f in found)
         written = _any(context, _groups(self._rule("triagem"))[0])
-        no_triage = not written and _any(self._words(insurance), self.data["consulta"]["sem_triagem"])
-        if is_consult and (triagem_em_outro_horario or no_triage):
-            why = "A triagem já está em outro horário do mesmo dia." if triagem_em_outro_horario else "A clínica não pede triagem neste convênio."
+        why = ""
+        if triagem_em_outro_horario:
+            why = "A triagem já está em outro horário do mesmo dia."
+        elif not written and _any(self._words(insurance), self.data["consulta"]["sem_triagem"]):
+            why = "A clínica não pede triagem neste convênio."
+        elif not written and not self.data["consulta"]["acrescentar"]:
+            why = "A agenda não pede triagem, e o programa não acrescenta sozinho."
+        if is_consult and why:
             skipped.insert(0, why)
             found = [f for f in found if f.regra.get("id") != "triagem"]
         exams = list({f.regra["id"]: f.regra for f in found if f.tipo in ("exame", "consulta")}.values())
@@ -398,6 +403,8 @@ class MedicalOrderCatalog:
         A equipe marca de forma genérica e acrescenta a coleta antes de autorizar. Quem vai ter, o médico
         diz na aprovação do dia: aqui nada é decidido.
         """
+        if not self.data["consulta"]["acrescentar"]:
+            return []
         rule = self.data["consulta"]["coleta_talvez"]
         never = {normalize_text(n) for n in rule["nunca_profissional"]}
         found = []

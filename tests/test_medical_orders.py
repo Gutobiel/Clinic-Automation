@@ -13,7 +13,9 @@ from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, Medical
 
 ROOT = Path(__file__).resolve().parents[1]
 MARCONDES = "MARCONDES CARNEIRO LEITE JUNIOR"
-CAT = MedicalOrderCatalog.load(ROOT / "tenants/nova-gesta/medical_orders.json")
+EM_USO = MedicalOrderCatalog.load(ROOT / "tenants/nova-gesta/medical_orders.json")
+# Com "acrescentar" ligado, para as regras da triagem e da coleta continuarem testadas enquanto a clínica o deixa desligado.
+CAT = MedicalOrderCatalog({**EM_USO.data, "consulta": {**EM_USO.data["consulta"], "acrescentar": True}})
 
 
 def appt(tipo: str, *, esp: str = "Ginecologia e Obstetrícia", conv: str = "Saúde Caixa", aid: str = "1") -> dict:
@@ -116,6 +118,22 @@ def test_a_triagem_da_consulta_segue_o_que_a_equipe_faz_em_cada_convenio(conv: s
     # A coleta e a triagem escrita na agenda não dependem do convênio.
     assert CAT.plan(appt("Consulta com coleta de preventivo", conv=conv)).regras == ["triagem"] * pede + ["coleta_preventivo"]
     assert CAT.plan(appt("Consulta Oximetria Nao Invasiva", conv=conv)).regras == ["triagem"] == CAT.plan(appt("Triagem", conv=conv)).regras
+
+
+@pytest.mark.parametrize(("tipo", "regras"), [
+    ("Consulta", []), ("CONSULTA GINECOLOGIA", []), ("PRIMEIRA CONSULTA - 20 MIN", []),
+    ("Consulta + Triagem", ["triagem"]), ("Triagem", ["triagem"]), ("CONSULTA GINECOLOGIA Oximetria Não Invasiva", ["triagem"]),
+    ("Consulta com coleta de preventivo", ["coleta_preventivo"]), ("Consulta + US Transvaginal", ["transvaginal"]),
+    ("Consulta + Triagem + coleta de preventivo", ["triagem", "coleta_preventivo"]),
+])
+def test_por_enquanto_so_entra_a_triagem_ou_a_coleta_que_a_agenda_escreve(tipo: str, regras: list[str]) -> None:
+    assert EM_USO.data["consulta"]["acrescentar"] is False
+    slot = appt(tipo)
+    plans = EM_USO.plan_agenda([slot])
+    assert sorted(r for p in plans for r in p.regras) == sorted(regras)
+    assert {p.decisao for p in plans} == {PREPARAR if regras else PULAR}
+    assert regras or "o programa não acrescenta sozinho" in plans[0].motivo
+    assert EM_USO.possible_coletas([slot]) == []
 
 
 GO, G, O = "Ginecologia e Obstetrícia", "Ginecologia", "Obstetrícia"
