@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 import pytest
@@ -37,10 +37,12 @@ from core.connectors import google_drive
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_order_pdf import check_order_pdf, newest_pdf
-from core.connectors.igut_orders import OrderPreparationError, same_doctor
+from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, OrderSavedError, same_doctor
 from core.connectors.igut_records import IgutRecords
 from core.connectors.igut_web import IgutWebScraper
 from core.domain.medical_order_catalog import order_file_name, order_file_owner
+from core.domain.medical_order_policy import normalize_text
+from core.domain.order_approval import DailyApproval
 from core.domain.models import BrowserActionDecision, GuideJob, GuideJobStatus, PortalExecutionResult
 from core.orchestrator.router import PortalRouter
 from core.orchestrator.runner import GuideOrchestrator
@@ -820,26 +822,57 @@ class FakeIgut:
         self.linked: dict[str, list[str]] = {}  # guias vinculadas a cada atendimento
         self.visits: list[tuple[date, str]] | None = []  # aba Atendimentos: dia e tipo; None = a lista não veio
         self.slots: dict[str, dict] = {}
-        self.when_saved: bytes | None = None
+        self.when_saved: bytes | None = None  # PDF que o iGUT gera ao salvar; sem ele, sai com o que foi mandado da tela
+        self.prints = False  # True: gera o PDF com o que foi mandado da tela
+        self.signed = "S"
+        self.save_answer: tuple[int, bytes] | None = None  # resposta errada no lugar da normal
+        self.closes = True
+        self.sent: list[dict[str, str]] = []  # o que a tela mandou salvar
+        self.finished = 0
+        self.printing: dict[str, bytes | None] = {}
         self.files: dict[str, bytes] = {}
         self.address = ""
 
     def save(self, number: str, pdf: bytes | None, day: date = HOJE, *, kind: str = "EXAMES", cpf: str = CPF) -> None:
         self.orders[f"{kind}/{number}"] = {"pdf": pdf, "day": day, "cpf": cpf}
 
-    def answer(self, method: str, target: str) -> tuple[int, str, bytes, dict]:
+    def receive(self, kind: str, sent: dict[str, str]) -> tuple[int, str, bytes, dict]:
+        """Salvar: o pedido entra no Prontuário na hora, mas o PDF só nasce quando a página pede para imprimir."""
+        number = str(900 + len(self.sent))
+        self.sent.append(sent)
+        if self.save_answer:
+            return self.save_answer[0], "text/html", self.save_answer[1], {}
+        body = [*sent.get("itens", "").split("|"), f"Obs: {sent.get('obs', '')}", *sent.get("Relatoriosmedico", "").splitlines()]
+        made = order_pdf([*LINHAS[:2], *(normalize_text(x) for x in body), LINHAS[4]], signer=MARCONDES if self.signed == "S" else "")
+        self.save(number, None, kind=kind)
+        self.printing[f"{kind}/{number}"] = made if self.prints else self.when_saved
+        place = "procedimentos/exames" if kind == "EXAMES" else "consultas/relatoriomedico"
+        answer = {"ultimo_id": number, "assinado_digital": self.signed, "url_file_get": f"/{place}/{number}?salvar=SIM"}
+        return 200, "text/html; charset=utf-8", json.dumps(answer).encode(), {}
+
+    def answer(self, method: str, target: str, body: str = "") -> tuple[int, str, bytes, dict]:
         path = unquote(urlsplit(target).path)
         html = "text/html; charset=utf-8"
+        if method == "POST" and path in ("/procedimentos/examesadd/9", "/consultas/edit/9"):
+            sent = {k: v[0] for k, v in parse_qs(body).items()}
+            return self.receive("EXAMES" if "examesadd" in path else "RELATORIOS", sent)
+        if match := re.fullmatch(r"/(procedimentos/exames|consultas/relatoriomedico)/(\d+)", path):
+            key = f"{'EXAMES' if 'exames' in match[1] else 'RELATORIOS'}/{match[2]}"
+            self.orders[key]["pdf"] = self.printing.pop(key, None)
+            return 200, "application/pdf", b"%PDF-", {}
+        if method == "POST" and path == "/consultas/finalizaratendimento/9":
+            self.finished += self.closes
+            return 200 if self.closes else 500, html, b"", {}
         if path == "/igut_replica.html":
             return 200, html, (ROOT / "tests/fixtures/igut_replica.html").read_bytes(), {}
         if path == "/pacientes/lista":
             rows = ["PACIENTE TESTE SILVA|111.111.111-11|1|77|PARTICULAR||x", "PACIENTE TESTE SILVA|529.982.247-25|2|77|PARTICULAR||x"]
             return 200, html, json.dumps({"query": "x", "suggestions": rows}).encode(), {}
-        if path == "/pacientes/prontuario/2":
+        if match := re.fullmatch(r"/pacientes/prontuario/([12])", path):
             rows = "".join(
                 f"<tr><td><input type=checkbox value={k.split('/')[1]}></td><td title='A, , +-1'><center><a href='#'>{o['day']:%d/%m/%Y} <br></a></center></td>"
                 f"<td>MEDICO</td><td><a href='/consultas/arquivopdf/{k.split('/')[1]}/{k.split('/')[0]}' target=_blank>PDF</a></td></tr>"
-                for k, o in self.orders.items()
+                for k, o in (self.orders if match[1] == "2" else {}).items()
             )
             head = "".join(f"<th>{h}</th>" for h in ("", "#", "Nº Guia", "Data", "Baixa", "Nt. Fiscal", "Lote", "Medico", "Convenio", "Unidade", "Tipo", ""))
             seen = "".join(
@@ -850,7 +883,7 @@ class FakeIgut:
             return 200, html, f"{visits}<table>{rows}</table>".encode(), {}
         if path.startswith("/consultas/agendada/"):
             return 200, html, json.dumps(self.slots.get(path.rsplit("/", 1)[1], {})).encode(), {}
-        if path == "/consultas/inativacoesdopaciente/2":
+        if path in ("/consultas/inativacoesdopaciente/1", "/consultas/inativacoesdopaciente/2"):
             return 200, "application/json", json.dumps({"ok": True, "inativados": self.off or []}).encode(), {}
         if match := re.fullmatch(r"/consultas/arquivopdf/(\d+)/(\w+)", path):
             order = self.orders[f"{match[2]}/{match[1]}"]
@@ -871,9 +904,6 @@ class FakeIgut:
                 for n, child in enumerate([match[1], *self.linked.get(match[1], [])])
             )
             return 200, html, f"<ul>{tabs}</ul><input id=ultimo_seq_pai value={len(rows)}><div id=linhaExame0>{fields}</div>".encode(), {}
-        if method == "POST" and path == "/medico-salvou":
-            self.save("900", self.when_saved)
-            return 200, html, b"", {}
         if path in self.files:
             return 200, "application/pdf", self.files[path], {"Content-Disposition": 'attachment; filename="pedido.pdf"'}
         return 404, html, b"", {}
@@ -885,7 +915,8 @@ def igut(settings):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            status, kind, data, extra = fake.answer(self.command, self.path)
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            status, kind, data, extra = fake.answer(self.command, self.path, body)
             self.send_response(status)
             for name, value in {"Content-Type": kind, "Content-Length": str(len(data)), **extra}.items():
                 self.send_header(name, value)
@@ -1086,6 +1117,183 @@ async def test_do_preenchimento_ate_o_portal(guardado, drive, settings, resposta
     assert Path(orch.browser_agent.calls[0]["medical_order_local_path"]).read_bytes() == files["/certo"]
 
 
+# ---------------------------------------------------------------------- uma aprovação para a lista do dia
+
+
+def pedido(tipo: str, aid: str = "777", **changes):
+    [plan] = CAT.orders({**appt(tipo, aid=aid, conv="PARTICULAR"), **changes}, incluir_particular=True)
+    return plan
+
+
+def test_a_aprovacao_vale_so_para_hoje_e_para_o_que_foi_aprovado() -> None:
+    plan, now = pedido("US Transvaginal"), datetime.now()
+    approval = DailyApproval.of("  Dr.  Marcondes ", [plan])
+    assert approval.por == "Dr. Marcondes" and approval.covers(plan, now.date())
+    assert not approval.covers(plan, now.date() + timedelta(days=1))
+    assert not DailyApproval.of("x", [plan], em=now - timedelta(days=1)).covers(plan, now.date())
+    other = {"name": "Paciente Teste Silva", "cpf": "111.444.777-35"}
+    for changed in (pedido("US Transvaginal", "778"), pedido("Holter 24h"), pedido("US Transvaginal", patient=other), pedido("US Transvaginal", date="2026-12-25")):
+        assert not approval.covers(changed, now.date())
+    plan.exames[0].cid = "Z34"
+    assert not approval.covers(plan, now.date())
+    assert CPF not in repr(approval) and "Paciente" not in repr(approval)
+    with pytest.raises(ValueError):
+        DailyApproval.of(" ", [plan])
+
+
+@pytest.fixture
+async def tela(settings, igut, respostas, monkeypatch):
+    """Navegador com a réplica aberta. `tela(endereço)` devolve o navegador e a página."""
+    from playwright.async_api import async_playwright
+
+    monkeypatch.setattr(programa, "IgutOrderAssistant", functools.partial(IgutOrderAssistant, timeout_ms=3000))
+    respostas.update({"NÃO devem ser feitos": "", "escreva o nome": "Marcondes Junior"})
+    igut.prints = True
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        context = await browser.new_context()
+
+        async def opened(query: str = ""):
+            settings.igut_web_url = f"{igut.address}/igut_replica.html{query}"
+            page = await context.new_page()
+            await page.goto(settings.igut_web_url)
+            return browser, page
+
+        yield opened
+        await browser.close()
+
+
+async def test_uma_aprovacao_para_a_lista_inteira(tela, drive, settings, respostas, igut, capsys) -> None:
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    igut.codes["777"] = [("40901300", "US - Transvaginal")]
+    ontem = HOJE - timedelta(days=1)
+    igut.save("7", order_pdf([*LINHAS[:2], "HOLTER 24H", "Obs: CID: I10", f"{ontem:%d/%m/%Y}"]), ontem)
+    igut.save("8", order_pdf([*LINHAS[:2], "MAMOGRAFIA DIGITAL BILATERAL", f"{ontem:%d/%m/%Y}"]), ontem)
+    broken = pedido("Cardiotocografia", "783")
+    broken.exames[0].marcar = ["EXAME QUE NÃO EXISTE"]
+    plans = [
+        pedido("Holter 24h", "779"), pedido("US Transvaginal", "777"), pedido("Mamografia digital bilateral", "780"),
+        pedido("Ecocardiograma fetal", "781"), pedido("Consulta", "778"), broken,
+    ]
+    respostas["NÃO devem ser feitos"] = lambda replies=iter(["abc", "9", "2"]): asyncio.sleep(0, next(replies))
+    browser, page = await tela("?lembretes&observacao")
+    problems = await programa.run_list(browser, settings, "Asa Norte", plans)
+    said = capsys.readouterr().out
+
+    # Só a pergunta da lista (repetida até a resposta fazer sentido) e o nome de quem aprova.
+    assert [q[:8] for q in respostas["_perguntas"]] == ["Números "] * 3 + ["Para apr"]
+    assert "PARA APROVAR: 4 pedido(s)" in said and "Para aprovar 3 pedido(s)" in respostas["_perguntas"][-1]
+    # Salvou só os dois aprovados que existem na tela, no mesmo atendimento, finalizado uma vez.
+    assert [(s["itens"], s["obs"]) for s in igut.sent] == [("ECOGRAFIA TRANSVAGINAL", "CID: Z01.4"), ("TRIAGEM|OXIMETRIA NÃO INVASIVA", "CID: R06.0")]
+    assert igut.finished == 1 and "FINALIZADOS: 2" in said and "PACIENTE COM ALERGIA A LÁTEX" in said
+    assert await page.evaluate("[window.emitiu, window.imprimiu, window.novo].every(x => x === undefined)")
+    # O Holter já feito por um médico foi usado sem aprovação; o pedido com dúvida e o que não existe foram para alguém.
+    assert set(drive.orders(folder)) == {order_file_name(ontem, "779"), order_file_name(HOJE, "777"), order_file_name(HOJE, "778-triagem")}
+    assert [(p.chave, r.split(":")[0]) for p, r in problems] == [
+        ("780", f"Já há um pedido de {ontem:%d/%m/%Y} parecido, mas com dúvida"), ("783", problems[1][1].split(":")[0]),
+    ]
+    assert "EXAME QUE NÃO EXISTE" in problems[1][1] and "não foi salvo" in problems[1][1]
+    done = programa.load_done()
+    assert set(done) == {"779", "777", "778-triagem"} and not any("pedido" in d for d in done.values())
+    assert (done["777"]["aprovado_por"], done["777"]["igut"], "aprovado_por" in done["779"]) == ("Marcondes Junior", "EXAMES/900", False)
+
+
+@pytest.mark.parametrize(("query", "igut_faz", "salvos", "motivos"), [
+    ("", {"signed": "N"}, 1, ["SEM a assinatura digital", "Não comecei este"]),
+    ("", {"save_answer": (500, b"")}, 1, ["não confirmou", "Não comecei este"]),
+    ("", {"save_answer": (200, b"<html>login</html>")}, 1, ["não confirmou", "Não comecei este"]),
+    ("?obrigatorio", {}, 0, ["não aceitou salvar", "não aceitou salvar"]),
+    ("?semcid", {}, 0, ["Falta uma pessoa conferir", "Falta uma pessoa conferir"]),
+    ("?aberta", {}, 2, ["já estava aberto antes do programa"]),
+    ("?avisofinal", {}, 2, ["pendência no caixa"]),
+    ("", {"closes": False}, 2, ["não confirmou que finalizou"]),
+], ids=["sem_assinatura", "erro_ao_salvar", "resposta_estranha", "campo_obrigatorio", "cid_digitado", "ja_aberto", "aviso_novo", "nao_finaliza"])
+async def test_lista_para_e_avisa_quando_algo_nao_fecha(query, igut_faz, salvos, motivos, tela, drive, settings, igut) -> None:
+    drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    for name, value in igut_faz.items():
+        setattr(igut, name, value)
+    browser, page = await tela(query)
+    problems = await programa.run_list(browser, settings, "Asa Norte", [pedido("US Transvaginal"), pedido("Consulta", "778")])
+    assert (len(igut.sent), igut.finished) == (salvos, 0)
+    assert len(problems) == len(motivos) and all(m in r for m, (_, r) in zip(motivos, problems, strict=True)), problems
+    assert await page.evaluate("[window.emitiu, window.novo].every(x => x === undefined)")
+    # Só conta como feito o que o iGUT confirmou, assinado.
+    assert len(programa.load_done()) == (2 if salvos == 2 else 0)
+
+
+async def test_lista_para_tudo_se_o_pdf_salvo_nao_bate(tela, drive, settings, igut) -> None:
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    igut.prints, igut.when_saved = False, order_pdf([*LINHAS[:2], "ECOGRAFIA TRANSVAGINAL", "Obs: CID: Z34", LINHAS[4]])
+    other = pedido("Holter 24h", "778", patient={"name": "Paciente Teste Silva", "cpf": "111.111.111-11"})
+    browser, _ = await tela()
+    problems = await programa.run_list(browser, settings, "Asa Norte", [pedido("US Transvaginal"), other])
+    assert len(igut.sent) == 1 and drive.orders(folder) == {}
+    assert "não bateu com o pedido" in problems[-2][1] and "CID Z01.4" in problems[-2][1]
+    assert problems[-1][0] is other and "Não comecei este" in problems[-1][1]
+
+
+async def test_sem_o_nome_de_quem_aprova_nada_e_salvo(tela, settings, respostas, igut) -> None:
+    browser, page = await tela()
+    respostas["escreva o nome"] = ""
+    assert await programa.run_list(browser, settings, "Asa Norte", [pedido("US Transvaginal")]) == []
+    respostas["NÃO devem ser feitos"] = "1"
+    assert await programa.run_list(browser, settings, "Asa Norte", [pedido("US Transvaginal")]) == []
+    assert igut.sent == [] and programa.load_done() == {} and await page.locator("#cons").is_hidden()
+
+
+async def test_salvar_so_o_que_foi_conferido_e_uma_vez_so(tela, settings, igut) -> None:
+    source = (ROOT / "core/connectors/igut_orders.py").read_text(encoding="utf-8")
+    assert re.findall(r"released=(\w+|\"\w+\")\)", source) == ["label", "reply", '"Finalizar"']
+    _, page = await tela()
+    plan = pedido("US Transvaginal")
+    assistant, yes = IgutOrderAssistant(page, timeout_ms=3000), DailyApproval.of("Dr", [plan])
+
+    async def refused(reason: str, approval=yes, which=plan) -> None:
+        with pytest.raises(OrderPreparationError, match=reason) as caught:
+            await assistant.sign(which, approval)
+        assert not isinstance(caught.value, OrderSavedError) and igut.sent == [] and not await page.evaluate("window.salvou")
+
+    async def prepared() -> None:
+        await page.goto(settings.igut_web_url)
+        await assistant.prepare(plan, unidade="Asa Norte")
+
+    await refused("não é o que está preenchido")  # nada foi preenchido ainda
+    await prepared()
+    await refused("não está na lista aprovada", DailyApproval.of("Dr", [pedido("Holter 24h")]))
+    await refused("não está na lista aprovada", DailyApproval.of("Dr", [plan], em=datetime.now() - timedelta(days=1)))
+    other = pedido("Holter 24h", "778")
+    await refused("não é o que está preenchido", DailyApproval.of("Dr", [other]), other)
+    for change in ("obs.value += ' CID: Z34'", "cid1.value = 'F41'", "document.querySelector('#e input:checked').checked = false", "dt.textContent = '1/1/2020'"):
+        await prepared()
+        await page.evaluate(change)
+        await refused("mudou depois da conferência")
+    await prepared()
+    await page.evaluate("window.printUrl = undefined")
+    await refused("parte que imprime")
+    with pytest.raises(OrderSavedError, match="ficou aberto"):
+        await assistant.finish()  # nada foi salvo neste atendimento
+
+    # Um aviso de estoque cobre o botão: o programa o fecha e clica uma vez só. O PDF é gerado sem abrir a janela de imprimir.
+    await prepared()
+    await page.evaluate("avisar('Controle de Estoque: 3 itens', true)")
+    assert await assistant.sign(plan, yes) == "EXAMES/900"
+    assert await page.evaluate("[window.salvou, window.imprimiu, /imprimiu/.test(printUrl)]") == [1, None, True]
+    assert igut.orders["EXAMES/900"]["pdf"] and len(igut.sent) == 1
+    with pytest.raises(OrderPreparationError, match="não é o que está preenchido"):
+        await assistant.sign(plan, yes)  # o mesmo preenchimento não é salvo de novo
+    await assistant.finish()
+    assert (len(igut.sent), igut.finished) == (1, 1) and await page.locator("#cons").is_hidden()
+
+
+async def test_lista_salva_relatorio_pela_aba_relatorio(tela, drive, settings, igut) -> None:
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    browser, _ = await tela()
+    plan = pedido("Consulta", professional={"name": MARCONDES, "specialty": "Nutrição"})
+    assert await programa.run_list(browser, settings, "Asa Norte", [plan]) == []
+    assert "Acompanhamento Nutricional" in igut.sent[0]["Relatoriosmedico"] and igut.finished == 1
+    assert set(drive.orders(folder)) == {MEU} and programa.load_done()["777"]["igut"] == "RELATORIOS/900"
+
+
 async def test_sem_internet_avisa_e_segue(settings, respostas, capsys) -> None:
     async def offline(url: str) -> None:
         raise PlaywrightError("net::ERR_INTERNET_DISCONNECTED")
@@ -1107,6 +1315,7 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
         "20": [slot("MAPA", "3"), slot("Triagem", "4"), slot("Consulta", "5")],
     }
     prepared: list[str] = []
+    modes: list = []
 
     class Api(IgutApiConnector):
         async def _request(self, method, path, body=None):
@@ -1119,8 +1328,9 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
         async def list_appointments_by_patient(self, **_):
             return [*agenda["10"], {**agenda["10"][0], "date": "2026-12-31"}]
 
-    async def prepare_all(settings, unidade, plans) -> None:
+    async def prepare_all(settings, unidade, plans, run) -> None:
         prepared.extend(p.chave for p in plans)
+        modes.append(run)
 
     async def run_program(*args: str) -> str:
         prepared.clear()
@@ -1149,6 +1359,13 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
     # No teste com um CPF, o pedido pendente de outra pessoa não aparece.
     said = await run_program("--preparar", "--cpf", CPF)
     assert "FALTA O PDF" not in said and "2 atendimento(s)" in said and prepared == ["1"]
+    assert modes == [programa.run_orders] * 2
+    # Uma aprovação para a lista inteira: por enquanto, só com o cadastro de teste.
+    await run_program("--aprovar-lista", "--cpf", CPF)
+    assert modes[2:] == [programa.run_list] and prepared == ["1"]
+    with pytest.raises(SystemExit):
+        await run_program("--aprovar-lista")
+    assert "ainda está em teste" in capsys.readouterr().err
 
     async def no_internet(*_):
         raise httpx.ConnectError("")

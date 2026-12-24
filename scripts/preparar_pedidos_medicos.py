@@ -1,4 +1,4 @@
-r"""Prepara no iGUT os pedidos médicos da agenda. O médico confere e assina.
+r"""Prepara no iGUT os pedidos médicos da agenda. O médico confere e assina, um por um ou a lista do dia de uma vez.
 
   1) Só listar o que precisa de pedido (não abre o iGUT):
      .venv\Scripts\python.exe scripts\preparar_pedidos_medicos.py
@@ -7,6 +7,9 @@ r"""Prepara no iGUT os pedidos médicos da agenda. O médico confere e assina.
      .venv\Scripts\python.exe scripts\preparar_pedidos_medicos.py --preparar
   3) Testar com o paciente de teste (particular):
      ... --cpf 00000000000 --data 24/12/2026 --incluir-particular --preparar
+  4) Uma aprovação do médico para a lista do dia. Daí em diante o programa salva (isso assina), finaliza e
+     guarda os PDFs sem perguntar. Em teste: só com --cpf.
+     ... --cpf 00000000000 --data 24/12/2026 --incluir-particular --aprovar-lista
 
 A API do iGUT só dá a agenda do dia de um profissional por vez: usa --medico-id, senão
 IGUT_MEDICO_IDS do .env (ids separados por vírgula), senão todos os profissionais da clínica.
@@ -20,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -37,8 +41,8 @@ from core.config.settings import AppSettings, load_tenant_pack
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_order_pdf import PdfCheck, check_order_pdf, is_pdf, keep_downloads, newest_pdf
-from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError
-from core.connectors.igut_records import IgutRecords
+from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, OrderSavedError, same_doctor
+from core.connectors.igut_records import IgutRecords, SavedOrder
 from core.domain.medical_order_catalog import (
     CONFERIR,
     PREPARAR,
@@ -49,6 +53,7 @@ from core.domain.medical_order_catalog import (
     ReportItem,
     order_file_name,
 )
+from core.domain.order_approval import DailyApproval
 from core.orchestrator.router import PortalRouter
 from scripts.renovar_sessao_igut import DEBUG_PORT, cdp_ready, find_browser
 from scripts.watcher_agendamento_cpf import fetch_patient_appointments_by_cpf, normalize_cpf_digits
@@ -132,10 +137,19 @@ async def ask(question: str) -> str:
     return (await asyncio.to_thread(input, question)).strip()
 
 
+def why(exc: Exception) -> str:
+    text = str(exc).splitlines()[0]
+    return f"o iGUT não respondeu como o esperado ({text})." if isinstance(exc, PlaywrightError) else text
+
+
 # ---------------------------------------------------------------------- PDF assinado -> Drive
 
 
-async def patient_folder(drive: GoogleDriveConnector, patient: dict[str, Any]) -> str:
+class DoubtfulPdf(OrderPreparationError):
+    """O PDF não bate com o pedido: uma pessoa precisa olhar."""
+
+
+async def patient_folder(drive: GoogleDriveConnector, patient: dict[str, Any], *, sozinho: bool = False) -> str:
     """Pasta da paciente. Achada só pelo telefone ou pelo nome, pode ser da mãe, do bebê ou de um homônimo."""
     cpf = normalize_cpf_digits(patient["cpf"])
     found = await drive.find_patient_folder(cpf=cpf)
@@ -149,6 +163,8 @@ async def patient_folder(drive: GoogleDriveConnector, patient: dict[str, Any]) -
         known = normalize_cpf_digits(((await drive.read_patient_dossier(found["id"])).get("paciente") or {}).get("cpf"))
         if known == cpf:
             return found["id"]
+        if not known and sozinho:
+            raise RuntimeError(f"a pasta '{found['name']}' não tem CPF: confirme se é de {patient['name']}")
         question = f"  A pasta '{found['name']}' do Drive não tem CPF. É mesmo de {patient['name']}? [s/N] "
         if not known and (await ask(question)).lower() == "s":
             return found["id"]
@@ -161,14 +177,14 @@ async def patient_folder(drive: GoogleDriveConnector, patient: dict[str, Any]) -
 
 async def send_to_drive(
     settings: AppSettings, plan: OrderPlan, pdf: Path, signed_on: date, *,
-    check: PdfCheck | None = None, codes: list[str] | None = None, card: tuple[str, str] = ("", ""),
+    check: PdfCheck | None = None, codes: list[str] | None = None, card: tuple[str, str] = ("", ""), sozinho: bool = False,
 ) -> str:
     """Guarda o PDF em 03_Pedidos_Medicos e anota na ficha. O nome do arquivo liga o pedido ao atendimento."""
     drive = GoogleDriveConnector(settings)
     if not drive.is_configured():
         raise RuntimeError("o Google Drive não está configurado no arquivo .env")
     patient = plan.appointment["patient"]
-    folder = await patient_folder(drive, patient)
+    folder = await patient_folder(drive, patient, sozinho=sozinho)
     name = order_file_name(signed_on, plan.chave)
     uploaded = await drive.upload_guide_pdf(folder, pdf, name, subfolder_name=ORDERS_SUBFOLDER)
     document = {
@@ -255,8 +271,13 @@ async def insurance_card(page: Any, plan: OrderPlan) -> tuple[str, str]:
         return "", ""
 
 
-async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: PortalRouter, plan: OrderPlan) -> None:
-    """Pega o PDF assinado no Prontuário, confere e guarda no Drive. Se não achar, a pessoa baixa."""
+async def deliver_pdf(
+    browser: Any, page: Any, settings: AppSettings, router: PortalRouter, plan: OrderPlan, *, sozinho: bool = False
+) -> str:
+    """Pega o PDF assinado no Prontuário, confere e guarda no Drive. Devolve o que faltou, ou vazio se deu certo.
+
+    Se não achar o PDF ou houver dúvida, pergunta à pessoa. `sozinho` não pergunta: deixa pendente e diz por quê.
+    """
     info = load_done()[plan.chave]
     signed_on = date.fromisoformat(info["assinado_em"][:10])
     other_doctor = plan.appointment["professional"]["name"] if info.get("ja_existia") else ""
@@ -275,6 +296,8 @@ async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: Po
     while True:
         if found:
             key, pdf = found
+        elif sozinho:
+            return "O pedido está salvo, mas o PDF não apareceu no Prontuário. Na próxima vez, o programa procura de novo."
         else:
             if not explained:
                 await keep_downloads(browser, folder)
@@ -283,7 +306,7 @@ async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: Po
             raw = (await ask("  Depois de baixar, aperte ENTER (ou arraste o PDF aqui; P deixa para depois): ")).strip("\"' ")
             if raw.lower() == "p":
                 print("  Ficou pendente: na próxima vez, o programa procura este PDF de novo.")
-                return
+                return "Falta o PDF."
             key, chosen = "", Path(raw) if raw else newest_pdf(folder)
             if not chosen or not is_pdf(chosen):
                 print("  Não achei o PDF. Espere o iGUT terminar de baixar e tente de novo.")
@@ -291,6 +314,8 @@ async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: Po
             pdf = chosen
         found = None
         check = check_order_pdf(pdf, plan, signed_on, other_doctor=other_doctor)
+        if sozinho and (check.recusado or check.duvidas):
+            raise DoubtfulPdf(f"O PDF não bateu com o pedido: {check.recusado or ' '.join(check.duvidas)} Confira em {pdf}")
         if check.recusado:
             print(f"  NÃO ENVIEI: {check.recusado}")
             continue
@@ -306,20 +331,20 @@ async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: Po
         codes = await order_codes(page, router, plan)
         card = await insurance_card(page, plan)
         try:
-            name = await send_to_drive(settings, plan, pdf, signed_on, check=check, codes=codes, card=card)
+            name = await send_to_drive(settings, plan, pdf, signed_on, check=check, codes=codes, card=card, sozinho=sozinho)
         except Exception as exc:
             print(f"  Não consegui enviar ao Drive ({exc}). O PDF está em {pdf}. Ficou pendente.")
-            return
+            return f"O pedido está salvo, mas o PDF não foi para o Drive ({exc})."
         mark(plan.chave, pdf=name, pedido=None, igut=key or None)
         print(f"  PDF no Drive, em {ORDERS_SUBFOLDER}: {name}")
-        return
+        return ""
 
 
 # ---------------------------------------------------------------------- iGUT
 
 
-async def use_existing(page: Any, settings: AppSettings, plan: OrderPlan) -> bool:
-    """Antes de fazer um pedido, vê no Prontuário se um médico já fez um que sirva. Quem decide usar é a pessoa."""
+async def signed_orders(page: Any, settings: AppSettings, plan: OrderPlan) -> AsyncIterator[tuple[SavedOrder, PdfCheck, Path]]:
+    """Pedidos assinados do Prontuário que podem servir para este atendimento, do mais novo para o mais antigo."""
     records, taken = IgutRecords(page), {info.get("igut") for info in load_done().values()}
     folder = Path(settings.downloads_dir).resolve() / "pedidos_medicos" / plan.chave
     for order in await records.orders(plan, date.today() - timedelta(days=ORDER_MAX_AGE_DAYS)):
@@ -332,16 +357,31 @@ async def use_existing(page: Any, settings: AppSettings, plan: OrderPlan) -> boo
         if not check.assinado:
             print(f"  Há um pedido de {order.data:%d/%m/%Y} no iGUT, mas sem assinatura digital: não serve.")
             continue
+        yield order, check, pdf
+
+
+async def use_existing(page: Any, settings: AppSettings, plan: OrderPlan, *, sozinho: bool = False) -> bool:
+    """Antes de fazer um pedido, vê no Prontuário se um médico já fez um que sirva. Quem decide usar é a pessoa.
+
+    `sozinho` usa o que bate em tudo. Se só houver um com dúvida, para: nem usa nem faz outro por cima.
+    """
+    unsure = ""
+    async for order, check, pdf in signed_orders(page, settings, plan):
+        if sozinho and check.duvidas:
+            unsure = unsure or f"Já há um pedido de {order.data:%d/%m/%Y} parecido, mas com dúvida: {' '.join(check.duvidas)}"
+            continue
         print(f"  JÁ EXISTE um pedido de {order.data:%d/%m/%Y}, assinado por {', '.join(check.assinado_por)}.")
         print(f"    Confira se quiser: {pdf}")
         for doubt in check.duvidas:
             print(f"    - {doubt}")
         # Se tudo bate, ENTER usa; se há dúvida, só com um "s".
         question = "  Usar este pedido? [s/N] " if check.duvidas else "  Usar este pedido, sem fazer outro? [S/n] "
-        answer = (await ask(question)).lower()
+        answer = "s" if sozinho else (await ask(question)).lower()
         if answer == "s" or (not answer and not check.duvidas):
             mark(plan.chave, assinado_em=order.data.isoformat(), pedido=asdict(plan), igut=order.key, ja_existia=True)
             return True
+    if unsure:
+        raise OrderPreparationError(unsure)
     return False
 
 
@@ -356,10 +396,7 @@ async def fill_and_sign(page: Any, settings: AppSettings, unidade: str, plan: Or
             result = await assistant.prepare(plan, unidade=unidade)
             break
         except (OrderPreparationError, PlaywrightError) as exc:
-            reason = str(exc).splitlines()[0]
-            if isinstance(exc, PlaywrightError):
-                reason = f"o iGUT não respondeu como o esperado ({reason})."
-            print(f"  PAREI: {reason}\n  Nada foi salvo.")
+            print(f"  PAREI: {why(exc)}\n  Nada foi salvo.")
             if (await ask("  Digite T para tentar de novo, ou aperte ENTER para ir ao próximo: ")).lower() != "t":
                 return False
 
@@ -382,17 +419,23 @@ async def fill_and_sign(page: Any, settings: AppSettings, unidade: str, plan: Or
     return True
 
 
-async def run_orders(browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> None:
-    router = PortalRouter(load_tenant_pack(settings.tenant_slug))
+async def igut_page(browser: Any, settings: AppSettings, on_dialog: Callable[[Any], Any]) -> Any:
     context = browser.contexts[0]
-    # Sem isto, o Playwright responde "Cancelar" sozinho às perguntas do iGUT, no lugar do médico.
-    context.on("dialog", lambda dialog: None)
+    context.on("dialog", on_dialog)
     page = next((p for p in context.pages if "igut" in p.url), None) or await context.new_page()
     if "igut" not in page.url:
         try:
             await page.goto(settings.igut_web_url)
         except PlaywrightError:
             print("O iGUT não abriu. Confira a internet e abra o iGUT nessa janela do Chrome.")
+    return page
+
+
+async def run_orders(browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> None:
+    """Um por um: o programa preenche e o médico confere e salva."""
+    router = PortalRouter(load_tenant_pack(settings.tenant_slug))
+    # Sem isto, o Playwright responde "Cancelar" sozinho às perguntas do iGUT, no lugar do médico.
+    page = await igut_page(browser, settings, lambda dialog: None)
 
     for doctor in dict.fromkeys(p.medico for p in plans):
         await ask(f"\nEntre no iGUT com o login de {doctor} e aperte ENTER... ")
@@ -403,7 +446,141 @@ async def run_orders(browser: Any, settings: AppSettings, unidade: str, plans: l
                 await deliver_pdf(browser, page, settings, router, plan)
 
 
-async def prepare_all(settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> None:
+async def approve(plans: list[OrderPlan]) -> tuple[list[OrderPlan], DailyApproval | None]:
+    """Mostra a lista do dia e recebe uma aprovação só. Quem o médico tirar da lista não é feito."""
+    if not plans:
+        return [], None
+    print(f"\n=== PARA APROVAR: {len(plans)} pedido(s) ===")
+    for number, p in enumerate(plans, 1):
+        a = p.appointment
+        print(f"{number:3}. {a.get('time', '')} {a['patient']['name']} | {a['appointment_type']}{GUIAS[p.guia]} | {a['insurance']['name']}")
+        print(f"       {p.resumo()} | CID {', '.join(p.cids)}")
+        for w in p.avisos:
+            print(f"       ATENÇÃO: {w}")
+    print(f"\nO programa vai salvar cada um no iGUT, com a assinatura de {plans[0].medico}, e finalizar.")
+    while True:
+        answer = await ask("Números que NÃO devem ser feitos (ex.: 3, 7), ou ENTER se todos estão certos: ")
+        out = {int(n) for n in re.findall(r"\d+", answer)}
+        if re.fullmatch(r"[\d\s,;e]*", answer) and out <= set(range(1, len(plans) + 1)):
+            break
+        print("  Não entendi. Escreva só os números da lista, separados por vírgula.")
+    chosen = [p for number, p in enumerate(plans, 1) if number not in out]
+    who = await ask(f"Para aprovar {len(chosen)} pedido(s), escreva o nome do médico que aprova (ENTER cancela): ") if chosen else ""
+    return (chosen, DailyApproval.of(who, chosen)) if who else ([], None)
+
+
+async def refuse(dialog: Any) -> None:
+    """Na lista aprovada não há quem responda ao navegador: "Cancelar" para o passo. Só deixa trocar de página."""
+    await (dialog.accept() if dialog.type == "beforeunload" else dialog.dismiss())
+
+
+async def run_list(browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> list[tuple[OrderPlan, str]]:
+    """Uma aprovação por dia: o médico libera a lista e o programa salva, finaliza e guarda os PDFs sem perguntar.
+
+    O que não bate fica de fora sem travar os outros. Devolve esses casos, com o motivo.
+    """
+    router = PortalRouter(load_tenant_pack(settings.tenant_slug))
+    page = await igut_page(browser, settings, refuse)
+    assistant = IgutOrderAssistant(page)
+    problems: list[tuple[OrderPlan, str]] = []
+    halt = ""  # motivo para não começar mais nenhum
+
+    async def logged() -> bool:
+        try:
+            return same_doctor(await assistant.logged_doctor(), plans[0].medico)
+        except PlaywrightError:
+            return False
+
+    def problem(plan: OrderPlan, reason: str) -> None:
+        print(f"  PRECISA DE ALGUÉM: {reason}")
+        problems.append((plan, reason))
+
+    async def deliver(plan: OrderPlan) -> str:
+        """Guarda o PDF. Devolve o motivo quando ele não bate com o pedido."""
+        try:
+            missing = await deliver_pdf(browser, page, settings, router, plan, sozinho=True)
+        except DoubtfulPdf as exc:
+            problem(plan, str(exc))
+            return str(exc)
+        if missing:
+            problem(plan, missing)
+        return ""
+
+    while not await logged():
+        await ask(f"\nEntre no iGUT com o login de {plans[0].medico} e aperte ENTER... ")
+
+    print("\nVendo no Prontuário se algum médico já fez o pedido...")
+    todo = []
+    for plan in plans:
+        try:
+            if plan.chave not in load_done() and not await use_existing(page, settings, plan, sozinho=True):
+                todo.append(plan)
+        except (OrderPreparationError, PlaywrightError) as exc:
+            print(f">>> {plan.appointment['patient']['name']} | {plan.appointment['appointment_type']}{GUIAS[plan.guia]}")
+            problem(plan, why(exc))
+    todo, approval = await approve(todo)
+    for plan in plans:
+        if plan.chave in load_done():
+            await deliver(plan)
+
+    # Os pedidos da mesma paciente vão no mesmo atendimento, finalizado uma vez só.
+    patients: dict[str, list[OrderPlan]] = {}
+    for plan in todo:
+        patients.setdefault(normalize_cpf_digits(plan.appointment["patient"]["cpf"]), []).append(plan)
+    finished = 0
+    for orders in patients.values():
+        saved: list[OrderPlan] = []
+        for plan in orders:
+            print(f"\n>>> {plan.appointment['patient']['name']} | {plan.appointment['appointment_type']}{GUIAS[plan.guia]}")
+            if halt:
+                problem(plan, f"Não comecei este. {halt}")
+                continue
+            try:
+                await page.goto(settings.igut_web_url)
+                if await use_existing(page, settings, plan, sozinho=True):
+                    await deliver(plan)  # alguém fez o pedido depois que a lista foi montada
+                    continue
+                filled = await assistant.prepare(plan, unidade=unidade)
+                for note in filled["avisos"]:
+                    print(f"  ATENÇÃO: {note}")
+                key = await assistant.sign(plan, approval)
+                mark(
+                    plan.chave, assinado_em=datetime.now().isoformat(timespec="seconds"), pedido=asdict(plan),
+                    igut=key or None, aprovado_por=approval.por,
+                )
+                saved.append(plan)
+                print(f"  Salvo e assinado: {plan.resumo()}")
+            except OrderSavedError as exc:
+                problem(plan, why(exc))
+                halt = "O pedido anterior não fechou como devia no iGUT."
+            except (OrderPreparationError, PlaywrightError) as exc:
+                problem(plan, f"{why(exc)} Este pedido não foi salvo; veja se o atendimento ficou aberto no iGUT.")
+                if not await logged():
+                    halt = "O login do iGUT caiu."
+        if not saved:
+            continue
+        try:
+            if saved[-1] is not orders[-1]:  # a tela saiu da consulta ou ficou com outro pedido pela metade
+                await page.goto(settings.igut_web_url)
+                await assistant.open(saved[-1], unidade=unidade)
+            await assistant.finish()
+            finished += len(saved)
+        except OrderSavedError as exc:
+            problem(saved[-1], why(exc))
+        except (OrderPreparationError, PlaywrightError) as exc:
+            problem(saved[-1], f"O pedido foi salvo, mas o atendimento ficou aberto: {why(exc)}")
+        for plan in saved:
+            if await deliver(plan):
+                halt = "O PDF de um pedido que acabei de salvar não bateu com o aprovado."
+
+    print(f"\n=== SALVOS, ASSINADOS E FINALIZADOS: {finished} ===\n=== PRECISAM DE ALGUÉM: {len(problems)} ===")
+    for plan, reason in problems:
+        a = plan.appointment
+        print(f"- {a.get('time', '')} {a['patient']['name']} | {a['appointment_type']}{GUIAS[plan.guia]}: {reason}")
+    return problems
+
+
+async def prepare_all(settings: AppSettings, unidade: str, plans: list[OrderPlan], run: Callable[..., Awaitable[Any]]) -> None:
     if not cdp_ready():
         profile = ROOT / "data" / "igut_chrome_profile"
         profile.mkdir(parents=True, exist_ok=True)
@@ -420,7 +597,7 @@ async def prepare_all(settings: AppSettings, unidade: str, plans: list[OrderPlan
 
     async with async_playwright() as pw:
         browser = await pw.chromium.connect_over_cdp(f"http://localhost:{DEBUG_PORT}")
-        await run_orders(browser, settings, unidade, plans)
+        await run(browser, settings, unidade, plans)
 
 
 def parse_day(text: str) -> str:
@@ -433,7 +610,7 @@ def parse_day(text: str) -> str:
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser(description="Prepara pedidos médicos no iGUT (o médico assina).")
+    parser = argparse.ArgumentParser(description="Prepara pedidos médicos no iGUT (o médico assina ou aprova a lista do dia).")
     parser.add_argument(
         "--data", type=parse_day, default=(date.today() + timedelta(days=1)).isoformat(), help="DD/MM/AAAA (padrão: amanhã)"
     )
@@ -441,7 +618,12 @@ async def main() -> None:
     parser.add_argument("--cpf", default="")
     parser.add_argument("--incluir-particular", action="store_true", help="Para o paciente de teste; exige --cpf.")
     parser.add_argument("--preparar", action="store_true", help="Preenche no iGUT (sem isso, só lista).")
+    parser.add_argument(
+        "--aprovar-lista", action="store_true", help="O médico aprova a lista do dia e o programa salva e finaliza sozinho."
+    )
     args = parser.parse_args()
+    if args.aprovar_lista and not args.cpf:
+        parser.error("--aprovar-lista ainda está em teste: por enquanto, só com o --cpf do cadastro de teste.")
     if args.incluir_particular and not args.cpf:
         parser.error("--incluir-particular é só para o paciente de teste: informe também --cpf.")
 
@@ -471,9 +653,10 @@ async def main() -> None:
         p for p in plans
         if p.decisao == PREPARAR and not {"pdf", "pedido"} & done.get(p.chave, {}).keys()
     ]
-    if args.preparar and todo:
-        await prepare_all(settings, catalog.data["unidade_padrao"], todo)
-    elif args.preparar:
+    start = args.preparar or args.aprovar_lista
+    if start and todo:
+        await prepare_all(settings, catalog.data["unidade_padrao"], todo, run_list if args.aprovar_lista else run_orders)
+    elif start:
         print("\nNada novo para preparar.")
 
 

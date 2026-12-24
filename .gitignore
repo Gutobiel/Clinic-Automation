@@ -2,6 +2,9 @@
 .env
 .env.*
 !.env.example
+# O mesmo arquivo salvo sem o ponto, como o Windows costuma deixar
+/env
+env.txt
 tenants/**/.env
 tenants/**/.env.*
 !tenants/**/.env.example

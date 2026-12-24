@@ -1,9 +1,9 @@
-"""Preenche o pedido médico na tela do iGUT e para antes de salvar.
+"""Preenche o pedido médico na tela do iGUT e, com a aprovação do dia, salva e finaliza.
 
 "Salvar Exames" e "Salvar Relatorio Medico" assinam o pedido com o certificado
-do médico logado. Por isso este módulo NÃO clica em salvar nem em finalizar:
-quem confere e assina é o médico, na mesma janela. Todo clique passa por
-`_click`, que recusa esses botões.
+do médico logado. Por isso `prepare` só preenche. Quem salva é o médico, na mesma
+janela, ou `sign`, e este só para um pedido da lista que o médico aprovou no dia.
+Todo clique passa por `_click`, que recusa esses botões em qualquer outro caso.
 
 Os elementos são achados pelo texto visto no vídeo de 23/12/2026. Se algo não
 aparecer ou não bater, levanta `OrderPreparationError` em vez de chutar.
@@ -11,6 +11,7 @@ aparecer ou não bater, levanta `OrderPreparationError` em vez de chutar.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -21,9 +22,10 @@ from playwright.async_api import Error as PlaywrightError
 
 from core.domain.medical_order_catalog import ExamItem, OrderPlan
 from core.domain.medical_order_policy import normalize_text
+from core.domain.order_approval import DailyApproval
 
 SELECT_ALL = "Selecionar/Desmarcar Todos"
-# Nenhum destes botões pode ser clicado pelo sistema, mesmo por engano.
+# Nenhum destes botões pode ser clicado por engano. Só `sign` e `finish` liberam um, pelo texto exato.
 _FORBIDDEN = re.compile(
     r"\b(SALVAR|FINALIZAR|ASSINAR|INICIAR NOVO|NOVO ATENDIMENTO|ENVIAR ARQUIVOS|ATESTADO|LIBERACAO|EXCLUIR|CANCELAR)\b"
 )
@@ -33,6 +35,22 @@ _CID_LIST = rf"{_CID}(?:\s*(?:[,;/]|\bE\b)\s*{_CID}|\s+[A-Z]\d{{2}}(?:\.?\d)?(?!
 _HEADER = re.compile(
     r"Prontu[aá]rio:\s*(\d+)\s*Atendimento:\s*(\d+)\s*Data:\s*(\d{1,2})/(\d{1,2})/(\d{4})", re.I
 )
+
+# Perguntas do iGUT ao finalizar, e a resposta que não emite nem encaminha nada.
+_REMINDERS = {
+    "Lembrete de atestado": "Finalizar",
+    "Lembrete de solicitação de exames": "Finalizar",
+    "Encaminhar paciente?": "Não encaminhar",
+}
+# Depois de salvar, o iGUT abre a janela de imprimir, que travaria a tela. Buscar o mesmo endereço já faz ele guardar o PDF.
+_HOLD_PRINT = """() => {
+    if (typeof window.printUrl !== 'function') return false;
+    window.__printUrl = window.printUrl;
+    window.__impresso = null;
+    window.printUrl = url => { window.__impresso = fetch(url, {signal: AbortSignal.timeout(60000)}).then(r => r.ok, () => false); };
+    return true;
+}"""
+_GIVE_PRINT = "() => { window.printUrl = window.__printUrl || window.printUrl; }"
 
 # Funções usadas em todas as buscas na tela.
 _JS = r"""
@@ -55,7 +73,11 @@ const boxes = root => [...root.querySelectorAll('input[type=checkbox]')].map(c =
 
 
 class OrderPreparationError(RuntimeError):
-    """O pedido não pôde ser preparado com segurança."""
+    """O pedido não pôde ser preparado com segurança. Nada foi salvo."""
+
+
+class OrderSavedError(OrderPreparationError):
+    """O pedido foi salvo, ou pode ter sido, e algo não fechou: uma pessoa olha no iGUT."""
 
 
 def _digits(value: str | None) -> str:
@@ -113,37 +135,51 @@ class IgutOrderAssistant:
         self.timeout_ms = timeout_ms
         self.today = today or date.today()
         self.patient_notes: list[str] = []
+        self._mine: set[str] = set()  # atendimentos que este programa abriu; os outros ele não finaliza
+        self._ready: tuple[str, list[str], Any] | None = None  # o que `prepare` deixou na tela, para `sign` comparar
+        self._signed: tuple[str, ...] | None = None  # atendimento em que `sign` salvou
 
     # ------------------------------------------------------------------ ferramentas de tela
 
-    async def _click(self, target: Any, what: str, *, timeout_ms: int | None = None) -> None:
-        """Único lugar que clica. Recusa qualquer botão que salve, assine, finalize ou abra outro atendimento."""
-        label = await target.evaluate("e => [e.innerText, e.value, e.title].filter(Boolean).join(' ')")
-        if _FORBIDDEN.search(normalize_text(label)):
+    async def _click(self, target: Any, what: str, *, timeout_ms: int | None = None, released: str = "") -> None:
+        """Único lugar que clica. Recusa qualquer botão que salve, assine, finalize ou abra outro atendimento.
+
+        `released` é o texto exato do botão que `sign` ou `finish` pode apertar, e uma vez só: repetir o clique
+        salvaria dois pedidos. Por isso ele primeiro ensaia, até nada cobrir o botão.
+        """
+        shown, label = await target.evaluate("e => [e.innerText || '', [e.innerText, e.value, e.title].filter(Boolean).join(' ')]")
+        if _FORBIDDEN.search(normalize_text(label)) and (not released or _alnum(shown) != _alnum(released)):
             raise OrderPreparationError(f"Parei antes de clicar em '{what}': este botão é só do médico.")
-        end = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000
+        end, trial = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000, bool(released)
         while True:
             left = max(200, (end - time.monotonic()) * 1000)
             try:
-                return await target.click(timeout=min(2000, left))
+                await target.click(timeout=min(2000, left), trial=trial)
+                if not trial:
+                    return
+                trial = False
             except PlaywrightError as exc:
-                if time.monotonic() >= end:
+                if time.monotonic() >= end or (released and not trial):
                     raise
                 if "intercepts pointer events" in str(exc):
                     await self._close_notices(what)
+
+    async def _notice(self) -> tuple[Any, str]:
+        """Aviso do iGUT que está na frente da tela, com o texto dele."""
+        shown = await self.page.evaluate_handle(
+            "() => {" + _JS + "return [...document.querySelectorAll('.jconfirm-open')].filter(seen).pop() || null; }"
+        )
+        notice = shown.as_element()
+        return notice, " ".join((await notice.inner_text()).split()) if notice else ""
 
     async def _close_notices(self, what: str) -> None:
         """O iGUT cobre a tela com avisos de estoque e com a observação da paciente.
 
         Fecha só esses dois, e guarda a observação para mostrar a quem confere. Qualquer outro é com a pessoa.
         """
-        shown = await self.page.evaluate_handle(
-            "() => {" + _JS + "return [...document.querySelectorAll('.jconfirm-open')].filter(seen).pop() || null; }"
-        )
-        notice = shown.as_element()
+        notice, text = await self._notice()
         if not notice:
             return
-        text = " ".join((await notice.inner_text()).split())
         note = re.match(r"Informa[cç][oõ]es do Paciente\s*(.*?)(?:\s*OK)?$", text, re.I)
         if not note and "ESTOQUE" not in normalize_text(text):
             raise OrderPreparationError(f"Há um aviso do iGUT na frente de '{what}': \"{text[:150]}\". Responda ao aviso e tente de novo.")
@@ -261,21 +297,26 @@ class IgutOrderAssistant:
 
     # ------------------------------------------------------------------ passo a passo
 
+    async def open(self, plan: OrderPlan, *, unidade: str) -> str:
+        """Abre o atendimento de hoje da paciente, ou continua o que está aberto. Devolve o login conferido."""
+        self.patient_notes, self._ready = [], None
+        logged = await self._poll(self.logged_doctor)  # o topo da página pode demorar a aparecer
+        if not same_doctor(logged, plan.medico):
+            raise OrderPreparationError(
+                f"O login é '{logged or 'não identificado'}', mas este pedido é de {plan.medico}. Entre com o login certo."
+            )
+        await self._open_consultation(plan, str((plan.appointment.get("unit") or {}).get("name") or unidade))
+        return logged
+
     async def prepare(self, plan: OrderPlan, *, unidade: str) -> dict[str, Any]:
         """Deixa o pedido preenchido na tela, sem salvar. Retorna o que foi conferido."""
         if len(plan.guias) > 1 or (plan.exames and len(plan.cids) != 1):
             raise OrderPreparationError("Este atendimento precisa de mais de um pedido, um para cada guia. Prepare um de cada vez.")
-        self.patient_notes = []
         try:
-            logged = await self._poll(self.logged_doctor)  # o topo da página pode demorar a aparecer
-            if not same_doctor(logged, plan.medico):
-                raise OrderPreparationError(
-                    f"O login é '{logged or 'não identificado'}', mas este pedido é de {plan.medico}. Entre com o login certo."
-                )
-            unit = str((plan.appointment.get("unit") or {}).get("name") or unidade)
-            await self._open_consultation(plan, unit)
+            logged = await self.open(plan, unidade=unidade)
             filled = await (self._fill_report(plan) if plan.relatorio else self._fill_exams(plan))
-            filled["avisos"] += [f"Observação da paciente no iGUT: {n}" for n in self.patient_notes]
+            filled["avisos"] += filled["confirmar"] + [f"Observação da paciente no iGUT: {n}" for n in self.patient_notes]
+            self._ready = (plan.chave, filled["confirmar"], await self._screen(plan))
             return {"medico_logado": logged, **filled}
         except PlaywrightError as exc:
             raise OrderPreparationError(
@@ -401,6 +442,8 @@ class IgutOrderAssistant:
             await asyncio.sleep(0.2)
         if not header:
             raise OrderPreparationError("Não encontrei na tela: consulta aberta.")
+        if not resumed:
+            self._mine.add(header.group(2))
         if not right_patient:
             raise OrderPreparationError("A consulta aberta não é da paciente esperada.")
 
@@ -452,12 +495,14 @@ class IgutOrderAssistant:
             raise OrderPreparationError(f"Há exame marcado fora deste pedido: {', '.join(sorted(stray))}.")
 
         content = await self._settle_cid(plan, obs)
-        avisos = []
+        avisos, confirmar = [], []  # `confirmar`: só uma pessoa resolve, e `sign` não salva
         if before:
             avisos.append("Já existe pedido salvo hoje para esta paciente, no histórico à esquerda. Confira se não é o mesmo.")
         if content.startswith("CID-10:"):
-            avisos.append("O iGUT não trouxe o CID e ele foi digitado no campo CID-10. Confira se ficou aceito.")
-        return {"conteudo": content, "marcados": sorted(everything), "avisos": avisos, "pedidos_hoje": before}
+            confirmar.append("O iGUT não trouxe o CID e ele foi digitado no campo CID-10. Confira se ficou aceito.")
+        return {
+            "conteudo": content, "marcados": sorted(everything), "avisos": avisos, "confirmar": confirmar, "pedidos_hoje": before,
+        }
 
     async def _check_exam_header(self, insurance: str) -> None:
         selects = await self.page.evaluate(
@@ -489,13 +534,16 @@ class IgutOrderAssistant:
         return panel
 
     async def _check_exam_form_is_empty(self, panel: Any, obs: Any) -> None:
-        page = self.page
+        if any(await self._exam_form(panel, obs)):
+            raise OrderPreparationError("Já existe um pedido começado nesta consulta. Confira antes.")
+
+    async def _exam_form(self, panel: Any, obs: Any) -> list[Any]:
+        """O que entra no pedido: exames marcados, mesmo os que não aparecem, e os textos de Obs, CID-10 e Outros Exames."""
         fields = [obs]
         for placeholder in (re.compile("^CID-10"), re.compile("^Outros Exames", re.I)):
-            fields += await page.get_by_placeholder(placeholder).filter(visible=True).all()
-        filled = [f for f in fields if (await f.input_value()).strip()]
-        if filled or any(r["checked"] for r in await self._exam_list(panel, hidden=True)):
-            raise OrderPreparationError("Já existe um pedido começado nesta consulta. Confira antes.")
+            fields += await self.page.get_by_placeholder(placeholder).filter(visible=True).all()
+        marked = sorted(r["name"] for r in await self._exam_list(panel, hidden=True) if r["checked"])
+        return [marked, *[(await f.input_value()).strip() for f in fields]]
 
     async def _exam_list(self, panel: Any, *, hidden: bool = False) -> list[dict[str, Any]]:
         """Exames com caixinha na tela (sem a linha 'Selecionar/Desmarcar Todos')."""
@@ -603,19 +651,26 @@ class IgutOrderAssistant:
 
     # ------------------------------------------------------------------ aba Relatorio
 
+    def _editor(self) -> Any:
+        return self.page.frame_locator("iframe.cke_wysiwyg_frame:visible").locator("body")
+
+    async def _report(self) -> tuple[str, str]:
+        """Texto do relatório e nome do modelo escolhido, como estão na tela."""
+        chosen = re.search(r"Modelo Escolhido:[^\S\n]*(.*)", await self._text())
+        return (await self._editor().inner_text()).replace("\u200b", "").strip(), chosen.group(1).strip() if chosen else ""
+
     async def _fill_report(self, plan: OrderPlan) -> dict[str, Any]:
         page, item = self.page, plan.relatorio
         assert item is not None
         await self._click(await self._find_text("Relatorio", "aba Relatorio"), "aba Relatorio")
-        editor = page.frame_locator("iframe.cke_wysiwyg_frame:visible").locator("body")
         try:
-            await editor.wait_for(timeout=self.timeout_ms)
+            await self._editor().wait_for(timeout=self.timeout_ms)
         except PlaywrightError as exc:
             raise OrderPreparationError("Não encontrei o editor do relatório.") from exc
         await self._loaded()
 
         async def written() -> str:
-            return (await editor.inner_text()).replace("\u200b", "").strip()
+            return (await self._report())[0]
 
         if await written():
             raise OrderPreparationError("Já existe um relatório começado nesta consulta. Confira antes.")
@@ -627,15 +682,11 @@ class IgutOrderAssistant:
         await asyncio.sleep(0.6)  # a lista filtra enquanto digita
         model = await self._find_text(item.modelo, f"modelo {item.modelo}", first=item.repetido_igual)
         await self._click(model, f"modelo {item.modelo}")
-        text = await self._poll(written)
+        await self._poll(written)
         await self._loaded()
-        text = await written()
-
-        chosen = re.search(r"Modelo Escolhido:[^\S\n]*(.*)", await self._text())
-        if not chosen or _alnum(chosen.group(1)) != _alnum(item.modelo):
-            raise OrderPreparationError(
-                f"O modelo escolhido na tela é '{chosen.group(1).strip() if chosen else 'não identificado'}', e não '{item.modelo}'."
-            )
+        text, chosen = await self._report()
+        if _alnum(chosen) != _alnum(item.modelo):
+            raise OrderPreparationError(f"O modelo escolhido na tela é '{chosen or 'não identificado'}', e não '{item.modelo}'.")
         found, wanted = find_cids(text), [_alnum(c) for c in item.cids]
         wrong = [c for c in found if c not in wanted]
         if wrong:
@@ -644,12 +695,122 @@ class IgutOrderAssistant:
         if missing and (item.cids_modo != "qualquer" or len(missing) == len(item.cids)):
             raise OrderPreparationError(f"O modelo '{item.modelo}' não trouxe o CID esperado ({', '.join(item.cids)}).")
 
-        avisos = []
+        avisos, confirmar = [], []
         if before:
             avisos.append("Já existe relatório salvo hoje para esta paciente, no histórico à esquerda. Confira se não é o mesmo.")
         if re.search(r"_{3,}|\.{4,}|\[\s*\]", text):
-            avisos.append("O modelo tem espaço em branco. Complete antes de salvar.")
+            confirmar.append("O modelo tem espaço em branco. Complete antes de salvar.")
         return {
-            "conteudo": text, "marcados": [item.modelo], "avisos": avisos, "pedidos_hoje": before,
+            "conteudo": text, "marcados": [item.modelo], "avisos": avisos, "confirmar": confirmar, "pedidos_hoje": before,
             "sessoes": find_sessions(text),
         }
+
+    # ------------------------------------------------------------------ salvar e finalizar, só com a aprovação do dia
+
+    async def _consult(self) -> tuple[str, ...] | None:
+        """Prontuário, atendimento e data da consulta que está na tela."""
+        header = _HEADER.search(await self._text())
+        return header.groups() if header else None
+
+    async def _screen(self, plan: OrderPlan) -> list[Any]:
+        """A consulta aberta e tudo que está no pedido, para saber se algo mudou até a hora de salvar."""
+        if plan.relatorio:
+            return [await self._consult(), *await self._report()]
+        obs = await self._visible(self.page.get_by_placeholder(re.compile(r"^Obs", re.I)), "campo Obs")
+        return [await self._consult(), *await self._exam_form(await self._exam_panel(obs), obs)]
+
+    async def sign(self, plan: OrderPlan, approval: DailyApproval) -> str:
+        """Salva o pedido que `prepare` deixou na tela. Salvar assina com o certificado do médico.
+
+        Devolve a chave do pedido no Prontuário, quando dá para saber. `OrderSavedError` quer dizer que o
+        pedido foi salvo ou pode ter sido; qualquer outro erro, que nada foi salvo.
+        """
+        if not approval.covers(plan, self.today):
+            raise OrderPreparationError("Este pedido não está na lista aprovada hoje.")
+        (chave, confirmar, screen), self._ready = self._ready or ("", [], None), None  # cada preenchimento é salvo uma vez só
+        if chave != plan.chave:
+            raise OrderPreparationError("Este pedido não é o que está preenchido e conferido na tela.")
+        if confirmar:
+            raise OrderPreparationError(f"Falta uma pessoa conferir. {' '.join(confirmar)}")
+        page, label = self.page, "Salvar Relatorio Medico" if plan.relatorio else "Salvar Exames"
+        try:
+            button = await self._find_text(label, f"botão {label}")
+            if not screen[0] or await self._screen(plan) != screen:
+                raise OrderPreparationError("A tela mudou depois da conferência.")
+            if not await page.evaluate(_HOLD_PRINT):
+                raise OrderPreparationError("A tela do iGUT mudou: não achei a parte que imprime o pedido.")
+        except PlaywrightError as exc:
+            raise OrderPreparationError("A tela do iGUT não respondeu na hora de salvar.") from exc
+
+        sent: list[Any] = []
+
+        def watch(request: Any) -> None:
+            # O iGUT também guarda a consulta sozinho em consultas/edit; o relatório é o envio que leva o texto dele.
+            report = re.search(r"/consultas/edit/\d+$", request.url) and "Relatoriosmedico" in (request.post_data or "")
+            if request.method == "POST" and (report if plan.relatorio else re.search(r"/procedimentos/examesadd/\d+$", request.url)):
+                sent.append(request)
+
+        async def was_sent() -> bool:
+            return bool(sent)
+
+        async def printed() -> Any:
+            return await page.evaluate("async () => window.__impresso && {ok: await window.__impresso}")
+
+        page.on("request", watch)
+        try:
+            failed = None
+            try:
+                await self._click(button, label, released=label)
+            except PlaywrightError as exc:
+                failed = exc
+            if not await self._poll(was_sent, 5):
+                if failed:
+                    raise OrderSavedError("Não deu para saber se o iGUT salvou o pedido. Veja no Prontuário.") from failed
+                raise OrderPreparationError("O iGUT não aceitou salvar. Veja se há campo obrigatório em vermelho.")
+            self._signed = tuple(screen[0])
+            try:
+                response = await asyncio.wait_for(sent[0].response(), 60)
+                answer = json.loads(await response.text())
+                signed, number = answer["assinado_digital"], str(answer["ultimo_id"])
+            except (PlaywrightError, TimeoutError, AttributeError, ValueError, TypeError, KeyError) as exc:
+                raise OrderSavedError("Mandei salvar, mas o iGUT não confirmou. Veja no Prontuário se o pedido está lá.") from exc
+            await self._poll(printed, 5)
+            if signed != "S":
+                raise OrderSavedError("O iGUT salvou o pedido SEM a assinatura digital. Confira o certificado do médico.")
+            return "" if plan.relatorio else f"EXAMES/{number}"
+        finally:
+            page.remove_listener("request", watch)
+            try:
+                await page.evaluate(_GIVE_PRINT)
+            except PlaywrightError:
+                pass  # a página já mudou, e com ela a função de imprimir voltou
+
+    async def finish(self) -> None:
+        """Finaliza o atendimento em que `sign` salvou. Responde aos lembretes do iGUT sem emitir nem encaminhar nada."""
+        answered: set[str] = set()
+
+        async def closed() -> bool:
+            notice, text = await self._notice()
+            if not notice:
+                return await self._consult() is None
+            title = next((t for t in _REMINDERS if t not in answered and _alnum(text).startswith(_alnum(t))), "")
+            if not title:
+                await self._close_notices("Finalizar")
+                return False
+            answered.add(title)
+            reply = _REMINDERS[title]
+            await self._click(await self._find_text(reply, f"resposta '{reply}'", inside=notice), reply, released=reply)
+            await notice.wait_for_element_state("hidden", timeout=5000)  # o aviso some aos poucos
+            return False
+
+        try:
+            if not self._signed or await self._consult() != self._signed:
+                raise OrderPreparationError("a consulta na tela não é a do pedido salvo.")
+            if self._signed[1] not in self._mine:
+                raise OrderPreparationError("ele já estava aberto antes do programa. Confira e finalize.")
+            await self._click(await self._find_text("Finalizar", "botão Finalizar"), "Finalizar", released="Finalizar")
+            if not await self._poll(closed, self.timeout_ms / 250, every=0.5):
+                raise OrderPreparationError("o iGUT não confirmou que finalizou.")
+        except (OrderPreparationError, PlaywrightError) as exc:
+            raise OrderSavedError(f"O pedido foi salvo, mas o atendimento ficou aberto: {str(exc).splitlines()[0]}") from exc
+        self._signed = None

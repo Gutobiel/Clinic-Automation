@@ -19,6 +19,23 @@ As regras vêm do documento "Pedido médico no iGUT: passo a passo" e do vídeo 
 
 Se o PDF ficar para depois, digite `p`. Na próxima vez o programa procura de novo, qualquer que seja a data da agenda.
 
+## Uma aprovação para a lista do dia (em teste)
+
+O médico confere a lista inteira uma vez, e o programa faz o resto. **Só foi testado na cópia das telas.** Enquanto não for testado no iGUT real, o programa só aceita este modo com o `--cpf` do cadastro de teste.
+
+    .venv\Scripts\python.exe scripts\preparar_pedidos_medicos.py --cpf CPF_DO_TESTE --data DD/MM/AAAA --incluir-particular --aprovar-lista
+
+1. O programa olha o Prontuário. Pedido que um médico já fez, e que bate em tudo, é usado e não precisa de aprovação.
+2. Ele mostra os outros, com exame, CID e avisos. O médico escreve os números que não devem ser feitos e, para aprovar o resto, o nome dele.
+3. Sem perguntar mais nada, o programa preenche, confere a tela de novo, salva (isso assina), finaliza e guarda o PDF no Drive. Os pedidos da mesma paciente vão no mesmo atendimento.
+4. No fim, mostra quem precisa de alguém, com o motivo.
+
+- **A aprovação vale só naquele dia** e só para o que estava na lista. Se mudar a paciente, o convênio, o exame ou o CID, precisa aprovar de novo.
+- **Param só aquele pedido:** qualquer motivo de "Quando o programa para", CID que precisou ser digitado, modelo com espaço em branco, ou pedido parecido já feito, mas com dúvida.
+- **Param a lista inteira:** o login caiu, o iGUT salvou sem assinatura digital, não confirmou que salvou, ou o PDF que acabou de ser salvo não bate com o aprovado.
+- **Não finaliza** um atendimento que já estava aberto antes do programa, nem quando aparece uma pergunta que ele não conhece. O pedido fica salvo e alguém finaliza.
+- Ao finalizar, ele nunca emite atestado nem encaminha a paciente.
+
 ## O que a lista quer dizer
 
 | Na lista | Significa |
@@ -136,7 +153,8 @@ O programa mostra a lista sem abrir o iGUT e pergunta se deve continuar. Respond
 | :--- | :--- |
 | `tenants/nova-gesta/medical_orders.json` | Regras: exame, grupo, subgrupo, CID, modelo de relatório, o que pular e o que conferir. |
 | `core/domain/medical_order_catalog.py` | Decide PREPARAR, CONFERIR ou PULAR, e separa os pedidos por guia. |
-| `core/connectors/igut_orders.py` | Preenche a tela. Todo clique passa por uma função que recusa salvar, assinar e finalizar. |
+| `core/domain/order_approval.py` | A aprovação do dia: quem aprovou, quando e quais pedidos. |
+| `core/connectors/igut_orders.py` | Preenche a tela. Todo clique passa por uma função que recusa salvar, assinar e finalizar, salvo para um pedido da lista aprovada no dia. |
 | `core/connectors/igut_records.py` | Lê do iGUT, sem gravar: pedidos salvos, PDFs e códigos do atendimento. |
 | `core/connectors/igut_order_pdf.py` | Confere o PDF assinado. |
 | `scripts/preparar_pedidos_medicos.py` | Lista, procura pedido pronto, preenche, espera o médico e envia o PDF ao Drive. |
@@ -151,10 +169,11 @@ O registro local `data/pedidos_assinados.json` guarda os dados do pedido só at�
 
 ## Em aberto
 
-**Combinado com a clínica, ainda não feito:** uma aprovação por dia do Dr. Marcondes para a lista inteira. Depois dela, o sistema preenche, salva, finaliza e guarda o PDF sozinho, e só os problemas aparecem em um painel.
+**Combinado com a clínica, ainda não feito:** o painel, com login, para aprovar a lista com um clique e mostrar os problemas até alguém resolver.
 
 **Falta ver ou testar:**
 
+- no iGUT real, a lista aprovada de uma vez, do começo ao fim;
 - no iGUT real, a aba Relatório (nutrição, fono, fisio e psicologia) e o PDF chegar ao Drive;
 - nos portais reais, "Anexar Arquivos" no Saúde Caixa e o anexo do pedido no GDF Saúde.
 
