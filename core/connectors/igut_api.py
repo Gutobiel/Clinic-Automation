@@ -347,6 +347,9 @@ class IgutApiConnector:
                     "status": status_str or "Agendado",
                     "status_avulso": status_avulso_str,
                     "card_number": str(pac.get("numerocarteiraconvenio") or "").strip(),
+                    # A recepção costuma digitar a carteirinha no agendamento, e não no cadastro.
+                    "agenda_card_number": str(ag.get("numerocarteiraconvenio") or "").strip(),
+                    "agenda_card_validity": str(ag.get("datavalidade") or "").strip(),
                     "texto_ura": str(ag.get("texto_ura") or "").strip(),
                     "patient": {
                         "id": str(pac.get("id") or ""),

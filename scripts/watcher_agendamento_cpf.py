@@ -184,6 +184,8 @@ async def _run_guide_emission_for_appointment(
     print("  DISPARO AUTOMÁTICO — INICIANDO EMISSÃO DE GUIA AO VIVO")
     print("=" * 82)
     print(f"  Paciente      : {patient_name} (CPF: {patient_cpf or '-'})")
+    if not card_number:
+        card_number = str(chosen.get("agenda_card_number") or "").strip()  # digitada no agendamento
     print(f"  Convênio      : {ins.get('name')} | Carteirinha: {card_number or '(fallback por nome)'}")
     print(
         f"  Consulta iGUT : #{chosen.get('appointment_id')} — "

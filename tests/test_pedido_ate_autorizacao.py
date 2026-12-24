@@ -595,6 +595,75 @@ async def test_codigo_informado_depois_na_agenda_chega_ao_job_parado(settings) -
     assert updated.id == created.id and updated.procedure_codes == ["40901300"]
 
 
+def test_carteirinha_do_agendamento_so_entra_quando_falta_outra() -> None:
+    def cards(dossier: dict | None = None, **changes):
+        agenda = {"agenda_card_number": "0099 8877-6655", "agenda_card_validity": changes.pop("validade", "")}
+        result, codes = audit([MEU], dossier, metadata=agenda, **changes)
+        return result.extracted_card_number, codes
+
+    assert cards(card_number="") == ("0099 8877-6655", [])
+    # Sem outra carteirinha, a validade do agendamento vale; com outra, não bloqueia o que antes passava.
+    assert cards(card_number="", validade="01/01/2020") == ("0099 8877-6655", ["EXPIRED_CARD"])
+    assert cards(validade="01/01/2020") == ("0045012345678901", ["CARD_NUMBER_MISMATCH"])
+    assert cards({"convenio_atual": {"numero_carteirinha": "009988776655"}}, card_number="") == ("009988776655", [])
+    result, _ = audit([MEU], metadata={"agenda_card_number": "111111111"})
+    assert result.approved  # só avisa
+
+
+async def test_carteirinha_do_agendamento_vai_da_agenda_ao_job(settings) -> None:
+    from core.connectors.igut_api import IgutApiConnector
+
+    raw = {
+        "Agendamento": {"id": "777", "data": f"{HOJE:%Y-%m-%d}", "numerocarteiraconvenio": "009988776655", "datavalidade": "31/12/2030"},
+        "Paciente": {"id": "2", "nome": "Paciente Teste Silva", "cpf": "529.982.247-25"},
+        "Profissional": {"id": "1", "nome": MARCONDES}, "Convenio": {"nome": "Postal Saúde"},
+    }
+    [slot] = IgutApiConnector(settings)._normalize_many([raw])
+    assert (slot["card_number"], slot["agenda_card_number"], slot["agenda_card_validity"]) == ("", "009988776655", "31/12/2030")
+    orch, _ = orchestrator(settings)
+    # A recepção digitou a carteirinha depois que o job já existia.
+    await orch._create_jobs_from_appointments([{**slot, "agenda_card_number": "", "agenda_card_validity": ""}])
+    await orch._create_jobs_from_appointments([slot])
+    [created] = orch.store.list_jobs()
+    assert created.metadata["agenda_card_number"] == "009988776655" and created.metadata["patient_id"] == "2"
+
+
+async def test_carteirinha_do_igut_completa_a_ficha_sem_trocar_a_que_existe(drive, settings, respostas, igut, capsys) -> None:
+    from playwright.async_api import async_playwright
+
+    plan = CAT.plan(appt("US Transvaginal", aid="777"))
+    igut.slots = {
+        "777": {"Consulta": {"numerocarteiraconvenio": "009988776655", "datavalidade": "31/12/2030"}, "Paciente": {"id": "2", "numerocarteiraconvenio": "1"}},
+    }
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        page = await browser.new_page()
+        await page.goto(settings.igut_web_url)
+        card = await programa.insurance_card(page, plan)
+        assert card == ("009988776655", "31/12/2030")
+        # Sem nada no agendamento, vale o cadastro. De outra pessoa, não usa.
+        igut.slots["777"] = {"Consulta": {}, "Paciente": {"id": 2, "numerocarteiraconvenio": "123456789"}}
+        assert await programa.insurance_card(page, plan) == ("123456789", "")
+        igut.slots["777"] = {"Consulta": {"numerocarteiraconvenio": "5"}, "Paciente": {"id": "1"}}
+        assert await programa.insurance_card(page, plan) == ("", "") and "outra pessoa" in capsys.readouterr().out
+        await browser.close()
+
+    pdf = Path(settings.downloads_dir)
+    pdf.mkdir(exist_ok=True)
+    pdf = pdf / "x.pdf"
+    pdf.write_bytes(order_pdf())
+    empty = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    await programa.send_to_drive(settings, plan, pdf, HOJE, card=card)
+    saved = drive.ficha(empty)["convenio_atual"]
+    assert (saved["numero_carteirinha"], saved["validade"], saved["origem"]) == ("009988776655", "31/12/2030", "igut_agendamento")
+
+    drive.items.clear()
+    kept = {"numero_carteirinha": "0045012345678901", "operadora": "POSTAL"}
+    full = drive.patient(f"PACIENTE TESTE - {CPF}", {"convenio_atual": kept, "documentos": []})
+    await programa.send_to_drive(settings, plan, pdf, HOJE, card=card)
+    assert drive.ficha(full)["convenio_atual"] == kept and "Não troquei" in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------------- caminho inteiro
 
 
@@ -605,6 +674,7 @@ class FakeIgut:
         self.orders: dict[str, dict] = {}
         self.off: dict[str, dict] = {}
         self.codes: dict[str, list[tuple[str, str]]] = {}
+        self.slots: dict[str, dict] = {}
         self.when_saved: bytes | None = None
         self.files: dict[str, bytes] = {}
         self.address = ""
@@ -627,6 +697,8 @@ class FakeIgut:
                 for k, o in self.orders.items()
             )
             return 200, html, f"<table>{rows}</table>".encode(), {}
+        if path.startswith("/consultas/agendada/"):
+            return 200, html, json.dumps(self.slots.get(path.rsplit("/", 1)[1], {})).encode(), {}
         if path == "/consultas/inativacoesdopaciente/2":
             return 200, "application/json", json.dumps({"ok": True, "inativados": self.off or []}).encode(), {}
         if match := re.fullmatch(r"/consultas/arquivopdf/(\d+)/(\w+)", path):

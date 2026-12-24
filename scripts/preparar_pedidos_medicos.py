@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import asdict
@@ -159,7 +160,7 @@ async def patient_folder(drive: GoogleDriveConnector, patient: dict[str, Any]) -
 
 async def send_to_drive(
     settings: AppSettings, plan: OrderPlan, pdf: Path, signed_on: date, *,
-    check: PdfCheck | None = None, codes: list[str] | None = None,
+    check: PdfCheck | None = None, codes: list[str] | None = None, card: tuple[str, str] = ("", ""),
 ) -> str:
     """Guarda o PDF em 03_Pedidos_Medicos e anota na ficha. O nome do arquivo liga o pedido ao atendimento."""
     drive = GoogleDriveConnector(settings)
@@ -186,11 +187,22 @@ async def send_to_drive(
         "ocr_alertas": [],
     }
     try:
-        known = (await drive.read_patient_dossier(folder)).get("paciente") or {}
+        ficha = await drive.read_patient_dossier(folder)
+        known = ficha.get("paciente") or {}
         identity = {"nome": patient["name"], "cpf": normalize_cpf_digits(patient["cpf"])}
-        await drive.update_patient_dossier(
-            folder, {"paciente": {k: v for k, v in identity.items() if not known.get(k)}}, append_document=document
-        )
+        patch: dict[str, Any] = {"paciente": {k: v for k, v in identity.items() if not known.get(k)}}
+        # Só completa a carteirinha que falta. A que já está na ficha veio da foto e não é trocada.
+        place = "convenio" if ficha.get("convenio") else "convenio_atual"
+        current = str((ficha.get(place) or {}).get("numero_carteirinha") or "").strip()
+        number, validity = card
+        if number and not current:
+            patch[place] = {"numero_carteirinha": number, **({"validade": validity} if validity else {}), "origem": "igut_agendamento"}
+            if not (ficha.get(place) or {}).get("operadora"):
+                patch[place]["operadora"] = plan.appointment["insurance"]["name"]
+            print("  Carteirinha do iGUT anotada na ficha do Drive.")
+        elif number and re.sub(r"\W", "", number) != re.sub(r"\W", "", current):
+            print("  ATENÇÃO: a carteirinha do iGUT é diferente da que está na ficha do Drive. Não troquei; confira qual vale.")
+        await drive.update_patient_dossier(folder, patch, append_document=document)
     except Exception as exc:
         print(f"  O PDF está no Drive, mas não consegui anotar na ficha ({exc}). A autorização acha pelo nome do arquivo.")
     return name
@@ -226,6 +238,17 @@ async def order_codes(page: Any, router: PortalRouter, plan: OrderPlan) -> list[
     else:
         print("  ATENÇÃO: em 'Códigos' deste atendimento não há o código do exame ou da terapia. Coloque lá antes de autorizar.")
     return list(dict.fromkeys(code for code, _ in useful))
+
+
+async def insurance_card(page: Any, plan: OrderPlan) -> tuple[str, str]:
+    """Carteirinha e validade que a recepção digitou no iGUT. Sem elas o pedido segue; a autorização é que cobra."""
+    if "PARTICULAR" in plan.appointment["insurance"]["name"].upper():
+        return "", ""
+    try:
+        return await IgutRecords(page).card(plan)
+    except (OrderPreparationError, PlaywrightError) as exc:
+        print(f"  Não consegui ler a carteirinha no iGUT ({str(exc).splitlines()[0]}).")
+        return "", ""
 
 
 async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: PortalRouter, plan: OrderPlan) -> None:
@@ -278,8 +301,9 @@ async def deliver_pdf(browser: Any, page: Any, settings: AppSettings, router: Po
         if plan.relatorio:
             print(f"  Sessões escritas no pedido: {check.sessoes or 'o texto não diz um número. Confira com o convênio.'}")
         codes = await order_codes(page, router, plan)
+        card = await insurance_card(page, plan)
         try:
-            name = await send_to_drive(settings, plan, pdf, signed_on, check=check, codes=codes)
+            name = await send_to_drive(settings, plan, pdf, signed_on, check=check, codes=codes, card=card)
         except Exception as exc:
             print(f"  Não consegui enviar ao Drive ({exc}). O PDF está em {pdf}. Ficou pendente.")
             return

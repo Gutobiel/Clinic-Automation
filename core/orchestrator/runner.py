@@ -213,6 +213,8 @@ class GuideOrchestrator:
                         "patient_email": appt["patient"].get("email"),
                         "procedures": appt.get("procedures") or [],
                         "has_multiple_procedures": bool(appt.get("has_multiple_procedures")),
+                        "agenda_card_number": str(appt.get("agenda_card_number") or ""),
+                        "agenda_card_validity": str(appt.get("agenda_card_validity") or ""),
                     },
                 )
                 saved, was_created = self.store.upsert_job(candidate)
@@ -228,6 +230,9 @@ class GuideOrchestrator:
                     already_existing += 1
                     # A equipe pode informar o código do exame na agenda depois que o job já existe.
                     waiting = saved.status in (GuideJobStatus.DISCOVERED, GuideJobStatus.BLOCKED_MISSING_DOCS)
+                    card = {k: str(appt.get(k) or "") for k in ("agenda_card_number", "agenda_card_validity")}
+                    if waiting and card["agenda_card_number"] and any((saved.metadata or {}).get(k) != v for k, v in card.items()):
+                        self.store.update_job(saved.id, metadata_patch=card)
                     if route.requires_medical_order_attachment and waiting and batch_codes not in ([], saved.procedure_codes):
                         self.store.update_job(saved.id, procedure_codes=batch_codes)
                         self.store.record_event(

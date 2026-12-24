@@ -91,6 +91,20 @@ class AntiGlosaAuditor:
             or str(pac_info.get("carteirinha") or "").strip()
             or str(card_doc.get("numero_carteirinha") or "").strip()
         )
+        # A carteirinha digitada no agendamento só entra quando não há outra. Se houver e for diferente, avisa.
+        agenda = job.metadata or {}
+        agenda_card = str(agenda.get("agenda_card_number") or "").strip()
+        only_in_agenda = bool(agenda_card) and not card_number
+        if only_in_agenda:
+            card_number = agenda_card
+        elif agenda_card and re.sub(r"\W+", "", agenda_card) != re.sub(r"\W+", "", card_number):
+            issues.append(
+                AntiGlosaIssue(
+                    code="CARD_NUMBER_MISMATCH",
+                    severity="WARNING",
+                    message="A carteirinha do agendamento no iGUT é diferente da que está no cadastro ou no Drive. Confira qual vale.",
+                )
+            )
         if not card_number or len(re.sub(r"\W+", "", card_number)) < 5:
             issues.append(
                 AntiGlosaIssue(
@@ -107,6 +121,7 @@ class AntiGlosaAuditor:
             or card_doc.get("validade")
             or dossier.get("validade_carteirinha")
             or (job.card_validity or "")
+            or (str(agenda.get("agenda_card_validity") or "") if only_in_agenda else "")
         )
         expiry_date = _parse_date(raw_expiry)
         if expiry_date and expiry_date < ref_date:

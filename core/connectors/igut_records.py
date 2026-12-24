@@ -116,6 +116,18 @@ class IgutRecords:
         path.write_bytes(data)
         return path
 
+    async def card(self, plan: OrderPlan) -> tuple[str, str]:
+        """Carteirinha e validade digitadas no agendamento ou, na falta, no cadastro. Vazio se não houver."""
+        appointment_id = str(plan.appointment["appointment_id"])
+        if not appointment_id.isdigit():
+            return "", ""
+        found = await self._json(f"/consultas/agendada/{appointment_id}", "o agendamento")
+        slot, person = found.get("Consulta") or {}, found.get("Paciente") or {}
+        if str(person.get("id") or "") != await self.patient_id(plan):
+            raise OrderPreparationError("O agendamento no iGUT é de outra pessoa. Não usei a carteirinha.")
+        source = slot if slot.get("numerocarteiraconvenio") else person
+        return tuple(str(source.get(k) or "").strip() for k in ("numerocarteiraconvenio", "datavalidade"))
+
     async def codes(self, appointment_id: str) -> list[tuple[str, str]]:
         """Código e nome de cada linha de "Códigos e Guia" do atendimento."""
         if not str(appointment_id).isdigit():
