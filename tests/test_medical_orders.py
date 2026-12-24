@@ -365,6 +365,7 @@ async def test_relatorio_cid_digitado_e_avisos() -> None:
         ("?semcid", "US Transvaginal", G, {}, "CID-10: Z01.4", "campo CID-10"),
         ("?semcid", "Triagem", G, {}, "CID-10: R06.0", "campo CID-10"),
         ("?jatem", "Triagem", G, {}, "CID: R06.0", "Já existe pedido salvo hoje"),
+        ("?observacao", "Triagem", G, {}, "CID: R06.0", "Observação da paciente no iGUT: PACIENTE COM ALERGIA A LÁTEX"),
     ]
     results = await fill_many(cases, timeout_ms=6000)
     for case, result in zip(cases, results, strict=True):

@@ -112,6 +112,7 @@ class IgutOrderAssistant:
         self.page = page
         self.timeout_ms = timeout_ms
         self.today = today or date.today()
+        self.patient_notes: list[str] = []
 
     # ------------------------------------------------------------------ ferramentas de tela
 
@@ -132,7 +133,10 @@ class IgutOrderAssistant:
                     await self._close_notices(what)
 
     async def _close_notices(self, what: str) -> None:
-        """Ao abrir, o iGUT cobre a tela com avisos de estoque. Fecha só esses; qualquer outro é com a pessoa."""
+        """O iGUT cobre a tela com avisos de estoque e com a observação da paciente.
+
+        Fecha só esses dois, e guarda a observação para mostrar a quem confere. Qualquer outro é com a pessoa.
+        """
         shown = await self.page.evaluate_handle(
             "() => {" + _JS + "return [...document.querySelectorAll('.jconfirm-open')].filter(seen).pop() || null; }"
         )
@@ -140,15 +144,18 @@ class IgutOrderAssistant:
         if not notice:
             return
         text = " ".join((await notice.inner_text()).split())
-        if "ESTOQUE" not in normalize_text(text):
+        note = re.match(r"Informa[cç][oõ]es do Paciente\s*(.*?)(?:\s*OK)?$", text, re.I)
+        if not note and "ESTOQUE" not in normalize_text(text):
             raise OrderPreparationError(f"Há um aviso do iGUT na frente de '{what}': \"{text[:150]}\". Responda ao aviso e tente de novo.")
         close = (await notice.evaluate_handle(
             "n => [...n.querySelectorAll('button')].find(b => b.textContent.trim().toUpperCase() === 'OK')"
             " || n.querySelector('.jconfirm-closeIcon')"
         )).as_element()
         if not close:
-            raise OrderPreparationError("O aviso de estoque do iGUT não tem botão de fechar. Feche à mão e tente de novo.")
-        await self._click(close, "fechar o aviso de estoque", timeout_ms=3000)
+            raise OrderPreparationError("O aviso do iGUT não tem botão de fechar. Feche à mão e tente de novo.")
+        if note and note[1] and note[1] not in self.patient_notes:
+            self.patient_notes.append(note[1])
+        await self._click(close, f"fechar o aviso {'da paciente' if note else 'de estoque'}", timeout_ms=3000)
         await asyncio.sleep(0.5)  # o aviso some aos poucos
 
     async def _poll(self, check: Callable[[], Awaitable[Any]], seconds: float | None = None, every: float = 0.2) -> Any:
@@ -256,6 +263,7 @@ class IgutOrderAssistant:
 
     async def prepare(self, plan: OrderPlan, *, unidade: str) -> dict[str, Any]:
         """Deixa o pedido preenchido na tela, sem salvar. Retorna o que foi conferido."""
+        self.patient_notes = []
         try:
             logged = await self._poll(self.logged_doctor)  # o topo da página pode demorar a aparecer
             if not same_doctor(logged, plan.medico):
@@ -265,6 +273,7 @@ class IgutOrderAssistant:
             unit = str((plan.appointment.get("unit") or {}).get("name") or unidade)
             await self._open_consultation(plan, unit)
             filled = await (self._fill_report(plan) if plan.relatorio else self._fill_exams(plan))
+            filled["avisos"] += [f"Observação da paciente no iGUT: {n}" for n in self.patient_notes]
             return {"medico_logado": logged, **filled}
         except PlaywrightError as exc:
             raise OrderPreparationError(

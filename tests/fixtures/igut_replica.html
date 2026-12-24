@@ -113,5 +113,6 @@ modelos('');
 function avisar(texto, ok) { const j = novo(document.body, 'div', ''); j.className = 'jconfirm jconfirm-open'; novo(j, 'p', texto);
  novo(j, 'button', 'Exportar Excel', () => window.exportou = 1); if (ok) novo(j, 'button', 'OK', () => j.remove()); else novo(j, 'div', 'x', () => j.remove()).className = 'jconfirm-closeIcon'; }
 if (liga('estoque')) { avisar('Controle de Estoque: 3 itens', false); setTimeout(() => avisar('Atenção, alertas importantes: produto abaixo do estoque mínimo', true), 900); }
+if (liga('observacao')) { const antes = consulta; consulta = () => { antes(); avisar('Informações do Paciente PACIENTE COM ALERGIA A LÁTEX', true); }; }
 if (liga('avisonovo')) avisar('Seu certificado digital vence amanhã', true);
 </script></html>
