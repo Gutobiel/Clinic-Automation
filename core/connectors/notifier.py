@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from core.config.settings import AppSettings
+from core.connectors.igut_web import SEPARATE_GUIDE_NOTE
 from core.domain.models import AntiGlosaResult, GuideJob, PortalExecutionResult
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,8 @@ class ClinicNotifier:
             f"Validade: `{result.validity_date or '-'}`\n"
             f"PDF salvo: `{result.pdf_local_path or 'Em processamento'}`"
         )
+        if guia := (job.metadata or {}).get("guia"):
+            msg += f"\n⚠️ {SEPARATE_GUIDE_NOTE.format(guia=guia, numero=result.guide_number or 'da guia')}"
         return await self.send(msg, event_type="guide_authorized", metadata={"job_id": job.id})
 
     async def notify_guide_denied(self, job: GuideJob, result: PortalExecutionResult) -> dict[str, Any]:

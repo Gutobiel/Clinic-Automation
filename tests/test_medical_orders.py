@@ -83,6 +83,41 @@ def test_consulta_gineco_triagem_e_coleta_sem_repetir() -> None:
     assert [p.decisao for p in plans] == [PULAR, PREPARAR]
 
 
+@pytest.mark.parametrize(("tipo", "pedidos"), [
+    # Numa consulta, a guia do atendimento é só da consulta: cada pedido vai em uma guia à parte.
+    ("Consulta", {"1-triagem": "R06.0"}),
+    ("Consulta com coleta de preventivo", {"1-triagem": "R06.0", "1-coleta": "Z01.4"}),
+    ("Consulta + US Obstétrica com Doppler + Oximetria", {"1-triagem": "R06.0", "1-exame": "Z34"}),
+    ("Consulta + US Transvaginal + US Mamária + Coleta de preventivo", {"1-triagem": "R06.0", "1-exame": "Z01.4", "1-coleta": "Z01.4"}),
+    ("Consulta gestante + coleta de preventivo", {"1-triagem": "R06.0", "1-coleta": "Z34"}),
+    # Fora da consulta, o pedido é da guia do próprio atendimento. Só a triagem não vai junto com um exame.
+    ("Triagem", {"1": "R06.0"}), ("Coleta de preventivo", {"1": "Z01.4"}), ("US Mamária + US Transvaginal", {"1": "Z01.4"}),
+    ("US Obstétrica com Doppler + Triagem", {"1": "Z34", "1-triagem": "R06.0"}),
+])
+def test_cada_guia_tem_o_seu_pedido_com_um_cid_so(tipo: str, pedidos: dict[str, str]) -> None:
+    """Como nas guias que a equipe já autorizou no iGUT. Antes, a triagem e a coleta iam no mesmo pedido, com dois CIDs."""
+    plans = CAT.orders(appt(tipo))
+    assert {p.chave: p.cids for p in plans} == {chave: [cid] for chave, cid in pedidos.items()}
+    codes = {"triagem": ["41401514"], "coleta": ["41301099"], "exame": []}
+    assert all(p.codigos == codes[p.guia] for p in plans if p.guia)
+    # Nada some nem se repete ao separar os pedidos.
+    assert sorted(r for p in plans for r in p.regras) == sorted(CAT.plan(appt(tipo)).regras)
+
+
+@pytest.mark.parametrize(("conv", "pede"), [
+    ("SAUDE CAIXA", True), ("INAS - GDF", True), ("TJDF", True), ("PLAN ASSISTE (MPU)", True), ("TRE SAUDE", True), ("STF-MED", True),
+    ("POSTAL SAUDE (ECT)", False), ("AMIL", False), ("FASCAL", False), ("CBMDF", False), ("PLENUM SAUDE", False), ("TST SAUDE", False),
+    ("BRB SAUDE", False), ("PMDF - AMHP", False), ("TRT SAUDE", False),
+])
+def test_a_triagem_da_consulta_segue_o_que_a_equipe_faz_em_cada_convenio(conv: str, pede: bool) -> None:
+    plan = CAT.plan(appt("CONSULTA GINECOLOGIA", conv=conv))
+    assert (plan.decisao, plan.regras) == ((PREPARAR, ["triagem"]) if pede else (PULAR, []))
+    assert pede or "não pede triagem neste convênio" in plan.motivo
+    # A coleta e a triagem escrita na agenda não dependem do convênio.
+    assert CAT.plan(appt("Consulta com coleta de preventivo", conv=conv)).regras == ["triagem"] * pede + ["coleta_preventivo"]
+    assert CAT.plan(appt("Consulta Oximetria Nao Invasiva", conv=conv)).regras == ["triagem"] == CAT.plan(appt("Triagem", conv=conv)).regras
+
+
 GO, G, O = "Ginecologia e Obstetrícia", "Ginecologia", "Obstetrícia"
 
 
@@ -125,6 +160,9 @@ def test_todo_pedido_leva_cid_e_so_modelo_permitido() -> None:
     ("Ecografia de carótidas com doppler", GO, "dois lugares"),
     ("Ecografia de tireoide", GO, "doppler"),
     ("Ecografia obstétrica + transvaginal com doppler", O, "CIDs diferentes"),
+    ("Consulta US - Obstétrica com Doppler colorido US - Transvaginal (útero, ovário, anexos e vagina)", GO, "CIDs diferentes"),
+    ("Consulta US - Obstétrica morfológica US - Transvaginal (útero, ovário, anexos e vagina)", GO, "I e o II trimestre"),
+    ("Implante de dispositivo intra uterino (DIU) hormonal", GO, "Não reconheci"), ("Colposcopia por vídeo", GO, "Não reconheci"),
     ("Consulta retorno", "Nutrição", "RETORNO"),
     ("Consulta online", "Psicologia", "ONLINE"),
     ("Consulta", "", "especialidade"),
@@ -151,7 +189,7 @@ def test_para_e_explica_quando_ha_duvida(tipo: str, esp: str, motivo: str) -> No
     # Respostas da clínica em 23/12/2026.
     ("Laser", "Fonoaudiologia"), ("LASER CO2", GO), ("Acupuntura", GO), ("Pilates", "Fisioterapia"), ("Drenagem", "Fisioterapia"),
     ("Hidroginástica", GO), ("Contagem de folículos", GO), ("Amniocentese para cariótipo fetal", GO), ("Câmara hiperbárica", GO),
-    ("Implanon", GO), ("Implanom", GO), ("Consulta retorno", GO), ("Retorno - 30 MIN", GO), ("Consulta online", GO),
+    ("Implanon", GO), ("Implanom", GO), ("Implante subdérmico hormonal para contracepção", GO), ("Consulta retorno", GO), ("Retorno - 30 MIN", GO), ("Consulta online", GO),
     ("Teleatendimento", GO), ("Rotina 1o Tri", O), ("Cardiotocografia anteparto - Cortesia", O), ("Horário bloqueado", GO),
     ("EMERGENCIA", GO),
 ])
@@ -187,7 +225,10 @@ def test_avisos_ao_medico() -> None:
     assert avisos("Triagem") == "" and avisos("Holter 24h") == ""  # a clínica confirmou estes CIDs
     assert "carótidas de fora" in avisos("COMBO") and "seis exames" in avisos("COMBO com carótidas")
     assert "gestante" in avisos("Coleta de preventivo") and "gestante" not in avisos("Coleta de preventivo", G)
-    assert "dois CIDs" in avisos("Consulta com coleta de preventivo")
+    # Cada pedido leva só os seus avisos.
+    assert "com coleta de preventivo" in avisos("Consulta")
+    triagem, coleta = CAT.orders(appt("Consulta com coleta de preventivo"))
+    assert triagem.avisos == [] and "gestante" in " ".join(coleta.avisos)
     assert "marca todos" in avisos("Morfológica do I trimestre", O)
 
 
@@ -209,6 +250,16 @@ def test_todo_pedido_sai_no_login_do_dr_marcondes() -> None:
     ("Us Gestacional", ["obstetrica_simples"]), ("Us Mama", ["mamaria"]), ("Us Regiao Axilar", ["axilar"]),
     ("Ecodopplercardiograma Fetal com Mapeamento de Fluxo em Cores", ["ecocardiograma_fetal"]),
     ("US Outros exames - COMBO", ["combo"]), ("COMBO COM CARÓTIDAS", ["combo_carotidas"]), ("Holter 24 horas", ["holter"]),
+    # Uma consulta com os nomes da tabela de códigos, um depois do outro e sem nada que os separe.
+    ("GINECOLOGIA - Consulta realizada por especialista cadastrado Oximetria não invasiva", ["triagem"]),
+    ("Consulta em consultório (no horário normal ou preestabelecido) Coleta de material cérvico-vaginal", ["triagem", "coleta_preventivo"]),
+    ("CONSULTA GINECOLOGIA Coleta de material cervico-vaginal Oximetria Nao Invasiva", ["triagem", "coleta_preventivo"]),
+    ("Consulta US - Obstétrica com Doppler colorido Cardiotocografia anteparto Oximetria Nao Invasiva", ["triagem", "obstetrica_doppler", "cardiotocografia"]),
+    ("CONSULTA GINECOLOGIA Obstétrica convencional com Doppler colorido Oximetria não invasiva", ["triagem", "obstetrica_doppler"]),
+    ("Consulta US - Obstétrica 1º trimestre (endovaginal) Oximetria Nao Invasiva", ["triagem", "endovaginal"]),
+    ("Obstétrica 1º trimestre (endovaginal)", ["endovaginal"]),
+    ("Consulta US - Obstétrica US - Transvaginal (útero, ovário, anexos e vagina) Oximetria Nao Invasiva", ["triagem", "obstetrica_simples_transvaginal"]),
+    ("Consulta US - Transvaginal (útero, ovário, anexos e vagina) US - Obstétrica", ["triagem", "obstetrica_simples_transvaginal"]),
 ])
 def test_nomes_que_a_agenda_real_usa(tipo: str, regras: list[str]) -> None:
     plan = CAT.plan(appt(tipo))
@@ -280,7 +331,8 @@ async def prepare(page, tipo: str, esp: str = "Ginecologia e Obstetrícia", **ch
     ("Morfológica I trimestre", "Obstetrícia", 4, "CID: Z34"),
     ("US Transvaginal", "Ginecologia", 1, "CID: Z01.4"),
     ("Triagem", "Ginecologia", 2, "CID: R06.0"),
-    ("Consulta com coleta de preventivo", "Ginecologia", 1, "CID: R06.0 CID: Z01.4"),
+    ("Consulta", "Ginecologia", 2, "CID: R06.0"),
+    ("US Mamária + Coleta de preventivo", "Ginecologia", 1, "CID: Z01.4"),  # dois grupos: as marcas do primeiro somem da tela
     ("Consulta", "Nutrição", 0, "E63.9"),
     ("Sessão", "Fonoaudiologia", 0, "P925"),
 ])
@@ -399,9 +451,9 @@ async def test_para_quando_o_pedido_nao_bate() -> None:
         ("?comecado", "Triagem", G, {}, "pedido começado"),
         ("?outrosexames", "Triagem", G, {}, "pedido começado"),
         ("?cidtrocado=I20", "Holter 24h", GO, {}, "CID diferente do documento: I20"),
-        ("?semcid", "Consulta com coleta de preventivo", G, {}, "não trouxe os CIDs R06.0, Z01.4"),
+        ("", "Consulta com coleta de preventivo", G, {}, "mais de um pedido"),
         ("?avisonovo", "Triagem", G, {}, "certificado digital vence"),
-        ("?desmarca", "Consulta com coleta de preventivo", G, {}, "marcações"),
+        ("?desmarca", "US Mamária + Coleta de preventivo", G, {}, "marcações"),
         ("?doisholter", "Holter 24h", GO, {}, "Achei 2 exames"),
         ("?relcomecado", "Sessão", "Fonoaudiologia", {}, "relatório começado"),
         ("?modeloerrado", "Sessão", "Fonoaudiologia", {}, "modelo escolhido na tela é 'Relatório fono'"),

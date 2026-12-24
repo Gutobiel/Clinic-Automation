@@ -141,10 +141,12 @@ class AntiGlosaAuditor:
         elif isinstance(order_doc, list):
             order_files.extend(order_doc)
 
-        # O pedido feito para este atendimento vem primeiro; depois, o mais recente enviado
-        # pelo CRM. O pedido de outro atendimento nunca serve.
+        # O pedido feito para esta guia vem primeiro; depois, o mais recente enviado pelo CRM.
+        # O pedido de outra guia nunca serve. Na triagem e na coleta de uma consulta, o do CRM
+        # também não: o que a paciente manda é de outro exame.
         own = [f for f in order_files if order_file_owner(_file_name(f)) == job.igut_appointment_id]
-        received = [f for f in order_files if not order_file_owner(_file_name(f))]
+        only_own = (job.metadata or {}).get("guia") in ("triagem", "coleta")
+        received = [] if only_own else [f for f in order_files if not order_file_owner(_file_name(f))]
         chosen = (own or received or [{}])[0]
         medical_order_file_id = str(chosen.get("id") or chosen.get("drive_file_id") or "") or None
 
@@ -153,7 +155,7 @@ class AntiGlosaAuditor:
             has_local_order = bool((job.metadata or {}).get("medical_order_local_path"))
             folder_cpf, job_cpf = _cpf(pac_info.get("cpf")), _cpf(job.patient_cpf)
             if not medical_order_file_id and not has_local_order:
-                from_other = " O pedido que está lá é de outro atendimento." if order_files else ""
+                from_other = " O pedido que está lá é de outra guia ou de outro atendimento." if order_files else ""
                 issues.append(
                     AntiGlosaIssue(
                         code="MISSING_MEDICAL_ORDER",

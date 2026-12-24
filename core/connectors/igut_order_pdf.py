@@ -90,8 +90,9 @@ def _signers(data: bytes) -> dict[str, str]:
 
 
 def _exam_lines(text: str) -> set[str]:
-    """Cada linha, sem número de item nem quantidade, para 'transvaginal' não valer por 'transvaginal com doppler'."""
-    return {_flat(re.sub(r"^[\s\d.)–-]+|[\s\d()x–-]+$", "", line)) for line in text.splitlines()}
+    """Cada linha, sem número de item, quantidade nem CID, para 'transvaginal' não valer por 'transvaginal com doppler'."""
+    lines = (re.sub(r"^\s*SOLICITO\b:?|\bCID\b.*$", "", line, flags=re.I) for line in text.splitlines())
+    return {_flat(re.sub(r"^[\s\d.)–-]+|[\s\d()x–-]+$", "", line)) for line in lines}
 
 
 def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_doctor: str = "") -> PdfCheck:
@@ -129,7 +130,7 @@ def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_docto
         month = rf"(?:0?{signed_on.month}|DE {_MONTHS[signed_on.month - 1]} DE)"
         if not re.search(rf"\b0?{signed_on.day} {month} (?:20)?{signed_on:%y}\b", words):
             result.duvidas.append(f"Não achei no PDF a data da assinatura ({signed_on:%d/%m/%Y}).")
-        exams = [e for item in plan.exames for e in item.marcar or [item.lista_tem]]
+        exams = [e for item in plan.exames for e in item.no_pdf or item.marcar or [item.lista_tem]]
         lines = _exam_lines(text)
         # O nome comprido pode quebrar em duas linhas: aí o texto está lá, mas uma pessoa confirma.
         missing = [e for e in exams if _flat(e) not in lines]

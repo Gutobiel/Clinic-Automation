@@ -39,6 +39,7 @@ from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_order_pdf import check_order_pdf, newest_pdf
 from core.connectors.igut_orders import OrderPreparationError, same_doctor
 from core.connectors.igut_records import IgutRecords
+from core.connectors.igut_web import IgutWebScraper
 from core.domain.medical_order_catalog import order_file_name, order_file_owner
 from core.domain.models import BrowserActionDecision, GuideJob, GuideJobStatus, PortalExecutionResult
 from core.orchestrator.router import PortalRouter
@@ -246,6 +247,24 @@ def test_auditor_usa_so_o_pedido_do_proprio_atendimento() -> None:
     assert audit([MEU], {"paciente": {"cpf": "11144477735"}})[1] == ["PATIENT_MISMATCH"]
     assert audit([MEU], {"paciente": {"cpf": CPF}})[1] == []
     assert audit([order_file_name(HOJE - timedelta(days=31), "777")])[1] == ["EXPIRED_MEDICAL_ORDER"]
+
+
+def test_auditor_usa_so_o_pedido_da_propria_guia() -> None:
+    """Triagem, coleta e exame de uma consulta: cada guia leva o seu pedido, e nenhum outro."""
+    def of(guia: str) -> dict:
+        return {"igut_appointment_id": f"777-{guia}", "metadata": {"guia": guia, "igut_parent_id": "777"}, "procedure_codes": ["41401514"]}
+
+    triagem, coleta = (order_file_name(HOJE, f"777-{g}") for g in ("triagem", "coleta"))
+    assert (order_file_owner(triagem), order_file_owner(coleta)) == ("777-triagem", "777-coleta")
+    result, codes = audit([DO_CRM, MEU, coleta, triagem], **of("triagem"))
+    assert (codes, result.medical_order_file_id) == ([], "arq3")
+    # O pedido que a paciente mandou é de um exame: não serve para a triagem nem para a coleta.
+    for guia in ("triagem", "coleta"):
+        outra = coleta if guia == "triagem" else triagem
+        result, codes = audit([DO_CRM, MEU, outra], **of(guia))
+        assert codes == ["MISSING_MEDICAL_ORDER"] and "de outra guia" in result.alert_message
+    assert audit([MEU, DO_CRM], **of("exame"))[0].medical_order_file_id == "arq1"
+    assert audit([triagem, MEU])[0].medical_order_file_id == "arq1"
 
 
 def test_auditor_le_a_lista_de_documentos_do_crm() -> None:
@@ -582,6 +601,130 @@ async def test_consulta_sem_pedido_segue_pelo_mesmo_caminho_de_antes(drive, sett
     assert used == ["caixa ['10101012']", "gdf ['10101012']"]
 
 
+def horario(tipo: str, aid: str = "777", conv: str = "Saúde Caixa", esp: str = "Ginecologia", **changes) -> dict:
+    return {
+        **appt(tipo, aid=aid, conv=conv, esp=esp), "card_number": "0045012345678901", "unit": {"name": "Asa Norte"},
+        "explicit_tuss_codes": [], **changes,
+    }
+
+
+async def jobs_of(settings: AppSettings, slots: list[dict], *, catalog: bool = True) -> list[dict]:
+    """Os pedidos de guia que a agenda gera, na ordem, sem o que muda a cada vez (id e horário). Num banco novo."""
+    settings.db_path = str(Path(settings.db_path).with_name(f"jobs{len(list(Path(settings.db_path).parent.glob('*.db')))}.db"))
+    orch, _ = orchestrator(settings)
+    if not catalog:
+        orch.order_catalog = None
+    created = (await orch._create_jobs_from_appointments(slots))["jobs"]
+    return [{k: v for k, v in j.items() if k not in ("id", "created_at", "updated_at")} for j in created]
+
+
+async def test_a_guia_da_consulta_continua_igual(settings) -> None:
+    """Regra 8: com ou sem as guias separadas, a guia da consulta sem pedido é a mesma de antes."""
+    slots = [
+        horario(tipo, f"{n}{m}", conv, esp)
+        for n, (tipo, esp) in enumerate((
+            ("Consulta", "Ginecologia e Obstetrícia"), ("CONSULTA GINECOLOGIA", "Ginecologia"), ("PRIMEIRA CONSULTA - 20 MIN", "Obstetrícia"),
+            ("Retorno", "Ginecologia"), ("Consulta Pré-natal", "Obstetrícia"), ("Consulta", "Pediatria"), ("Consulta cardiológica", "Ginecologia"),
+            ("Consulta", "Nutrição"), ("US Transvaginal", "Ginecologia"), ("Colposcopia por vídeo", "Ginecologia"),
+        ), 1)
+        for m, conv in enumerate(("Saúde Caixa", "INAS - GDF", "TJDF", "Postal Saúde", "Amil", "PARTICULAR", "Convênio Sem Portal"))
+    ]
+    before, now = await jobs_of(settings, slots, catalog=False), await jobs_of(settings, slots)
+    separate = [j for j in now if j["metadata"].get("guia")]
+    assert before and [j for j in now if j not in separate] == before
+    assert {j["metadata"]["guia"] for j in separate} == {"triagem"}
+    # A triagem só entra na consulta de gineco ou obstetrícia, e nunca em Postal, Amil, particular ou convênio sem portal.
+    assert sorted(j["igut_appointment_id"] for j in separate) == sorted(f"{n}{m}-triagem" for n in (1, 2, 3, 5) for m in (0, 1, 2))
+
+
+async def test_consulta_com_coleta_e_exame_vira_uma_guia_para_cada_um(settings) -> None:
+    names = ["CONSULTA GINECOLOGIA", "Coleta de material cérvico-vaginal", "Oximetria Não Invasiva", "US - Transvaginal (útero, ovário, anexos e vagina)"]
+    codes = ["90050390", "41301099", "41401514", "40901300"]
+    slot = horario(" ".join(names), conv="TJDF", explicit_tuss_codes=codes, procedures=[{"name": n, "tuss_code": c} for n, c in zip(names, codes, strict=True)])
+    other = {"patient": {"id": "3", "name": "Outra Pessoa", "cpf": "111.444.777-35", "phone": ""}}
+    exam = horario("US Mamária + Triagem", "778", explicit_tuss_codes=["40901114", "41401514"], **other)
+    made = await jobs_of(settings, [slot, exam])
+    seen = [(j["igut_appointment_id"], j["appointment_type"].split(":")[0], j["procedure_codes"], j["metadata"].get("igut_parent_id")) for j in made]
+    assert seen == [
+        ("777", "Consulta", ["90050390"], None), ("777-triagem", "Triagem", ["41401514"], "777"),
+        ("777-coleta", "Coleta de preventivo", ["41301099"], "777"),
+        ("777-exame", "Exame", [], "777"),  # o código vem de "Códigos", no iGUT, junto com o pedido
+        ("778", "US Mamária + Triagem", ["40901114"], None), ("778-triagem", "Triagem", ["41401514"], "778"),
+    ]
+    needs = {j["igut_appointment_id"]: ROUTER.resolve(j["insurance_name"], j["specialty"], j["appointment_type"], j["procedure_codes"] or None) for j in made}
+    assert [k for k, route in needs.items() if not route.requires_medical_order_attachment] == ["777"]
+
+
+async def test_confere_todas_as_guias_em_analise_e_nao_so_as_mais_novas(settings) -> None:
+    orch, _ = orchestrator(settings)
+    for n in range(130):
+        saved, _ = orch.store.upsert_job(job(id=f"j{n}", igut_appointment_id=str(n)))
+        orch.store.update_job(saved.id, status=GuideJobStatus.IN_ANALYSIS)
+
+    async def process(job_id: str, **_) -> dict:
+        return {"job": {"status": "IN_ANALYSIS"}}
+
+    orch.process_job = process
+    assert (await orch.recheck_in_analysis_jobs())["checked"] == 130
+
+
+async def test_cada_guia_leva_o_seu_pedido_ao_portal(drive, settings) -> None:
+    orders = {order_file_name(HOJE, f"777-{g}"): order_pdf([*LINHAS[:2], g]) for g in ("triagem", "coleta")}
+    drive.patient(f"PACIENTE - {CPF}", {"documentos": []}, {DO_CRM: b"%PDF-crm", **orders})
+    settings.openai_api_key = "x"
+    orch, used = orchestrator(settings)
+    slot = horario("Consulta com coleta de preventivo", date=HOJE.isoformat())
+    for created in (await orch._create_jobs_from_appointments([slot]))["jobs"]:
+        assert (await orch.process_job(created["id"]))["job"]["status"] == GuideJobStatus.IN_ANALYSIS
+    assert used == ["caixa ['10101012']"]  # a consulta, pelo mesmo caminho de antes e sem pedido
+    sent = {c["job"].igut_appointment_id: (c["job"].procedure_codes, Path(c["medical_order_local_path"]).read_bytes()) for c in orch.browser_agent.calls}
+    triagem, coleta = orders.values()
+    assert sent == {"777-triagem": (["41401514"], triagem), "777-coleta": (["41301099"], coleta)}
+
+
+async def test_fechar_a_guia_separada_nao_mexe_na_da_consulta(settings, tmp_path) -> None:
+    pdf, scripts, sent = tmp_path / "guia.pdf", [], []
+    pdf.write_bytes(order_pdf())
+
+    class Page:
+        url = "https://igut.exemplo/"
+
+        async def evaluate(self, script, *_):
+            scripts.append(script)
+            return {"ok": True, "pid": "2"}
+
+    class Request:
+        async def post(self, url, *, multipart, timeout):
+            async def text() -> str:
+                return "1"
+
+            sent.append((url.rsplit("/", 1)[1], multipart["prontuariopdfNome"].split(" DR")[0][:11], multipart["prontuariopdfConsultaid"]))
+            return SimpleNamespace(ok=True, status=200, text=text)
+
+    class Scraper(IgutWebScraper):
+        async def __aenter__(self):
+            self._page, self._context = Page(), SimpleNamespace(request=Request())
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+    orch, _ = orchestrator(settings)
+    orch._igut_scraper = lambda **_: Scraper(base_url="https://igut.exemplo", dry_run=False)
+    guide, _ = orch.store.upsert_job(
+        job(igut_appointment_id="777-triagem", appointment_type="Triagem", metadata={"guia": "triagem", "igut_parent_id": "777"})
+    )
+    authorized = PortalExecutionResult(final_status="AUTHORIZED", guide_number="55", pdf_local_path=str(pdf))
+    result = await orch.igut_close_guide(guide, authorized, dry_run=False)
+    assert sent == [("2", "AUT TRIAGEM", "777")] and result["pdf_uploaded"]
+    # Só abriu o agendamento para achar a paciente: nem o status nem os códigos da consulta mudaram.
+    assert len(scripts) == 2 and not result["status_changed"] and not result["codigos_guia_filled"] and result["success"] is False
+    assert "na aba da guia de triagem, o número 55" in result["errors"][0]
+    said = await orch.notifier.notify_guide_authorized(guide, authorized)
+    assert "na aba da guia de triagem, o número 55" in said["text"]
+    assert "Falta lançar" not in (await orch.notifier.notify_guide_authorized(job(), authorized))["text"]
+
+
 async def test_codigo_informado_depois_na_agenda_chega_ao_job_parado(settings) -> None:
     orch, _ = orchestrator(settings)
     slot = {
@@ -674,6 +817,8 @@ class FakeIgut:
         self.orders: dict[str, dict] = {}
         self.off: dict[str, dict] = {}
         self.codes: dict[str, list[tuple[str, str]]] = {}
+        self.linked: dict[str, list[str]] = {}  # guias vinculadas a cada atendimento
+        self.visits: list[tuple[date, str]] | None = []  # aba Atendimentos: dia e tipo; None = a lista não veio
         self.slots: dict[str, dict] = {}
         self.when_saved: bytes | None = None
         self.files: dict[str, bytes] = {}
@@ -696,7 +841,13 @@ class FakeIgut:
                 f"<td>MEDICO</td><td><a href='/consultas/arquivopdf/{k.split('/')[1]}/{k.split('/')[0]}' target=_blank>PDF</a></td></tr>"
                 for k, o in self.orders.items()
             )
-            return 200, html, f"<table>{rows}</table>".encode(), {}
+            head = "".join(f"<th>{h}</th>" for h in ("", "#", "Nº Guia", "Data", "Baixa", "Nt. Fiscal", "Lote", "Medico", "Convenio", "Unidade", "Tipo", ""))
+            seen = "".join(
+                f"<tr><td></td><td>1</td><td></td><td> {day:%d/%m/%Y} </td><td></td><td></td><td></td><td>MEDICO</td><td>X</td><td>Asa Norte</td><td>{kind}</td><td></td></tr>"
+                for day, kind in self.visits or []
+            )
+            visits = "" if self.visits is None else f"<table><tr>{head}</tr>{seen}</table>"
+            return 200, html, f"{visits}<table>{rows}</table>".encode(), {}
         if path.startswith("/consultas/agendada/"):
             return 200, html, json.dumps(self.slots.get(path.rsplit("/", 1)[1], {})).encode(), {}
         if path == "/consultas/inativacoesdopaciente/2":
@@ -715,7 +866,11 @@ class FakeIgut:
                 f"<article><input name=exameTabela{n} value=22><input name=exame{n} value='{code}'><input name=exameDesc{n} value='{name}'></article>"
                 for n, (code, name) in enumerate(rows, 1)
             )
-            return 200, html, f"<input id=ultimo_seq_pai value={len(rows)}><div id=linhaExame0>{fields}</div>".encode(), {}
+            tabs = "".join(
+                f"<li><a data-toggle='tab' href='#guia{n}' onclick='calcularTotaisExames({child});'>GUIA</a></li>"
+                for n, child in enumerate([match[1], *self.linked.get(match[1], [])])
+            )
+            return 200, html, f"<ul>{tabs}</ul><input id=ultimo_seq_pai value={len(rows)}><div id=linhaExame0>{fields}</div>".encode(), {}
         if method == "POST" and path == "/medico-salvou":
             self.save("900", self.when_saved)
             return 200, html, b"", {}
@@ -754,7 +909,7 @@ async def test_usa_o_pedido_que_o_medico_ja_fez(settings, respostas, igut, capsy
     from playwright.async_api import async_playwright
 
     plan = CAT.plan(appt("US Transvaginal", aid="777", conv="PARTICULAR"), incluir_particular=True)
-    triage = CAT.plan(appt("Triagem", aid="778", conv="PARTICULAR"), incluir_particular=True)
+    triage = CAT.plan({**appt("Consulta", aid="778", conv="PARTICULAR"), "date": HOJE.isoformat()}, incluir_particular=True)
     ontem = HOJE - timedelta(days=1)
 
     def dated(day: date, exam: str = "ECOGRAFIA TRANSVAGINAL", cid: str = "Obs: CID: Z01.4") -> list[str]:
@@ -778,7 +933,7 @@ async def test_usa_o_pedido_que_o_medico_ja_fez(settings, respostas, igut, capsy
         igut.save("4", order_pdf(dated(ontem)), ontem)
         igut.off = {"EXAMES:4": {"usuario": "x"}}
         igut.save("5", None, ontem)
-        igut.save("6", order_pdf(dated(ontem)), ontem, kind="RELATORIOS")
+        igut.save("6", order_pdf(dated(ontem, "ENCAMINHO PARA AVALIAÇÃO")), ontem, kind="RELATORIOS")
         assert await offered() == (False, "") and "sem assinatura digital: não serve" in capsys.readouterr().out
 
         # Um pedido que bate em tudo: ENTER usa, "n" faz outro.
@@ -795,15 +950,32 @@ async def test_usa_o_pedido_que_o_medico_ja_fez(settings, respostas, igut, capsy
         respostas["_perguntas"].clear()
         assert await programa.use_existing(page, settings, plan) is False and respostas["_perguntas"] == []
 
-        # Bate só em parte (sem CID): mostra a dúvida, e ENTER sozinho não usa.
+        # O médico também pede por escrito, na aba Relatorio. Depois de salvar, porém, só vale o que saiu da aba Exames.
         del igut.orders["EXAMES/7"]
+        igut.save("17", order_pdf(dated(ontem, "SOLICITO: ECOGRAFIA TRANSVAGINAL. CID Z01.4", "-")), ontem, kind="RELATORIOS")
+        assert (await offered())[0] is True and programa.load_done()["777"]["igut"] == "RELATORIOS/17"
+        found = [o.key for o in await IgutRecords(page).orders(plan, ontem, made_here=True)]
+        assert "RELATORIOS/17" not in found and "EXAMES/1" in found
+
+        # Bate só em parte (sem CID): mostra a dúvida, e ENTER sozinho não usa.
+        del igut.orders["RELATORIOS/17"]
         igut.save("8", order_pdf(dated(ontem, cid="Obs:")), ontem)
         respostas["Usar este pedido? [s/N]"] = ""
         used, asked = await offered()
         assert not used and "[s/N]" in asked and "CID Z01.4" in capsys.readouterr().out
 
-        # A triagem de ontem é de outra consulta.
-        igut.save("9", order_pdf([*LINHAS[:2], "TRIAGEM", "OXIMETRIA NÃO INVASIVA", "CID: R06.0", f"{ontem:%d/%m/%Y}"]), ontem)
+        # A triagem é de cada consulta: vale a que foi pedida depois da consulta anterior.
+        # (o PDF de mentira estraga o til; nos de verdade, "NÃO" foi lido certo)
+        igut.save("9", order_pdf([*LINHAS[:2], "- OXIMETRIA NAO INVASIVA", "CID: R06.0", f"{ontem:%d/%m/%Y}"]), ontem, kind="RELATORIOS")
+        igut.visits = [(ontem, "Consulta Ginecologia"), (HOJE - timedelta(days=60), "Consulta")]
+        assert await offered(triage) == (False, "")  # já foi usada na consulta de ontem
+        igut.visits = None
+        assert await offered(triage) == (False, "")  # sem a lista de consultas, só vale um pedido de hoje
+        igut.visits = [(HOJE - timedelta(days=2), "CONSULTA"), (ontem, "Emergência")]  # ontem, só abriram para fazer o pedido
+        assert (await offered(triage))[0] is True and programa.load_done()["778-triagem"]["igut"] == "RELATORIOS/9"
+        # A ficha da enfermagem também fala em triagem e oximetria, mas não é pedido.
+        del igut.orders["RELATORIOS/9"]
+        igut.save("18", order_pdf([*LINHAS[:2], "TRIAGEM IDADE GESTACIONAL: 20 SEMANAS", "OXIMETRIA: 97", f"{ontem:%d/%m/%Y}"]), ontem, kind="RELATORIOS")
         assert await offered(triage) == (False, "")
 
         # PDF de outra pessoa no lugar do dela: para.
@@ -818,7 +990,14 @@ async def test_usa_o_pedido_que_o_medico_ja_fez(settings, respostas, igut, capsy
         # Códigos: o de consulta não vale para o exame.
         igut.codes["777"] = [("90050390", "CONSULTA GINECOLOGIA"), ("4.09.01.300", "US - Transvaginal (útero, ovário)"), ("10101012", "Consulta")]
         assert await programa.order_codes(page, ROUTER, plan) == ["40901300"]
-        assert await programa.order_codes(page, ROUTER, triage) == [] and "Coloque lá" in capsys.readouterr().out
+        # O código da triagem já está na regra. O do exame de uma consulta está na guia vinculada a ela.
+        assert await programa.order_codes(page, ROUTER, triage) == ["41401514"]
+        _, exam = CAT.orders(appt("Consulta + US Transvaginal", aid="779"))
+        igut.codes["779"] = [("10101012", "Consulta")]
+        assert await programa.order_codes(page, ROUTER, exam) == [] and "Coloque lá" in capsys.readouterr().out
+        igut.linked["779"] = ["5001", "5002"]
+        igut.codes |= {"5001": [("41401514", "OXIMETRIA NÃO INVASIVA")], "5002": [("40901300", "US - Transvaginal")]}
+        assert await programa.order_codes(page, ROUTER, exam) == ["40901300"]
         await browser.close()
 
 
@@ -941,7 +1120,7 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
             return [*agenda["10"], {**agenda["10"][0], "date": "2026-12-31"}]
 
     async def prepare_all(settings, unidade, plans) -> None:
-        prepared.extend(p.appointment["appointment_id"] for p in plans)
+        prepared.extend(p.chave for p in plans)
 
     async def run_program(*args: str) -> str:
         prepared.clear()
@@ -961,12 +1140,12 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
 
     said = await run_program()
     assert "agenda de 2 profissionais" in said and "5 atendimento(s)" in said
-    assert "3 pedido(s) sem o código" in said and "1 consulta(s) com pedido de triagem" in said
+    assert "1 pedido(s) sem o código" in said and "1 pedido(s) são de guias separadas" in said and "Pedido (guia da triagem)" in said
     assert "FALTA o PDF no Drive." in said and "PDF no Drive.\n" in said and "não existe na lista do iGUT" in said
     assert "FALTA O PDF NO DRIVE: 1" in said and "- 22/12/2026 Paciente Teste Silva" in said
     assert prepared == []  # sem --preparar, só lista
     await run_program("--preparar")
-    assert prepared == ["9", "1", "4", "5"]
+    assert prepared == ["9", "1", "4", "5-triagem"]
     # No teste com um CPF, o pedido pendente de outra pessoa não aparece.
     said = await run_program("--preparar", "--cpf", CPF)
     assert "FALTA O PDF" not in said and "2 atendimento(s)" in said and prepared == ["1"]

@@ -20,17 +20,17 @@ CONFERIR = "CONFERIR"
 PULAR = "PULAR"
 
 _TRIMESTRES = {"PRIMEIRO": 1, "SEGUNDO": 2, "TERCEIRO": 3, "I": 1, "II": 2, "III": 3, "1": 1, "2": 2, "3": 3}
-_ORDER_FILE = re.compile(r"_pedido_medico_igut-(\w+)\.pdf$", re.I)
+_ORDER_FILE = re.compile(r"_pedido_medico_igut-([\w-]+)\.pdf$", re.I)
 _AVISO_GESTANTE = "Se a paciente for gestante, o certo é Obstetrícia > Preventivo (CID Z34)."
 
 
-def order_file_name(signed_on: date, appointment_id: str) -> str:
-    """Nome do PDF em 03_Pedidos_Medicos. O número do atendimento diz de quem é o pedido."""
-    return f"{signed_on.isoformat()}_pedido_medico_igut-{appointment_id}.pdf"
+def order_file_name(signed_on: date, owner: str) -> str:
+    """Nome do PDF em 03_Pedidos_Medicos. A chave do pedido (OrderPlan.chave) diz de que guia ele é."""
+    return f"{signed_on.isoformat()}_pedido_medico_igut-{owner}.pdf"
 
 
 def order_file_owner(name: str) -> str:
-    """Número do atendimento no nome do PDF; vazio quando o arquivo não foi feito por este sistema."""
+    """Chave do pedido no nome do PDF; vazio quando o arquivo não foi feito por este sistema."""
     match = _ORDER_FILE.search(name.strip())
     return match.group(1) if match else ""
 
@@ -42,6 +42,7 @@ class ExamItem:
     marcar: list[str] | None  # None = "Selecionar/Desmarcar Todos"
     cid: str
     lista_tem: str = ""  # exame que tem de estar no subgrupo antes de marcar todos
+    no_pdf: list[str] = field(default_factory=list)  # nomes que o PDF tem de trazer; vazio = os de `marcar`
 
 
 @dataclass
@@ -63,6 +64,18 @@ class OrderPlan:
     avisos: list[str] = field(default_factory=list)
     appointment: dict[str, Any] = field(default_factory=dict)
     regras: list[str] = field(default_factory=list)  # ids das regras usadas
+    guias: list[str] = field(default_factory=list)  # guias do convênio: "" é a do atendimento; "triagem", "coleta" e "exame" são separadas
+    codigos: list[str] = field(default_factory=list)  # códigos da guia, quando a regra já diz
+
+    @property
+    def guia(self) -> str:
+        return self.guias[0] if len(self.guias) == 1 else ""
+
+    @property
+    def chave(self) -> str:
+        """Identifica o pedido: o número do atendimento e, na guia separada, qual é ela."""
+        number = str(self.appointment.get("appointment_id") or "")
+        return f"{number}-{self.guia}" if self.guia else number
 
     @property
     def cids(self) -> list[str]:
@@ -166,6 +179,13 @@ class MedicalOrderCatalog:
     def _rule(self, rule_id: str) -> dict[str, Any]:
         return next(r for r in self.data["exames"] if r["id"] == rule_id)
 
+    @staticmethod
+    def _guide(rule: dict[str, Any], exams: list[dict[str, Any]], is_consult: bool) -> str:
+        """Guia separada do pedido. A guia de uma consulta leva só a consulta; a triagem também não vai com um exame."""
+        if is_consult:
+            return rule.get("guia", "exame")
+        return "triagem" if rule["id"] == "triagem" and len(exams) > 1 else ""
+
     def _classify(self, words: list[str], specialty: list[str], area: str, *, skip: bool = True) -> _Achado | None:
         if not words:
             return None
@@ -253,8 +273,10 @@ class MedicalOrderCatalog:
     # ------------------------------------------------------------------ decisão
 
     def plan(
-        self, appt: dict[str, Any], *, incluir_particular: bool = False, triagem_em_outro_horario: bool = False
+        self, appt: dict[str, Any], *, incluir_particular: bool = False, triagem_em_outro_horario: bool = False,
+        guia: str | None = None,
     ) -> OrderPlan:
+        """O que o agendamento pede. Pode juntar mais de um pedido; com `guia`, só o pedido daquela guia (ver `orders`)."""
         prof = appt.get("professional") or {}
         patient = appt.get("patient") or {}
         insurance = normalize_text((appt.get("insurance") or {}).get("name"))
@@ -289,12 +311,19 @@ class MedicalOrderCatalog:
         if unknown or not found:
             return result(CONFERIR, " ".join(dict.fromkeys(self._why_not(t, specialty) for t in unknown or [text])))
 
+        for rule in self.data["exames"]:
+            both = set(rule.get("junta", []))
+            if both and both <= {f.regra.get("id") for f in found}:
+                found = [f for f in found if f.regra.get("id") not in both] + [_Achado("exame", rule)]
         skipped = [f.regra["motivo"] for f in found if f.tipo == "pular"]
         reports = list({f.regra["id"]: f.regra for f in found if f.tipo == "terapia"}.values())
         is_consult = any(f.tipo == "consulta" for f in found)
-        if is_consult and triagem_em_outro_horario:
-            skipped.insert(0, "A triagem já está em outro horário do mesmo dia.")
-            found = [f for f in found if f.tipo != "consulta"]
+        written = _any(context, _groups(self._rule("triagem"))[0])
+        no_triage = not written and _any(self._words(insurance), self.data["consulta"]["sem_triagem"])
+        if is_consult and (triagem_em_outro_horario or no_triage):
+            why = "A triagem já está em outro horário do mesmo dia." if triagem_em_outro_horario else "A clínica não pede triagem neste convênio."
+            skipped.insert(0, why)
+            found = [f for f in found if f.regra.get("id") != "triagem"]
         exams = list({f.regra["id"]: f.regra for f in found if f.tipo in ("exame", "consulta")}.values())
 
         if not exams and not reports:
@@ -319,6 +348,9 @@ class MedicalOrderCatalog:
             return result(CONFERIR, f"Falta na agenda: {', '.join(missing)}.")
 
         avisos += [f"Fora do pedido: {motivo}" for motivo in dict.fromkeys(skipped)]
+        only_triage = [r["id"] for r in exams] == ["triagem"]
+        of_guide = {r["id"]: self._guide(r, exams, is_consult) for r in exams}
+        exams = [r for r in exams if guia in (None, of_guide[r["id"]])]
         avisos += [r["aviso"] for r in exams + reports if r.get("aviso")]
         if reports:
             rule = reports[0]
@@ -331,25 +363,40 @@ class MedicalOrderCatalog:
                 regras=[rule["id"]],
             )
 
-        if len({r["cid"] for r in exams}) > 1:
-            avisos.append("Este pedido fica com dois CIDs, um da triagem e um do exame. Confirme se pode ser um pedido só.")
         if any(r.get("area") == "GINECOLOGIA" for r in exams) and not only_gyn:
             avisos.append(_AVISO_GESTANTE)
-        if is_consult and [r["id"] for r in exams] == ["triagem"]:
-            avisos.append("Se a consulta for com coleta de preventivo, inclua a coleta.")
+        if is_consult and only_triage:
+            avisos.append("Se a consulta for com coleta de preventivo, faça também o pedido da coleta.")
+        known = [self.data["guias"].get(r.get("guia", ""), {}).get("codigos", []) for r in exams]
         return result(
             PREPARAR,
             exames=[
                 ExamItem(
                     r["grupo"], r["subgrupo"], None if r["marcar"] == "TODOS" else list(r["marcar"]), r["cid"],
-                    r.get("lista_tem", ""),
+                    r.get("lista_tem", ""), list(r.get("no_pdf", [])),
                 )
                 for r in exams
             ],
             regras=[r["id"] for r in exams],
+            guias=list(dict.fromkeys(of_guide[r["id"]] for r in exams)),
+            codigos=[code for codes in known for code in codes] if all(known) else [],
         )
 
+    def orders(self, appt: dict[str, Any], **options: Any) -> list[OrderPlan]:
+        """Um pedido por guia do convênio.
+
+        Nas guias já autorizadas, a triagem, a coleta e o exame feitos numa consulta estão
+        em guias separadas, cada uma com o seu pedido e um CID só.
+        """
+        whole = self.plan(appt, **options)
+        return [self.plan(appt, **options, guia=g) for g in whole.guias] if len(whole.guias) > 1 else [whole]
+
+    def guide_type(self, plan: OrderPlan) -> str:
+        """Tipo de atendimento da guia separada: o da agenda é o da consulta."""
+        return self.data["guias"].get(plan.guia, {}).get("tipo") or f"Exame: {plan.resumo()}"
+
     def plan_agenda(self, appts: list[dict[str, Any]], *, incluir_particular: bool = False) -> list[OrderPlan]:
+        """Os pedidos do dia, um por guia."""
         plans = [self.plan(a, incluir_particular=incluir_particular) for a in appts]
 
         def key(plan: OrderPlan) -> tuple[str, str]:
@@ -362,7 +409,8 @@ class MedicalOrderCatalog:
         # Paciente com horário próprio de triagem não recebe a triagem de novo pela consulta.
         own = {key(p) for p in plans if p.decisao == PREPARAR and "triagem" in p.regras and own_slot(p)}
         return [
-            self.plan(p.appointment, incluir_particular=incluir_particular, triagem_em_outro_horario=True)
-            if "triagem" in p.regras and not own_slot(p) and key(p) in own else p
-            for p in plans
+            order for p in plans for order in self.orders(
+                p.appointment, incluir_particular=incluir_particular,
+                triagem_em_outro_horario="triagem" in p.regras and not own_slot(p) and key(p) in own,
+            )
         ]

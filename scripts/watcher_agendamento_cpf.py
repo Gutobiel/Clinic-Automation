@@ -199,7 +199,8 @@ async def _run_guide_emission_for_appointment(
     settings.automation_mode = "ASSISTED"
     orch = GuideOrchestrator(settings)
     scan_res = await orch._create_jobs_from_appointments([chosen])
-    jobs_created = scan_res.get("jobs") or []
+    # Só a guia do próprio atendimento: a triagem e a coleta de uma consulta são guias à parte.
+    jobs_created = [j for j in scan_res.get("jobs") or [] if j["igut_appointment_id"] == str(chosen.get("appointment_id"))]
     if jobs_created:
         job_id = jobs_created[0]["id"]
     else:

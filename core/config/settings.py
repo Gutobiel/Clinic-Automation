@@ -18,6 +18,7 @@ class TenantPack(BaseModel):
     procedures_map: dict[str, Any] = Field(default_factory=dict)
     portal_flows: dict[str, Any] = Field(default_factory=dict)
     doctors: list[dict[str, Any]] = Field(default_factory=list)
+    medical_orders: dict[str, Any] = Field(default_factory=dict)
 
 
 class AppSettings(BaseModel):
@@ -151,4 +152,5 @@ def load_tenant_pack(tenant_slug: str) -> TenantPack:
         procedures_map=_read_json("procedures_map.json", {}),
         portal_flows=_read_json("portal_flows.json", {}),
         doctors=_read_json("doctors.json", []),
+        medical_orders=_read_json("medical_orders.json", {}),
     )

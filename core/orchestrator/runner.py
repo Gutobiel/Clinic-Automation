@@ -18,10 +18,12 @@ from core.connectors.igut_web import IgutWebScraper, _build_doc_name
 from core.connectors.maida_gdf import MaidaGdfConnector
 from core.connectors.notifier import ClinicNotifier
 from core.database.store import JobStore
+from core.domain.medical_order_catalog import MedicalOrderCatalog, OrderPlan
 from core.domain.models import GuideJob, GuideJobStatus, PortalExecutionResult, PortalRoute
 from core.orchestrator.router import PortalRouter
 
 logger = logging.getLogger(__name__)
+MAX_OPEN_JOBS = 2000  # cada consulta pode ter até quatro guias; as mais antigas também têm de ser conferidas
 
 
 def _norm(text: str | None) -> str:
@@ -51,6 +53,7 @@ class GuideOrchestrator:
         self.pack = tenant_pack or load_tenant_pack(settings.tenant_slug)
         self.store = store or JobStore(settings.db_path)
         self.router = PortalRouter(self.pack)
+        self.order_catalog = MedicalOrderCatalog(self.pack.medical_orders) if self.pack.medical_orders else None
         self.igut = igut or IgutApiConnector(settings)
         self.drive = drive or GoogleDriveConnector(settings)
         self.notifier = notifier or ClinicNotifier(settings)
@@ -153,6 +156,50 @@ class GuideOrchestrator:
         result["patient_cpf"] = resolved_cpf
         return result
 
+    def _guides(self, appointments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Uma entrada por guia a pedir: a do atendimento e, logo depois, as separadas dele.
+
+        Numa consulta, a triagem, a coleta e o exame têm guia própria (é assim nas guias que a
+        equipe já autorizou). Na separada, o número do atendimento ganha o nome da guia
+        ("123-triagem"), que é também o nome do pedido no Drive.
+        """
+        orders: dict[str, list[OrderPlan]] = {}
+        for plan in self.order_catalog.plan_agenda(appointments) if self.order_catalog else []:
+            orders.setdefault(plan.appointment["appointment_id"], []).append(plan)
+
+        guides: list[dict[str, Any]] = []
+        for appt in appointments:
+            plans = orders.get(appt["appointment_id"], [])
+            separate = [p for p in plans if p.guia]
+            if not separate or self._route(appt) is None:
+                guides.append(appt)
+                continue
+            taken = self.router.separate_codes | {code for p in separate for code in p.codigos}
+            main = {**appt, "explicit_tuss_codes": [c for c in appt.get("explicit_tuss_codes") or [] if c not in taken]}
+            if len(separate) == len(plans) and self._route(main).requires_medical_order_attachment:
+                # "Consulta + coleta": o pedido é da coleta; a guia do atendimento é a da consulta.
+                consults = {p.get("tuss_code") for p in appt.get("procedures") or [] if "CONSULT" in _norm(p.get("name"))}
+                main["explicit_tuss_codes"] = [c for c in main["explicit_tuss_codes"] if c in self.router.consult_codes | consults]
+                main["appointment_type"] = "Consulta"
+            guides.append(main)
+            guides += [
+                {
+                    **appt, "appointment_id": p.chave, "appointment_type": self.order_catalog.guide_type(p),
+                    "explicit_tuss_codes": p.codigos, "procedures": [], "has_multiple_procedures": False,
+                    "guia": p.guia, "igut_parent_id": appt["appointment_id"],
+                }
+                for p in separate
+            ]
+        return guides
+
+    def _route(self, appt: dict[str, Any]) -> PortalRoute | None:
+        return self.router.resolve(
+            insurance_name=appt["insurance"]["name"],
+            specialty=appt["professional"]["specialty"],
+            appointment_type=appt["appointment_type"],
+            explicit_tuss_codes=appt.get("explicit_tuss_codes") or None,
+        )
+
     async def _create_jobs_from_appointments(
         self, appointments: list[dict[str, Any]]
     ) -> dict[str, Any]:
@@ -161,17 +208,12 @@ class GuideOrchestrator:
         skipped_unmapped = 0
         already_existing = 0
 
-        for appt in appointments:
+        for appt in self._guides(appointments):
             insurance_name = appt["insurance"]["name"]
             specialty = appt["professional"]["specialty"]
             appt_type = appt["appointment_type"]
 
-            route = self.router.resolve(
-                insurance_name=insurance_name,
-                specialty=specialty,
-                appointment_type=appt_type,
-                explicit_tuss_codes=appt.get("explicit_tuss_codes") or None,
-            )
+            route = self._route(appt)
             if route is None:
                 if "PARTICULAR" in _norm(insurance_name) or not insurance_name:
                     skipped_particular += 1
@@ -215,6 +257,7 @@ class GuideOrchestrator:
                         "has_multiple_procedures": bool(appt.get("has_multiple_procedures")),
                         "agenda_card_number": str(appt.get("agenda_card_number") or ""),
                         "agenda_card_validity": str(appt.get("agenda_card_validity") or ""),
+                        **({"guia": appt["guia"], "igut_parent_id": appt["igut_parent_id"]} if appt.get("guia") else {}),
                     },
                 )
                 saved, was_created = self.store.upsert_job(candidate)
@@ -261,7 +304,7 @@ class GuideOrchestrator:
         phone_digits = "".join(ch for ch in str(patient.get("phone") or "") if ch.isdigit())
         folder_id = drive_info.get("patient_folder_id")
 
-        candidate_jobs = self.store.list_jobs(tenant_slug=payload.get("tenant_slug") or self.settings.tenant_slug, limit=200)
+        candidate_jobs = self.store.list_jobs(tenant_slug=payload.get("tenant_slug") or self.settings.tenant_slug, limit=MAX_OPEN_JOBS)
         matched_ids: list[str] = []
 
         for job in candidate_jobs:
@@ -1044,7 +1087,8 @@ class GuideOrchestrator:
         try:
             async with scraper:
                 close_result = await scraper.close_guide(
-                    appointment_id=job.igut_appointment_id,
+                    appointment_id=job.metadata.get("igut_parent_id") or job.igut_appointment_id,
+                    separate_guide=job.metadata.get("guia") or "",
                     guide_number=exec_result.guide_number or "",
                     auth_password=exec_result.auth_password or "",
                     validity_date=exec_result.validity_date or "",
@@ -1074,7 +1118,7 @@ class GuideOrchestrator:
         target_url_override: str | None = None,
         headless_override: bool | None = None,
     ) -> dict[str, Any]:
-        pending = self.store.list_jobs(tenant_slug=self.settings.tenant_slug, status=GuideJobStatus.IN_ANALYSIS)
+        pending = self.store.list_jobs(tenant_slug=self.settings.tenant_slug, status=GuideJobStatus.IN_ANALYSIS, limit=MAX_OPEN_JOBS)
         results = []
         for job in pending:
             res = await self.process_job(
@@ -1097,7 +1141,7 @@ class GuideOrchestrator:
         deferred = self.store.list_jobs(
             tenant_slug=self.settings.tenant_slug,
             status=GuideJobStatus.PORTAL_UNSTABLE_DEFERRED,
-            limit=200,
+            limit=MAX_OPEN_JOBS,
         )
         if portal_key:
             deferred = [j for j in deferred if j.portal_key == portal_key]

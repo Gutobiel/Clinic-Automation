@@ -26,6 +26,9 @@ class PortalRouter:
         self.consult_codes = {str(proc_map.get("default_tuss_consulta", "10101012"))} | {
             str(code) for table in proc_map.get("consultas_por_operadora", {}).values() for code in table.values()
         }
+        # Triagem e coleta: numa consulta, cada uma tem a sua guia, e o código não entra na guia da consulta nem na do exame.
+        guides = tenant_pack.medical_orders.get("guias", {}).values()
+        self.separate_codes = {str(code) for guide in guides for code in guide["codigos"]}
 
     def resolve(
         self,

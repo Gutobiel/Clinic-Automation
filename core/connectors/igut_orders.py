@@ -263,6 +263,8 @@ class IgutOrderAssistant:
 
     async def prepare(self, plan: OrderPlan, *, unidade: str) -> dict[str, Any]:
         """Deixa o pedido preenchido na tela, sem salvar. Retorna o que foi conferido."""
+        if len(plan.guias) > 1 or (plan.exames and len(plan.cids) != 1):
+            raise OrderPreparationError("Este atendimento precisa de mais de um pedido, um para cada guia. Prepare um de cada vez.")
         self.patient_notes = []
         try:
             logged = await self._poll(self.logged_doctor)  # o topo da página pode demorar a aparecer
@@ -595,8 +597,6 @@ class IgutOrderAssistant:
         missing = [c for code, c in wanted.items() if code not in found]
         if not missing:
             return text
-        if len(missing) > 1:
-            raise OrderPreparationError(f"O iGUT não trouxe os CIDs {', '.join(missing)}. Confira com o médico.")
         field = await self._visible(self.page.get_by_placeholder("CID-10"), "campo CID-10")
         await field.fill(missing[0])
         return f"CID-10: {missing[0]}" + (f" | Obs: {text}" if text else "")

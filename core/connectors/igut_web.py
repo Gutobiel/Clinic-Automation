@@ -85,6 +85,7 @@ _SEL = {
 }
 
 DEFAULT_CBO = "225250"
+SEPARATE_GUIDE_NOTE = "Falta lançar no iGUT: em Códigos e Guia, na aba da guia de {guia}, o número {numero}. O sistema ainda não faz isso sozinho."
 
 
 class IgutWebScraper:
@@ -222,11 +223,16 @@ class IgutWebScraper:
         pdf_local_path: str | None = None,
         doctor_name: str = "",
         appointment_date_ddmm: str = "",
+        separate_guide: str = "",
     ) -> dict[str, Any]:
         """Fecha a guia no iGUT:
         1. Preenche 'Códigos e Guia'.
         2. Envia o PDF autorizado como arquivo do paciente.
         3. Altera o status da consulta para 'Autorizado'.
+
+        `separate_guide`: guia da triagem, da coleta ou do exame de uma consulta. O status e os
+        campos de 'Códigos e Guia' são os da consulta, então só o PDF é enviado; o número da
+        guia separada tem de ser lançado por uma pessoa, na aba dela.
 
         Retorna dict com as ações realizadas e eventuais erros.
         """
@@ -301,6 +307,16 @@ class IgutWebScraper:
             except Exception:
                 pass
 
+        pdf = {
+            "patient_id": patient_id, "appt_id_str": appt_id_str, "guide_number": guide_number, "pdf_local_path": pdf_local_path,
+            "doctor_name": doctor_name, "appointment_type": appointment_type, "appointment_date_ddmm": appointment_date_ddmm,
+        }
+        if separate_guide:
+            await self._send_pdf(result, **pdf)
+            result["errors"].append(SEPARATE_GUIDE_NOTE.format(guia=separate_guide, numero=guide_number or "da guia"))
+            result["success"] = False
+            return result
+
         # -- 1. Altera status do agendamento para "Autorizado" ------------
         try:
             status_set = await page.evaluate(
@@ -351,54 +367,7 @@ class IgutWebScraper:
             result["errors"].append(msg)
 
         # -- 2. Envia o PDF como arquivo do paciente (Arquivos e Imagens) -
-        if pdf_local_path and Path(pdf_local_path).exists():
-            if not patient_id:
-                msg = f"paciente_id não encontrado para enviar PDF (appt {appt_id_str})."
-                logger.warning(msg)
-                result["errors"].append(msg)
-            else:
-                try:
-                    doc_name = _build_doc_name(
-                        doctor_name=doctor_name,
-                        appointment_type=appointment_type,
-                        appointment_date_ddmm=appointment_date_ddmm,
-                    )
-                    pdf_path_obj = Path(pdf_local_path)
-                    pdf_bytes = pdf_path_obj.read_bytes()
-                    upload_url = f"{self.base_url}/unidades/salvarprontuariospdf/{patient_id}"
-                    resp = await self._context.request.post(
-                        upload_url,
-                        multipart={
-                            "file": {
-                                "name": pdf_path_obj.name,
-                                "mimeType": "application/pdf",
-                                "buffer": pdf_bytes,
-                            },
-                            "prontuariopdfNome": doc_name,
-                            "prontuariopdfValidade": datetime.now().strftime("%Y-%m-%d"),
-                            "prontuariopdfTipo": "DOCUMENTOS",
-                            "prontuariopdfConsultaid": appt_id_str,
-                            "prontuariopdfObs": f"Guia {guide_number} autorizada automaticamente",
-                        },
-                        timeout=30_000,
-                    )
-                    body_text = (await resp.text()).strip()
-                    if resp.ok and body_text == "1":
-                        result["pdf_uploaded"] = True
-                        logger.info(
-                            "iGUT: PDF '%s' enviado para paciente %s (appt %s).",
-                            doc_name,
-                            patient_id,
-                            appt_id_str,
-                        )
-                    else:
-                        msg = f"Upload PDF iGUT retornou status={resp.status} body={body_text[:120]!r}"
-                        logger.warning(msg)
-                        result["errors"].append(msg)
-                except Exception as exc:
-                    msg = f"Erro ao enviar PDF: {exc}"
-                    logger.warning(msg)
-                    result["errors"].append(msg)
+        await self._send_pdf(result, **pdf)
 
         # -- 3. Preenche "Códigos e Guia" (#myModalExamesNovo) ------------
         if guide_number or auth_password:
@@ -465,6 +434,60 @@ class IgutWebScraper:
     # Helpers
     # ------------------------------------------------------------------
 
+    async def _send_pdf(
+        self, result: dict[str, Any], *, patient_id: str, appt_id_str: str, guide_number: str, pdf_local_path: str | None,
+        doctor_name: str, appointment_type: str, appointment_date_ddmm: str,
+    ) -> None:
+        """Envia o PDF autorizado para "Arquivos e Imagens" da paciente."""
+        if pdf_local_path and Path(pdf_local_path).exists():
+            if not patient_id:
+                msg = f"paciente_id não encontrado para enviar PDF (appt {appt_id_str})."
+                logger.warning(msg)
+                result["errors"].append(msg)
+            else:
+                try:
+                    doc_name = _build_doc_name(
+                        doctor_name=doctor_name,
+                        appointment_type=appointment_type,
+                        appointment_date_ddmm=appointment_date_ddmm,
+                    )
+                    pdf_path_obj = Path(pdf_local_path)
+                    pdf_bytes = pdf_path_obj.read_bytes()
+                    upload_url = f"{self.base_url}/unidades/salvarprontuariospdf/{patient_id}"
+                    resp = await self._context.request.post(
+                        upload_url,
+                        multipart={
+                            "file": {
+                                "name": pdf_path_obj.name,
+                                "mimeType": "application/pdf",
+                                "buffer": pdf_bytes,
+                            },
+                            "prontuariopdfNome": doc_name,
+                            "prontuariopdfValidade": datetime.now().strftime("%Y-%m-%d"),
+                            "prontuariopdfTipo": "DOCUMENTOS",
+                            "prontuariopdfConsultaid": appt_id_str,
+                            "prontuariopdfObs": f"Guia {guide_number} autorizada automaticamente",
+                        },
+                        timeout=30_000,
+                    )
+                    body_text = (await resp.text()).strip()
+                    if resp.ok and body_text == "1":
+                        result["pdf_uploaded"] = True
+                        logger.info(
+                            "iGUT: PDF '%s' enviado para paciente %s (appt %s).",
+                            doc_name,
+                            patient_id,
+                            appt_id_str,
+                        )
+                    else:
+                        msg = f"Upload PDF iGUT retornou status={resp.status} body={body_text[:120]!r}"
+                        logger.warning(msg)
+                        result["errors"].append(msg)
+                except Exception as exc:
+                    msg = f"Erro ao enviar PDF: {exc}"
+                    logger.warning(msg)
+                    result["errors"].append(msg)
+
     async def _wait_idle(self) -> None:
         try:
             await self._page.wait_for_load_state("networkidle", timeout=6_000)
@@ -510,6 +533,8 @@ def _build_doc_name(
         prefix = "AUT EXAME"
     elif any(k in appt_norm for k in ("TRIAGEM",)):
         prefix = "AUT TRIAGEM"
+    elif any(k in appt_norm for k in ("COLETA", "PREVENTIVO")):
+        prefix = "AUT COLETA"
     else:
         prefix = "AUT CONSULTA"
 

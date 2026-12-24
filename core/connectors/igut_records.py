@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -38,12 +38,28 @@ _ORDER_ROWS = r"""html => {
         return day ? [link[2], link[1], +day[3], +day[2], +day[1]] : null;
     }).filter(Boolean);
 }"""
+# Dias das consultas já feitas, na aba Atendimentos. Os atendimentos abertos pela aba Emergência, só para fazer pedido, não contam.
+_CONSULT_DAYS = r"""html => {
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    const text = cell => (cell ? cell.textContent : '').replace(/\s+/g, ' ').trim().toUpperCase();
+    for (const table of page.querySelectorAll('table')) {
+        const head = table.rows[0] ? [...table.rows[0].cells].map(text) : [];
+        const day = head.indexOf('DATA'), kind = head.indexOf('TIPO');
+        if (day < 0 || kind < 0 || !head.includes('MEDICO')) continue;
+        return [...table.rows].slice(1).filter(r => text(r.cells[kind]).includes('CONSULT'))
+            .map(r => text(r.cells[day]).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)).filter(Boolean).map(m => [+m[3], +m[2], +m[1]]);
+    }
+    return null;
+}"""
 _CODE_ROWS = """html => {
     const page = new DOMParser().parseFromString(html, 'text/html');
     if (!page.querySelector('#ultimo_seq_pai')) return null;
     const value = name => ((page.querySelector(`[name="${name}"]`) || {}).value || '').trim();
-    return [...page.querySelectorAll('input[name]')].map(e => e.name.match(/^exame(\\d+)$/)).filter(Boolean)
+    const codes = [...page.querySelectorAll('input[name]')].map(e => e.name.match(/^exame(\\d+)$/)).filter(Boolean)
         .map(([, n]) => [value(`exame${n}`), value(`exameDesc${n}`)]).filter(([code]) => code);
+    const linked = [...page.querySelectorAll('a[data-toggle="tab"][href^="#guia"]')]
+        .map(a => (a.getAttribute('onclick') || '').match(/calcularTotaisExames\\((\\d+)\\)/)).filter(Boolean).map(m => m[1]);
+    return {codes, linked};
 }"""
 
 
@@ -90,14 +106,24 @@ class IgutRecords:
             raise OrderPreparationError(f"O nome no iGUT ({rows[0][0]}) é diferente do nome na agenda ({name}).")
         return rows[0][2]
 
-    async def orders(self, plan: OrderPlan, since: date) -> list[SavedOrder]:
-        """Pedidos do mesmo tipo salvos desde `since`, do mais novo para o mais antigo. Os inativados ficam de fora."""
+    async def orders(self, plan: OrderPlan, since: date, *, made_here: bool = False) -> list[SavedOrder]:
+        """Pedidos salvos desde `since`, do mais novo para o mais antigo. Os inativados ficam de fora.
+
+        O exame pode ter sido pedido na aba Exames ou por escrito, na aba Relatorio. Com
+        `made_here`, procura só o pedido que o sistema acabou de preencher.
+        """
         patient = await self.patient_id(plan)
         _, html = await self._get(f"/pacientes/prontuario/{patient}", "o Prontuário")
         off = (await self._json(f"/consultas/inativacoesdopaciente/{patient}", "os documentos inativados")).get("inativados") or {}
-        wanted = "RELATORIOS" if plan.relatorio else "EXAMES"
+        tabs = {"RELATORIOS"} if plan.relatorio else {"EXAMES"} if made_here else {"EXAMES", "RELATORIOS"}
+        if not made_here and (plan.guia in ("triagem", "coleta") or "triagem" in plan.regras):
+            # São de cada consulta: o que foi pedido até o dia da consulta anterior já foi usado nela.
+            days = await self.page.evaluate(_CONSULT_DAYS, html)
+            this = date.fromisoformat(str(plan.appointment["date"])[:10])
+            before = [d for d in (date(*day) for day in days or []) if d < this]
+            since = max([since, *(d + timedelta(days=1) for d in before)]) if days is not None else date.today()
         found = {SavedOrder(kind, number, date(y, m, d)) for kind, number, y, m, d in await self.page.evaluate(_ORDER_ROWS, html)}
-        keep = [o for o in found if o.tipo == wanted and o.data >= since and f"{o.tipo}:{o.numero}" not in off]
+        keep = [o for o in found if o.tipo in tabs and o.data >= since and f"{o.tipo}:{o.numero}" not in off]
         return sorted(keep, key=lambda o: (o.data, int(o.numero)), reverse=True)
 
     async def download(self, order: SavedOrder, plan: OrderPlan, folder: Path) -> Path | None:
@@ -128,12 +154,19 @@ class IgutRecords:
         source = slot if slot.get("numerocarteiraconvenio") else person
         return tuple(str(source.get(k) or "").strip() for k in ("numerocarteiraconvenio", "datavalidade"))
 
-    async def codes(self, appointment_id: str) -> list[tuple[str, str]]:
-        """Código e nome de cada linha de "Códigos e Guia" do atendimento."""
+    async def codes(self, appointment_id: str, *, linked: bool = False) -> list[tuple[str, str]]:
+        """Código e nome de cada linha de "Códigos e Guia" do atendimento e, com `linked`, das guias vinculadas a ele."""
         if not str(appointment_id).isdigit():
             return []
-        _, html = await self._get(f"/consultas/examesnovo/{appointment_id}/CONSULTA", "os códigos do atendimento", method="POST")
-        rows = await self.page.evaluate(_CODE_ROWS, html)
-        if rows is None:
-            raise OrderPreparationError("O iGUT não mostrou os códigos do atendimento.")
+
+        async def guide(number: str) -> dict[str, Any]:
+            _, html = await self._get(f"/consultas/examesnovo/{number}/CONSULTA", "os códigos do atendimento", method="POST")
+            found = await self.page.evaluate(_CODE_ROWS, html)
+            if found is None:
+                raise OrderPreparationError("O iGUT não mostrou os códigos do atendimento.")
+            return found
+
+        main = await guide(str(appointment_id))
+        others = [n for n in dict.fromkeys(main["linked"]) if n != str(appointment_id)] if linked else []
+        rows = main["codes"] + [row for number in others for row in (await guide(number))["codes"]]
         return [(_digits(code), " ".join(name.split())) for code, name in rows if _digits(code)]
