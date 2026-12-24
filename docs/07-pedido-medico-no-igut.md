@@ -142,6 +142,6 @@ O registro local `data/pedidos_assinados.json` guarda os dados do pedido só at�
 **Perguntas para a clínica:**
 
 1. "COMBO" sem a palavra carótidas são mesmo os cinco exames sem as carótidas?
-2. O exame MAPA não existe na lista do iGUT. Qual deve ser pedido?
-3. Obstétrica com doppler junto com transvaginal, no mesmo horário: qual CID usar? No iGUT, a transvaginal comum traz Z01.4 e a obstétrica, Z34.
+2. O exame MAPA não existe na lista do iGUT nem entre os tipos da agenda. O convênio paga sem pedido? Enquanto não houver resposta, continua CONFERIR; o Holter não serve no lugar, porque mede outra coisa.
+3. Obstétrica com doppler junto com transvaginal, no mesmo horário: quais exames marcar? Em dois pedidos já feitos na clínica, foi um pedido só, com CID Z34, mas os exames eram os da morfológica do I trimestre. Como a agenda não diz isso, continua CONFERIR. Obstétrica simples com transvaginal não tem dúvida: um pedido só, Z34.
 4. A triagem da consulta deve virar uma guia separada, com o código da oximetria?
