@@ -156,6 +156,10 @@ class MedicalOrderCatalog:
     def _kind(self, appt: dict[str, Any]) -> str:
         """Tipo do agendamento sem o que a clínica escreve a mais: duração, observação fixa e nome do profissional."""
         text = _text(str(appt.get("appointment_type") or ""))
+        by_code = self.data.get("pelo_codigo") or {}
+        codes = [re.sub(r"\D", "", str(c)) for c in appt.get("igut_codes") or []]
+        if " ".join(text.split()) in by_code.get("tipos", []) and len(codes) == 1 and codes[0] in by_code.get("codigos", {}):
+            text = by_code["codigos"][codes[0]]  # o nome não diz; o código lançado no iGUT diz
         for written, meaning in self.data["expressoes"].items():
             text = text.replace(written, f" {meaning} ")
         # "Transvaginal - Ana Exemplo", na agenda da própria Ana.

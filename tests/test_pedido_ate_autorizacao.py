@@ -1611,13 +1611,16 @@ async def test_do_pedido_aprovado_ate_a_guia_num_comando_so(tela, drive, setting
     igut.guides["777"]["Consultavalidadedasenha"] = "20/12/2099"
     await programa.authorize(browser, settings, "Asa Norte", [plan], renew=True)
     assert "Não pedi outra" in capsys.readouterr().out and fake.calls == []
-    igut.guides["777"]["Consultavalidadedasenha"] = "20/12/2026"
-    igut.guides["777"] = {**igut.guides["777"]}
+    # Guia sem validade, como a de consulta: só a de mais de 60 dias conta como velha.
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "777777", "Consultadataautorizacao": f"{date(2026, 12, 1):%d/%m/%Y}"}
+    await programa.authorize(browser, settings, "Asa Norte", [plan], renew=True)
+    assert "Não pedi outra" in capsys.readouterr().out and fake.calls == []
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "", "Consultadataautorizacao": "21/10/2026", "Consultavalidadedasenha": "20/12/2026"}
     renewed = True
 
     await programa.authorize(browser, settings, "Asa Norte", [plan], renew=renewed)
     said = capsys.readouterr().out
-    assert "venceu em 20/12/2026. Como foi confirmado, peço uma nova" in said
+    assert "é velha (autorizada em 21/10/2026, validade 20/12/2026). Como foi confirmado, peço uma nova" in said
     igut.guides.clear()
     [(name, request, _)] = fake.calls
     [order] = drive.orders(folder).values()

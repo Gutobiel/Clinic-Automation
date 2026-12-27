@@ -17,6 +17,11 @@
   ],
   "unidade_padrao": "Asa Norte",
   "medico": "MARCONDES CARNEIRO LEITE JUNIOR",
+  "pelo_codigo": {
+    "_": "Marcações de nome genérico: o que é feito está no código lançado em Códigos, no iGUT. Só vale se for exatamente este código (visto em 46 de 46 coletas autorizadas).",
+    "tipos": ["PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO"],
+    "codigos": {"41301099": "COLETA DE PREVENTIVO"}
+  },
   "expressoes": {
     "(NO HORARIO NORMAL OU PREESTABELECIDO)": "CONSULTA", "CONSULTA REALIZADA POR ESPECIALISTA CADASTRADO": "CONSULTA",
     "(UTERO, OVARIO, ANEXOS E VAGINA)": "", "(POR FETO)": "",

@@ -26,6 +26,18 @@ def appt(tipo: str, *, esp: str = "Ginecologia e Obstetrícia", conv: str = "Sa�
     }
 
 
+@pytest.mark.parametrize(("codigos", "decisao"), [
+    (["41301099"], PREPARAR), ([], CONFERIR), (["10101012"], CONFERIR), (["41301099", "41401514"], CONFERIR),
+])
+def test_marcacao_generica_vale_pelo_codigo_do_igut(codigos: list[str], decisao: str) -> None:
+    """"Procedimento - Ambulatório" não diz o que é; o código lançado em Códigos, no iGUT, diz."""
+    plan = EM_USO.plan({**appt("Procedimento - Ambulatório", conv="INAS - GDF"), "igut_codes": codigos})
+    assert plan.decisao == decisao
+    if decisao == PREPARAR:
+        # A marcação é a própria coleta: a guia é a dela, como na triagem.
+        assert (plan.exames[0].subgrupo, plan.cids, plan.guias, plan.codigos) == ("COLETA DE PREVENTIVO", ["Z01.4"], [""], ["41301099"])
+
+
 @pytest.mark.parametrize(("tipo", "subgrupo", "cid"), [
     ("Ecografia Morfológica 1º Trimestre", "MORFOLÓGICA DO I TRIMESTRE", "Z34"),
     ("Morfológica do II trimestre", "MORFOLÓGICA DO II TRIMESTRE", "Z34"),

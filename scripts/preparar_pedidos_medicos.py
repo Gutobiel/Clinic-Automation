@@ -58,6 +58,7 @@ from core.domain.medical_order_catalog import (
     order_file_name,
 )
 from core.domain.models import GuideJobStatus
+from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 from core.orchestrator.router import PortalRouter
 from core.orchestrator.runner import GuideOrchestrator
@@ -648,13 +649,18 @@ async def authorize(
                     what = f"a guia nº {known['numero']}" if known["numero"] else "uma guia sem número"
                     dates = ", ".join(f"{label} {known[k]}" for k, label in (("autorizada_em", "autorizada em"), ("validade", "validade")) if known[k])
                     late = ""
+                    day = date.fromisoformat(a["date"][:10])
                     if re.fullmatch(r"\d{2}/\d{2}/\d{4}", known["validade"]):
-                        if datetime.strptime(known["validade"], "%d/%m/%Y").date() < date.fromisoformat(a["date"][:10]):
+                        if datetime.strptime(known["validade"], "%d/%m/%Y").date() < day:
                             late = " Ela vence antes do atendimento: a equipe decide se pede outra."
+                    elif re.fullmatch(r"\d{2}/\d{2}/\d{4}", known["autorizada_em"]):
+                        # Guia sem validade (a de consulta): a de exame do GDF vale 60 dias; mais velha que isso é de outra marcação.
+                        if (day - datetime.strptime(known["autorizada_em"], "%d/%m/%Y").date()).days > 60:
+                            late = " Ela foi autorizada há mais de 60 dias do atendimento: a equipe decide se pede outra."
                     if not (renew and late):
                         print(f"  O iGUT já tem {what} neste atendimento{f' ({dates})' if dates else ''}. Não pedi outra.{late}")
                         continue
-                    print(f"  A guia que estava no iGUT venceu em {known['validade']}. Como foi confirmado, peço uma nova.")
+                    print(f"  A guia que estava no iGUT é velha ({dates}). Como foi confirmado, peço uma nova.")
             made = (await orch.process_job(job.id, headless_override=not visible))["job"]
             number = f"nº {made['guide_number']}" if made["guide_number"] else "ainda sem número"
             if made["status"] in finished:
@@ -701,6 +707,27 @@ def parse_day(text: str) -> str:
     raise argparse.ArgumentTypeError("escreva a data como DD/MM/AAAA")
 
 
+async def read_codes(catalog: MedicalOrderCatalog, appts: list[dict[str, Any]]) -> None:
+    """Marcações de nome genérico ("Procedimento - Ambulatório"): o código em Códigos, no iGUT, diz o que é.
+
+    Só lê, e só com o iGUT aberto no Chrome deste programa. Sem ele, essas marcações ficam em CONFERIR.
+    """
+    generic = set((catalog.data.get("pelo_codigo") or {}).get("tipos", []))
+    todo = [a for a in appts if " ".join(normalize_text(a.get("appointment_type")).split()) in generic]
+    if not todo or not cdp_ready():
+        return
+    async with async_playwright() as pw:
+        browser = await pw.chromium.connect_over_cdp(f"http://localhost:{DEBUG_PORT}")
+        page = next((p for p in browser.contexts[0].pages if "igut" in p.url), None)
+        if page is None:
+            return
+        for appt in todo:
+            try:
+                appt["igut_codes"] = [code for code, _ in await IgutRecords(page).codes(str(appt["appointment_id"]))]
+            except (OrderPreparationError, PlaywrightError):
+                continue
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Prepara pedidos médicos no iGUT (o médico assina ou aprova a lista do dia).")
     parser.add_argument(
@@ -742,6 +769,7 @@ async def main() -> None:
         appts = [a for a in appts if str(a["appointment_id"]) == args.atendimento]
         if not appts:
             raise SystemExit(f"O atendimento {args.atendimento} não está na agenda de {date.fromisoformat(args.data):%d/%m/%Y}.")
+    await read_codes(catalog, appts)
     plans = catalog.plan_agenda(appts, incluir_particular=args.incluir_particular)
     print(f"Agenda de {date.fromisoformat(args.data):%d/%m/%Y}: {len(appts)} atendimento(s).")
     done = load_done()
