@@ -661,7 +661,7 @@ async def authorize(
                         print(f"  O iGUT já tem {what} neste atendimento{f' ({dates})' if dates else ''}. Não pedi outra.{late}")
                         continue
                     print(f"  A guia que estava no iGUT é velha ({dates}). Como foi confirmado, peço uma nova.")
-            made = (await orch.process_job(job.id, headless_override=not visible))["job"]
+            [made] = await orch.process_jobs([job.id], headless_override=not visible)  # um erro aqui não para a lista
             number = f"nº {made['guide_number']}" if made["guide_number"] else "ainda sem número"
             if made["status"] in finished:
                 print(f"  GUIA AUTORIZADA: {number} | senha {made['auth_password'] or '-'} | validade {made['validity_date'] or '-'}")
@@ -673,6 +673,77 @@ async def authorize(
                 print(f"  NEGADA: {made['denial_reason']}")
             else:
                 print(f"  PRECISA DE ALGUÉM: {made['denial_reason'] or 'a guia não foi concluída.'}")
+
+
+# ---------------------------------------------------------------------- simulação do dia
+
+
+async def simulate(browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> dict[str, int]:
+    """O que o programa faria com cada atendimento do dia. Só lê: nada é salvo no iGUT nem enviado ao convênio."""
+    page = await igut_page(browser, settings, refuse)
+    records = IgutRecords(page)
+    router = PortalRouter(load_tenant_pack(settings.tenant_slug))
+    orch = GuideOrchestrator(settings)
+    groups: dict[str, list[str]] = {}
+    for plan in plans:
+        a = plan.appointment
+        head = f"{a.get('time', '')} {a['patient']['name']} | {a['appointment_type']}{GUIAS[plan.guia]} | {a['insurance']['name']}"
+
+        def put(group: str, why_: str) -> None:
+            groups.setdefault(group, []).append(f"{head}\n    {why_}")
+
+        if plan.decisao == CONFERIR:
+            put("PARA UMA PESSOA", plan.motivo)
+            continue
+        route = router.resolve(a["insurance"]["name"], a["professional"].get("specialty") or "", a["appointment_type"], a.get("explicit_tuss_codes"))
+        if route is None:
+            put("SEM AUTORIZAÇÃO", "O convênio não tem portal no sistema.")
+            continue
+        try:
+            if not plan.guia:
+                known = await records.guide(str(a["appointment_id"]))
+                if known["numero"] or known["autorizada_em"]:
+                    day = date.fromisoformat(a["date"][:10])
+                    valid = known["validade"]
+                    old = bool(re.fullmatch(r"\d{2}/\d{2}/\d{4}", valid) and datetime.strptime(valid, "%d/%m/%Y").date() < day)
+                    put("GUIA VENCIDA" if old else "JÁ TEM GUIA", f"Guia {known['numero'] or 'sem número'} de {known['autorizada_em'] or '?'}"
+                        + (f", válida até {valid}" if valid else "") + (". A equipe confirma se pede outra." if old else ". Não pede outra."))
+                    continue
+            todo: list[str] = []
+            if plan.decisao == PREPARAR:
+                codes = plan.codigos or [code for code, _ in await records.codes(str(a["appointment_id"]))]
+                if not codes:
+                    put("PARA UMA PESSOA", f"{plan.resumo()}: sem o código do exame em Códigos, no iGUT.")
+                    continue
+                if len(codes) > route.max_items_per_guide:
+                    put("PARA UMA PESSOA", f"São {len(codes)} códigos, e {route.display_name} aceita até {route.max_items_per_guide} por guia.")
+                    continue
+                made = await records.orders(plan, date.today() - timedelta(days=ORDER_MAX_AGE_DAYS))
+                todo.append("usa o pedido que já existe" if made else f"faz o pedido ({plan.resumo()}, CID {', '.join(plan.cids)})")
+                todo.append(f"pede a guia com o código {', '.join(codes)}")
+            else:
+                todo.append(f"pede a guia {', '.join(route.procedure_codes) or 'da consulta'}, sem pedido médico")
+            card = await records.card(plan)
+            if not card[0]:
+                todo.append("FALTA a carteirinha no agendamento e no cadastro")
+            # O Saúde Caixa e o Benner Conecta abrem pelo portal da AMHP, com o login dela.
+            login = orch._portal_credentials(route.portal_key)["username"] or (
+                route.portal_key in ("saude_caixa", "benner_conecta_amhp") and orch._portal_credentials("amhp")["username"]
+            )
+            if not login:
+                put("SEM LOGIN DO PORTAL", f"{route.display_name}: falta o login no arquivo .env. Faria: {'; '.join(todo)}.")
+                continue
+            put("O PROGRAMA FARIA", "; ".join(todo) + ".")
+        except (OrderPreparationError, PlaywrightError) as exc:
+            put("PARA UMA PESSOA", why(exc))
+    for title in ("O PROGRAMA FARIA", "GUIA VENCIDA", "JÁ TEM GUIA", "SEM LOGIN DO PORTAL", "PARA UMA PESSOA", "SEM AUTORIZAÇÃO"):
+        if groups.get(title):
+            print(f"\n=== {title}: {len(groups[title])} ===")
+            for line in groups[title]:
+                print(f"- {line}")
+    counts = {k: len(v) for k, v in groups.items()}
+    print("\nSIMULAÇÃO: nada foi salvo nem enviado. " + " | ".join(f"{k}: {v}" for k, v in counts.items()))
+    return counts
 
 
 async def prepare_all(settings: AppSettings, unidade: str, plans: list[OrderPlan], run: Callable[..., Awaitable[Any]]) -> None:
@@ -743,6 +814,7 @@ async def main() -> None:
     parser.add_argument("--atendimento", default="", help="Só este atendimento (número do agendamento no iGUT).")
     parser.add_argument("--autorizar", action="store_true", help="Depois do pedido no Drive, pede a guia ao convênio.")
     parser.add_argument("--mostrar-portal", action="store_true", help="Mostra a janela do portal do convênio enquanto trabalha.")
+    parser.add_argument("--simular", action="store_true", help="Mostra o que faria com cada atendimento do dia, só lendo. Nada é gravado.")
     parser.add_argument(
         "--pedir-nova-guia", action="store_true", help="Com --atendimento: a guia do iGUT venceu antes do atendimento e a equipe confirmou que precisa de outra."
     )
@@ -773,6 +845,11 @@ async def main() -> None:
     plans = catalog.plan_agenda(appts, incluir_particular=args.incluir_particular)
     print(f"Agenda de {date.fromisoformat(args.data):%d/%m/%Y}: {len(appts)} atendimento(s).")
     done = load_done()
+    if args.simular:
+        wanted = [p for p in plans if "PARTICULAR" not in normalize_text(p.appointment["insurance"]["name"]) or args.incluir_particular]
+        print(f"Particulares, sem autorização: {len(plans) - len(wanted)}.")
+        await prepare_all(settings, catalog.data["unidade_padrao"], wanted, simulate)
+        return
     show(plans, done, PortalRouter(load_tenant_pack(settings.tenant_slug)))
     waiting = [
         p for p in waiting_pdf(done)

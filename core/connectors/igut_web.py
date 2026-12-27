@@ -281,8 +281,14 @@ class IgutWebScraper:
 
         # -- 0. Abre o agendamento oficial na SPA (consultasAgendadas) ----
         try:
+            # Limpa o que ficou na tela: se o mesmo atendimento já foi aberto, os dados velhos passariam por novos.
             await page.evaluate(
-                "(id) => { if (typeof consultasAgendadas === 'function') consultasAgendadas(id); }",
+                """(id) => {
+                    for (const sel of ['#consultaIdPacienteAgendado', '#idPacienteAgendado']) { const e = document.querySelector(sel); if (e) e.value = ''; }
+                    const status = document.querySelector('#consultaestadoavulsoPacienteAgendado');
+                    if (status) status.innerHTML = '';
+                    if (typeof consultasAgendadas === 'function') consultasAgendadas(id);
+                }""",
                 int(appt_id_str) if appt_id_str.isdigit() else appt_id_str,
             )
             # Aguarda o formulário #formPacienteAgendado carregar os dados reais do agendamento
@@ -293,7 +299,7 @@ class IgutWebScraper:
                         const pid = (document.querySelector('#idPacienteAgendado')?.value || '').trim();
                         const sel = document.querySelector('#consultaestadoavulsoPacienteAgendado');
                         const opts = sel ? sel.options.length : 0;
-                        return {cid, pid, opts, ok: cid === String(expectedId) && pid !== ''};
+                        return {cid, pid, opts, ok: cid === String(expectedId) && pid !== '' && opts > 1};
                     }""",
                     appt_id_str,
                 )

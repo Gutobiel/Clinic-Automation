@@ -95,6 +95,28 @@ def _exam_lines(text: str) -> set[str]:
     return {_flat(re.sub(r"^[\s\d.)–-]+|[\s\d()x–-]+$", "", line)) for line in lines}
 
 
+def order_of_other_patient(path: Path, name: str, cpf: str) -> str:
+    """Na hora de anexar ao convênio: o motivo para não enviar, ou "" se o PDF é desta paciente.
+
+    O pedido pode ter caído na pasta errada (WhatsApp, CRM). PDF que é só imagem não dá para ler e segue.
+    """
+    try:
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(path).pages)
+    except Exception:  # o leitor levanta erros de vários tipos em arquivo incompleto
+        return "O PDF do pedido não abriu."
+    words, flat, cpf = _words(text), _flat(text), re.sub(r"\D", "", cpf or "")
+    if not flat:
+        return ""
+    name = _words(name or "")
+    own = (name and (f" {name} " in f" {words} " or name.replace(" ", "") in flat)) or (cpf and cpf in flat)
+    if not own:
+        return f"O pedido no Drive não traz o nome nem o CPF de {name.title() or 'paciente'}: pode ser de outra pessoa."
+    others = {re.sub(r"\D", "", c) for c in re.findall(r"\d{3}\.\d{3}\.\d{3}-\d{2}", text)} - set(_signers(path.read_bytes()).values())
+    if cpf and others and cpf not in others:
+        return "O pedido no Drive traz o CPF de outra pessoa."
+    return ""
+
+
 def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_doctor: str = "") -> PdfCheck:
     """Confere se o PDF é o pedido desta paciente, assinado pelo médico certo no dia certo.
 

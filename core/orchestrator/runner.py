@@ -14,6 +14,7 @@ from core.config.settings import AppSettings, TenantPack, load_tenant_pack
 from core.connectors.benner_wes import DEFAULT_AMHP_URL, BennerWesConnector
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
+from core.connectors.igut_order_pdf import order_of_other_patient
 from core.connectors.igut_web import IgutWebScraper, _build_doc_name
 from core.connectors.maida_gdf import MaidaGdfConnector, SpSadtRequest
 from core.connectors.notifier import ClinicNotifier
@@ -485,6 +486,10 @@ class GuideOrchestrator:
             dest = Path(self.settings.downloads_dir) / f"pedido_{job.id}.pdf"
             await self.drive.download_file(audit.medical_order_file_id, dest)
             medical_order_local_path = str(dest)
+        # O pedido pode ter caído na pasta errada: o PDF anexado tem de ser desta paciente.
+        wrong_order = ""
+        if route.requires_medical_order_attachment and not following and medical_order_local_path and Path(medical_order_local_path).is_file():
+            wrong_order = order_of_other_patient(Path(medical_order_local_path), job.patient_name, job.patient_cpf)
 
         # 4. Execução via Conector Determinístico ou Agente IA (com Circuit Breaker por portal)
         if not bypass_circuit_breaker:
@@ -529,7 +534,9 @@ class GuideOrchestrator:
         cannot_send = ""
         order: SpSadtRequest | None = None
         if route.requires_medical_order_attachment and not guide_exists and not following:
-            if len(job.procedure_codes) > route.max_items_per_guide:
+            if wrong_order:
+                cannot_send = wrong_order
+            elif len(job.procedure_codes) > route.max_items_per_guide:
                 cannot_send = (
                     f"São {len(job.procedure_codes)} códigos, e {route.display_name} aceita até "
                     f"{route.max_items_per_guide} por guia. Divida os códigos em dois atendimentos."
@@ -1178,6 +1185,21 @@ class GuideOrchestrator:
         )
         return close_result
 
+    async def process_jobs(self, job_ids: list[str], **options: Any) -> list[dict[str, Any]]:
+        """Um atendimento depois do outro. Um erro inesperado vira pendência daquele atendimento, e os outros seguem."""
+        done: list[dict[str, Any]] = []
+        for job_id in job_ids:
+            try:
+                done.append((await self.process_job(job_id, **options))["job"])
+            except Exception as exc:  # KeyboardInterrupt não entra aqui: fechar o programa para tudo
+                logger.exception("Atendimento %s parou com erro", job_id)
+                text = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+                reason = f"O programa parou neste atendimento ({text}). Nada mais foi feito nele; os outros seguiram."
+                job = self.store.update_job(job_id, status=GuideJobStatus.AWAITING_HUMAN_2FA, denial_reason=reason)
+                self.store.record_event(job_id, "JOB_ERROR", reason)
+                done.append(job.model_dump() if job else {"id": job_id, "status": GuideJobStatus.AWAITING_HUMAN_2FA, "denial_reason": reason})
+        return done
+
     async def recheck_in_analysis_jobs(
         self,
         *,
@@ -1185,14 +1207,8 @@ class GuideOrchestrator:
         headless_override: bool | None = None,
     ) -> dict[str, Any]:
         pending = self.store.list_jobs(tenant_slug=self.settings.tenant_slug, status=GuideJobStatus.IN_ANALYSIS, limit=MAX_OPEN_JOBS)
-        results = []
-        for job in pending:
-            res = await self.process_job(
-                job.id,
-                target_url_override=target_url_override,
-                headless_override=headless_override,
-            )
-            results.append({"job_id": job.id, "new_status": res["job"]["status"]})
+        made = await self.process_jobs([job.id for job in pending], target_url_override=target_url_override, headless_override=headless_override)
+        results = [{"job_id": job.id, "new_status": res["status"]} for job, res in zip(pending, made)]
         return {"checked": len(results), "results": results}
 
     async def retry_deferred_portal_jobs(

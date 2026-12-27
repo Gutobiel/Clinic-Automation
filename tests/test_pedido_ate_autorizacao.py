@@ -49,6 +49,7 @@ from core.orchestrator.router import PortalRouter
 from core.orchestrator.runner import GuideOrchestrator
 from scripts import demo_interativa_convenio as atalho1
 from scripts import preparar_pedidos_medicos as programa
+from scripts.watcher_agendamento_cpf import normalize_cpf_digits
 
 HOJE = date.today()
 CPF = "52998224725"
@@ -996,10 +997,12 @@ TELA_DA_AGENDA = """<!doctype html><title>agenda</title>
 <script>
 const el = id => document.getElementById(id); let guia = '';
 const manda = (url, dados) => fetch(url, {method: 'POST', body: new URLSearchParams(dados)});
-async function consultasAgendadas(id) {  // como no iGUT: limpa o formulário e preenche tudo de uma vez quando chega a resposta
- el('consultaIdPacienteAgendado').value = el('idPacienteAgendado').value = '';
+async function consultasAgendadas(id) {  // como no iGUT: o reset do formulário não limpa os campos escondidos, e a resposta chega depois
+ const s = el('consultaestadoavulsoPacienteAgendado'); s.innerHTML = '<option value=" ">STATUS</option>'; s.value = ' ';
+ await new Promise(r => setTimeout(r, 300));
  const dono = await (await fetch('/dono/' + id)).text(), j = await (await fetch('/consultas/agendada/' + id)).json();
- el('consultaestadoavulsoPacienteAgendado').value = ((j.Consulta || {}).consultaestadoavulso_id) || '1'; el('idPacienteAgendado').value = dono; el('consultaIdPacienteAgendado').value = id; }
+ s.innerHTML = '<option value=" ">STATUS</option><option value=1>Agendado</option><option value=7>Autorizado</option>';
+ s.value = ((j.Consulta || {}).consultaestadoavulso_id) || ' '; el('idPacienteAgendado').value = dono; el('consultaIdPacienteAgendado').value = id; }
 async function salvarPacienteAgendado() { const id = el('consultaIdPacienteAgendado').value;
  const r = await (await manda('/consultas/editagendada/' + id, {estado: el('consultaestadoavulsoPacienteAgendado').value})).text();
  if (r === 'OUTROSAGENDAMENTOS') {  // como no iGUT: a pergunta aparece depois de salvar
@@ -1714,6 +1717,41 @@ async def test_guia_negada_guarda_o_numero(gdf) -> None:
     assert [c[0] for c in fake.calls] == ["com pedido", "acompanha"]  # negada: não pede de novo sozinho
 
 
+async def test_simulacao_do_dia_so_le_e_diz_o_que_faria(tela, settings, igut, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    monkeypatch.delenv("PORTAL_SAUDE_CAIXA_USER", raising=False)
+    monkeypatch.delenv("SAUDE_CAIXA_USER", raising=False)
+    monkeypatch.delenv("PORTAL_AMHP_USER", raising=False)
+    monkeypatch.delenv("AMHP_USER", raising=False)
+    person = {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}
+    plans = []
+    for aid, tipo, conv in (("777", "Triagem", "GDF Saúde"), ("778", "Triagem", "GDF Saúde"), ("779", "US Transvaginal", "GDF Saúde"),
+                            ("780", "US Transvaginal", "Saúde Caixa"), ("781", "Consulta - 20 min", "GDF Saúde"), ("782", "Holter 24h", "GDF Saúde")):
+        [plan] = EM_USO.orders(horario(tipo, aid=aid, conv=conv, esp="Ginecologista"))
+        plans.append(plan)
+        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901" if aid != "778" else ""}, "Paciente": person}
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultadataautorizacao": "20/12/2026", "Consultavalidadedasenha": "18/02/2027"}
+    igut.guides["781"] = {"ConsultaGuiaOperadora": "", "Consultadataautorizacao": "21/10/2026", "Consultavalidadedasenha": "20/12/2026"}
+    igut.codes["780"] = [("40901300", "US - Transvaginal")]
+    plans.append(CAT.plan({**horario("Exame qualquer", aid="783", conv="GDF Saúde")}))
+    [combo] = EM_USO.orders(horario("COMBO", aid="784", conv="GDF Saúde"))
+    igut.slots["784"] = igut.slots["777"]
+    igut.codes["784"] = [(c, "x") for c in ("40901122", "40901203", "40901114", "40901211", "40901386")]
+    plans.append(combo)
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    counts = await programa.simulate(browser, settings, "Asa Norte", plans)
+    said = capsys.readouterr().out
+    assert counts == {"JÁ TEM GUIA": 1, "O PROGRAMA FARIA": 1, "PARA UMA PESSOA": 4, "SEM LOGIN DO PORTAL": 1, "GUIA VENCIDA": 1}, (counts, said)
+    assert "Guia 555 de 20/12/2026, válida até 18/02/2027. Não pede outra." in said
+    assert "faz o pedido (Ecografia > SEM CATEGORIA > TRIAGEM, OXIMETRIA NÃO INVASIVA, CID R06.0); pede a guia com o código 41401514; FALTA a carteirinha" in said
+    assert "sem o código do exame em Códigos" in said and "Saúde Caixa (CEF): falta o login" in said
+    assert "SIMULAÇÃO: nada foi salvo nem enviado." in said and "São 5 códigos, e INAS — GDF Saúde aceita até 4 por guia." in said
+    # O Saúde Caixa entra com o login da AMHP.
+    monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
+    assert await programa.simulate(browser, settings, "Asa Norte", [plans[3]]) == {"O PROGRAMA FARIA": 1}
+    assert igut.sent == [] and igut.finished == 0 and igut.status == {} and igut.uploads == []  # nada foi gravado
+
+
 async def test_sem_internet_avisa_e_segue(settings, respostas, capsys) -> None:
     async def offline(url: str) -> None:
         raise PlaywrightError("net::ERR_INTERNET_DISCONNECTED")
@@ -1827,3 +1865,139 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
     fake.igut_api_pass = ""
     with pytest.raises(SystemExit, match="copie o arquivo .env"):
         await run_program()
+
+
+# ---------------------------------------------------------------------- bateria: muitos atendimentos seguidos
+
+
+def valid_cpf(n: int) -> str:
+    base = [int(c) for c in f"{n:09d}"]
+    for size in (9, 10):
+        total = sum(d * w for d, w in zip(base, range(size + 1, 1, -1)))
+        base.append(0 if total % 11 < 2 else 11 - total % 11)
+    s = "".join(map(str, base))
+    return f"{s[:3]}.{s[3:6]}.{s[6:9]}-{s[9:]}"
+
+
+NOMES = ("ALFA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL", "INDIA", "JULIETT", "KILO", "LIMA", "MIKE",
+         "NOVEMBER", "OSCAR", "PAPA", "QUEBEC", "ROMEO", "SIERRA", "TANGO", "UNIFORM", "VICTOR", "WHISKEY", "XRAY")
+
+
+async def test_bateria_de_24_atendimentos_seguidos_sem_misturar(drive, settings, monkeypatch, tmp_path) -> None:
+    """24 pacientes fictícias, em sequência: cada guia leva só o pedido, a carteirinha e o nome da própria paciente;
+    um erro no meio não para as outras; rodar tudo de novo não pede nenhuma guia a mais."""
+    people = [
+        {"i": i, "name": f"PACIENTE BATERIA {NOMES[i]}", "cpf": valid_cpf(123456000 + i), "card": f"00450123456790{i:02d}", "aid": str(5000 + i)}
+        for i in range(24)
+    ]
+    kind = {i: "ok" for i in range(10)} | {i: "consulta" for i in range(10, 14)} | {14: "sem_pedido", 15: "sem_pedido"}
+    kind |= {16: "pedido_de_outra", 17: "pedido_de_outra", 18: "sem_portal", 19: "ok", 20: "analise", 21: "analise", 22: "ok", 23: "cai"}
+    by_cpf = {normalize_cpf_digits(p["cpf"]): p for p in people}
+    asked: list[tuple[str, dict]] = []
+    closed: list[tuple[str, str]] = []
+
+    class Gdf:
+        def __call__(self, **_):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        def answer(self, cpf: str, sent) -> dict:
+            p = by_cpf[normalize_cpf_digits(cpf)]
+            if kind[p["i"]] == "cai":
+                return {"status": "FAILED", "portal_unstable": True, "errors": ["O portal caiu."]}
+            sent()
+            number = f"1330{p['i']:04d}"
+            pdf = tmp_path / f"guia_{number}.pdf"
+            pdf.write_bytes(f"%PDF-guia {number} {p['card']}".encode())
+            status = "IN_ANALYSIS" if kind[p["i"]] == "analise" else "AUTHORIZED"
+            return {"status": status, "guide_number": number, "auth_password": number, "validity_date": "25/02/2027", "pdf_path": str(pdf)}
+
+        async def authorize_with_order(self, request, rules, *, sent) -> dict:
+            asked.append(("com pedido", {"cpf": request.patient_cpf, "card": request.card_number, "name": request.patient_name,
+                                         "pdf": request.order_pdf.read_bytes(), "codes": request.codes}))
+            return self.answer(request.patient_cpf, sent)
+
+        async def authorize_consultation(self, *, sent, **call) -> dict:
+            asked.append(("consulta", {"cpf": call["patient_cpf"], "card": call["card_number"], "name": call["patient_name"]}))
+            return self.answer(call["patient_cpf"], sent)
+
+        async def fetch_guide(self, number, **call) -> dict:
+            asked.append(("acompanha", {"number": number, "card": call["card_number"]}))
+            return {"status": "IN_ANALYSIS", "guide_number": number}
+
+    async def close(self, job, result, **_) -> dict:
+        closed.append((job.igut_appointment_id, result.guide_number))
+        return {"success": True, "errors": [], "pdf_uploaded": True}
+
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", Gdf())
+    monkeypatch.setattr(GuideOrchestrator, "igut_close_guide", close)
+    settings.openai_api_key = settings.gemini_api_key = ""
+    orch = GuideOrchestrator(settings, browser_agent=FakePortal())
+
+    pdfs: dict[str, bytes] = {}
+    for p in people:
+        folder = drive.patient(f"{p['name']} - {normalize_cpf_digits(p['cpf'])}", {"documentos": []})
+        if kind[p["i"]] in ("ok", "pedido_de_outra", "cai", "analise"):
+            owner = people[0] if kind[p["i"]] == "pedido_de_outra" else p
+            lines = ["CLÍNICA NOVA GESTA - PEDIDO DE EXAME", f"Paciente: {owner['name']}   CPF: {owner['cpf']}", "TRIAGEM",
+                     "OXIMETRIA NÃO INVASIVA", "Obs: CID: R06.0", f"Brasília, {HOJE:%d/%m/%Y}"]
+            data = order_pdf(lines)
+            pdfs[p["aid"]] = data
+            sub = drive.add("03_Pedidos_Medicos", folder)
+            file_id = drive.add(order_file_name(HOJE, p["aid"]), sub, data)
+            fields = {"codigos_tuss": ["41401514"], "medico": MARCONDES, "cids": ["R06.0"], "data_pedido": HOJE.isoformat()}
+            document = {"categoria": "pedido_medico", "drive_file_id": file_id, "ocr_campos": fields}
+            drive.inside(folder)["ficha_paciente.json"]["data"] = json.dumps({"documentos": [document]}).encode()
+        consult = kind[p["i"]] == "consulta"
+        changes = {
+            "id": f"b{p['i']}", "igut_appointment_id": p["aid"], "patient_name": p["name"], "patient_cpf": p["cpf"], "card_number": p["card"],
+            "insurance_name": "STJ" if kind[p["i"]] == "sem_portal" else "INAS - GDF", "specialty": "Ginecologista",
+            "appointment_type": "Consulta" if consult else "TRIAGEM", "procedure_codes": [], **ANA,
+        }
+        orch.store.upsert_job(job(**changes))
+    await orch.process_jobs([f"b{p['i']}" for p in people])  # um de cada vez, como o programa faz
+
+    results = {p["aid"]: orch.store.get_job(f"b{p['i']}") for p in people}
+    # Cada pedido enviado é o da própria paciente: mesmo PDF, carteirinha, CPF e nome.
+    sent = [call for name, call in asked if name in ("com pedido", "consulta")]
+    assert len(sent) == 12 + 4 + 2 + 1, {p["i"]: (kind[p["i"]], results[p["aid"]].status.value) for p in people}  # ok, consultas, análise, cai; nunca sem pedido, pedido trocado ou sem portal
+    for call in sent:
+        p = by_cpf[normalize_cpf_digits(call["cpf"])]
+        assert (call["card"], call["name"]) == (p["card"], p["name"])
+        if "pdf" in call:
+            assert call["pdf"] == pdfs[p["aid"]] and kind[p["i"]] != "pedido_de_outra"
+    statuses = {aid: (r.status, r.guide_number) for aid, r in results.items()}
+    for p in people:
+        k, (status, number) = kind[p["i"]], statuses[p["aid"]]
+        if k in ("ok", "consulta"):
+            assert (status, number) == (GuideJobStatus.AUTHORIZED, f"1330{p['i']:04d}"), (p["i"], status, results[p["aid"]].denial_reason)
+        elif k == "analise":
+            assert status == GuideJobStatus.IN_ANALYSIS
+        elif k == "sem_pedido":
+            assert status == GuideJobStatus.BLOCKED_MISSING_DOCS, (p["i"], status)
+        elif k == "pedido_de_outra":
+            reason = results[p["aid"]].denial_reason or ""
+            assert status == GuideJobStatus.AWAITING_HUMAN_2FA and "não traz o nome nem o CPF" in reason and "Nada foi enviado" in reason, (p["i"], status, reason)
+        else:
+            assert status not in (GuideJobStatus.AUTHORIZED, GuideJobStatus.IN_ANALYSIS), (p["i"], status)
+    # A guia de cada uma foi para o iGUT no atendimento dela e para a pasta dela no Drive.
+    assert sorted(closed) == sorted((p["aid"], f"1330{p['i']:04d}") for p in people if kind[p["i"]] in ("ok", "consulta"))
+    for p in people:
+        folder = next(i["id"] for i in drive.items.values() if i["name"].endswith(normalize_cpf_digits(p["cpf"])) and i["data"] is None)
+        guides = drive.inside(folder).get("06_Guias_Autorizadas")
+        kept = [g["data"] for g in drive.inside(guides["id"]).values()] if guides else []
+        assert kept == ([f"%PDF-guia 1330{p['i']:04d} {p['card']}".encode()] if kind[p["i"]] in ("ok", "consulta") else []), p["i"]
+
+    # O portal que caiu fica pausado e o resto espera; depois da pausa, tudo de novo: nenhuma guia a mais.
+    assert results[people[23]["aid"]].status == GuideJobStatus.PORTAL_UNSTABLE_DEFERRED
+    orch.store.close_portal_breaker("nova-gesta", "gdf_saude")
+    asked.clear()
+    await orch.process_jobs([f"b{p['i']}" for p in people])
+    again = [call["cpf"] for name, call in asked if name in ("com pedido", "consulta")]
+    assert again == [people[23]["cpf"]]  # só a que nunca chegou ao convênio
+    assert {"13300020", "13300021"} <= {call["number"] for name, call in asked if name == "acompanha"}

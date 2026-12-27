@@ -929,24 +929,16 @@ class MaidaGdfConnector:
         cid: str,
         requester_doctor: str = DEFAULT_REQUESTER_DOCTOR,
     ) -> None:
-        # 1. Contratado solicitante
-        req_terms = [requester_doctor, DEFAULT_REQUESTER_CRM]
-        await self._select_maida_dropdown(
-            "Profissional solicitante",
-            occurrence=0,
-            search_terms=req_terms,
-            preferred_tokens=[_norm(requester_doctor), DEFAULT_REQUESTER_CRM],
-            required=False,
-            fallback_first=True,
+        # 1. Contratado solicitante: só o médico certo e só o CBO exato, como na guia com pedido.
+        # Antes pegava o primeiro da lista quando não achava, e deixava o CBO vazio se a lista ainda não tinha chegado.
+        crm = DEFAULT_REQUESTER_CRM if _norm(requester_doctor) == _norm(DEFAULT_REQUESTER_DOCTOR) else ""
+        await self._choose(
+            "Profissional solicitante", requester_doctor,
+            lambda option: gdf_professional_matches(option, requester_doctor) and _digits(crm) in ("", _digits(option.partition(" - ")[0])),
+            searches=[t for t in dict.fromkeys([_digits(crm), *build_gdf_doctor_search_terms(_doctor(requester_doctor))]) if t],
         )
-        await self._select_maida_dropdown(
-            "Código CBO",
-            occurrence=0,
-            search_terms=None,
-            preferred_tokens=["999999", _norm(cbo or DEFAULT_CBO)],
-            required=False,
-            fallback_first=True,
-        )
+        await asyncio.sleep(1)  # a lista de CBO depende do profissional
+        await self._choose("Código CBO", "999999", lambda option: _norm(option.partition(" - ")[0]) == "999999")
 
         # 2. Contratado executante
         # O primeiro nome do médico é obrigatório para evitar colisão de CRM entre estados
@@ -1113,6 +1105,17 @@ class MaidaGdfConnector:
                 f"Formulário GDF Saúde recusou envio por campo obrigatório faltante: {body_summary[:400]}"
             )
 
+        # Campo obrigatório vazio: o navegador mostra um balão e o portal não avança. Diz qual é, sem esperar à toa.
+        empty = await self._p.evaluate(
+            r"""() => [...document.querySelectorAll('input:invalid, select:invalid, textarea:invalid')].filter(e => e.offsetParent).map(e => {
+                let box = e.parentElement;
+                for (let i = 0; i < 4 && box && !box.querySelector('label'); i++) box = box.parentElement;
+                const label = box && box.querySelector('label');
+                return ((label && label.innerText) || e.placeholder || e.name || 'campo sem nome').replace('*', '').trim();
+            })"""
+        )
+        if empty and "RESUMO" not in _norm(body_summary):
+            raise MaidaLookupError(f"O GDF não avançou: falta preencher {', '.join(dict.fromkeys(empty))}. Nada foi enviado.")
         conclude_btn = self._p.locator(
             'button:visible:not([disabled])',
             has_text=re.compile(r"^Concluir$", re.I),
@@ -1466,6 +1469,14 @@ class MaidaGdfConnector:
                 result["pdf_path"] = pdf_saved
                 result["steps"].append("Guia capturada (itens executados) e PDF baixado")
                 result["status"] = "AUTHORIZED"
+                # A tela não mostra a senha; o histórico mostra. Sem ela, o iGUT ficaria com a senha de uma guia antiga.
+                try:
+                    since = datetime.now().date().isoformat()
+                    for guide in await self.patient_guides(card_number=card_number, patient_cpf=patient_cpf, since=since):
+                        if _digits(guide_number) and _digits(guide.get("numeroGuia")) == _digits(guide_number):
+                            result["auth_password"] = str(guide.get("senha") or "")
+                except Exception as exc:  # a guia está autorizada; a senha fica para conferir
+                    result["errors"].append(f"Não li a senha da guia {guide_number} no histórico do GDF: {exc}")
             except MaidaPortalInstabilityError:
                 raise
             except Exception as cap_exc:
