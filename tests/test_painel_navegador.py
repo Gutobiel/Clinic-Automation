@@ -67,12 +67,14 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator("#i-total")).to_have_text("0")
         await expect(page.locator("#vazio")).to_be_visible()
         await expect(page.locator("#iniciar")).to_be_disabled()
+        await expect(page.locator("#proximo")).to_contain_text("clique em Carregar lista")
+        await expect(page.locator("#carregar")).to_have_class("botao destaque")
 
         await page.click("#carregar")
         await expect(page.locator("#aviso")).to_contain_text("Lista carregada: 7")
         await expect(page.locator("#tabela tbody tr")).to_have_count(7)
         await expect(page.locator("#i-total")).to_have_text("7")
-        await expect(page.locator("#aprovacao")).to_contain_text("aguardando a aprovação do médico")
+        await expect(page.locator("#proximo")).to_contain_text("Clique em Conferir sem gravar")
 
         # Tirar a Bia da lista e conferir sem gravar.
         bia = page.locator("#tabela tbody tr", has_text="BIA FICTICIA")
@@ -80,7 +82,9 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(bia).to_have_class("removido ")
         await expect(page.locator("#i-total")).to_have_text("6")
         await page.click("#conferir")
-        await expect(page.locator("#tabela tbody tr", has_text="ANA FICTICIA")).to_contain_text("Previsão")
+        await expect(page.locator("#tabela tbody tr", has_text="ANA FICTICIA")).to_contain_text("Conferido: faz o pedido")
+        await expect(page.locator("#aprovacao")).to_contain_text("5 pedido(s) novo(s) aguardando a aprovação do médico")
+        await expect(page.locator("#proximo")).to_contain_text("O médico precisa entrar no painel")
         assert falsa.feitos == []
 
         # O médico entra e aprova.
@@ -88,11 +92,13 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await page.select_option("#perfil", "medico")
         await page.fill("#senha", "senha-do-medico")
         await page.click("#form-entrada button[type=submit]")
-        await expect(page.locator("#aprovar")).to_have_text("Aprovar 5 pedido(s)")  # a Bia tirada é consulta: não tem pedido médico
+        await expect(page.locator("#aprovar")).to_have_text("Aprovar 5 pedido(s) novo(s)")  # a Bia tirada é consulta: não tem pedido médico
+        await expect(page.locator("#aprovar")).to_have_class("botao aprovar destaque")
         await page.click("#aprovar")
         await expect(page.locator("#aprovacao")).to_contain_text("Aprovado por DR. FICTICIO")
         await expect(page.locator("#aprovar")).to_have_text("Pedidos aprovados")
         await expect(page.locator("#aprovar")).to_be_disabled()
+        await expect(page.locator("#proximo")).to_contain_text("Clique em Iniciar")
 
         # Iniciar, pausar no meio de uma paciente, retomar, parar e retomar de novo.
         falsa.segurar.clear()

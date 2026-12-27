@@ -55,6 +55,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .ind { background: var(--cartao); border-radius: var(--raio); padding: 12px 14px; box-shadow: var(--sombra); border-top: 3px solid #94a3b8; }
 .ind span { display: block; color: var(--suave); font-size: 12px; font-weight: 600; }
 .ind b { font-size: 26px; }
+.ind .detalhe { display: block; color: var(--suave); font-size: 11px; min-height: 1em; }
 .ind.verde { border-top-color: var(--verde); } .ind.azul { border-top-color: var(--azul); }
 .ind.vermelho { border-top-color: var(--vermelho); } .ind.laranja { border-top-color: var(--laranja); }
 .ind.largo { border-top-color: var(--roxo); }
@@ -113,7 +114,23 @@ dialog dd { margin: 0; }
 dialog menu { display: flex; justify-content: end; gap: 8px; padding: 0; margin: 0; }
 dialog label { display: grid; gap: 6px; }
 
+.guia { margin: 12px 20px 0; background: var(--cartao); border-radius: var(--raio); box-shadow: var(--sombra); padding: 12px 16px; }
+#passos { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; counter-reset: passo; }
+#passos li { counter-increment: passo; border: 1px solid var(--linha); border-radius: 9px; padding: 8px 10px 8px 42px; position: relative; color: var(--suave); }
+#passos li::before { content: counter(passo); position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; background: #e2e8f0; color: #334155; font-weight: 800; font-size: 12px; }
+#passos li b { display: block; color: var(--texto); }
+#passos li span { font-size: 12px; }
+#passos li.feito { border-color: #bbf7d0; background: #f0fdf4; }
+#passos li.feito::before { content: "✓"; background: var(--verde); color: #fff; }
+#passos li.agora { border-color: var(--azul); background: #eff6ff; box-shadow: 0 0 0 2px #bfdbfe; }
+#passos li.agora::before { background: var(--azul); color: #fff; }
+.proximo { margin: 10px 2px 0; font-size: 15px; font-weight: 600; color: #1e3a8a; }
+.destaque { animation: pulsar 1.6s ease-in-out infinite; }
+@keyframes pulsar { 0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .55); } 50% { box-shadow: 0 0 0 7px rgba(37, 99, 235, 0); } }
+
 @media (max-width: 1100px) {
+  #passos { grid-template-columns: 1fr; }
   .indicadores { grid-template-columns: repeat(3, 1fr); }
   .corpo { grid-template-columns: 1fr; }
 }

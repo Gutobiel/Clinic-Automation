@@ -84,6 +84,9 @@ class PainelStore:
                 CREATE INDEX IF NOT EXISTS painel_log_dia ON painel_log(dia, id);
                 """
             )
+            colunas = {r["name"] for r in conn.execute("PRAGMA table_info(painel_itens)").fetchall()}
+            if "precisa_pedido" not in colunas:  # -1 = ainda não conferido; 0 = não faz pedido novo; 1 = faz
+                conn.execute("ALTER TABLE painel_itens ADD COLUMN precisa_pedido INTEGER NOT NULL DEFAULT -1")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
@@ -108,6 +111,7 @@ class PainelStore:
                         convenio = excluded.convenio, profissional = excluded.profissional, decisao = excluded.decisao,
                         resumo = excluded.resumo, plano_json = excluded.plano_json, ordem = excluded.ordem,
                         situacao = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.situacao ELSE painel_itens.situacao END,
+                        precisa_pedido = CASE WHEN painel_itens.etapa = 'na_lista' THEN -1 ELSE painel_itens.precisa_pedido END,
                         mensagem = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.mensagem ELSE painel_itens.mensagem END,
                         atualizado_em = excluded.atualizado_em
                     """,
@@ -133,6 +137,14 @@ class PainelStore:
                 (int(removido), por if removido else "", agora(), dia, chave),
             ).rowcount
         return bool(done)
+
+    def previsao(self, dia: str, chave: str, mensagem: str, precisa_pedido: bool, situacao: str = "") -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE painel_itens SET mensagem = ?, precisa_pedido = ?, situacao = CASE WHEN ? != '' THEN ? ELSE situacao END, "
+                "atualizado_em = ? WHERE dia = ? AND chave = ? AND etapa = 'na_lista'",
+                (mensagem, int(precisa_pedido), situacao, situacao, agora(), dia, chave),
+            )
 
     def pedir_nova_guia(self, dia: str, chave: str, sim: bool) -> bool:
         with self._connect() as conn:

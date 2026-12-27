@@ -660,8 +660,15 @@ async def authorize(
         a = plan.appointment
         print(f"\n>>> GUIA: {a['patient']['name']} | {a['appointment_type']}{GUIAS[plan.guia]} | {a['insurance']['name']}")
         if plan.decisao == PREPARAR and "pdf" not in load_done().get(plan.chave, {}):
-            note(plan, "sem_pedido", "Não pedi a guia: o pedido médico ainda não está no Drive.")
-            continue
+            team = {}
+            if not plan.guia:  # guia que a equipe já pediu não precisa de pedido novo: só conferir
+                try:
+                    team = await IgutRecords(page).guide(a["appointment_id"])
+                except (OrderPreparationError, PlaywrightError):
+                    team = {}
+            if not team.get("numero"):
+                note(plan, "sem_pedido", "Não pedi a guia: o pedido médico ainda não está no Drive.")
+                continue
         await orch._create_jobs_from_appointments([a])
         jobs = orch.store.jobs_of_appointment(settings.tenant_slug, plan.chave)
         if not jobs:

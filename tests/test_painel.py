@@ -60,7 +60,16 @@ class AutomacaoFalsa:
         return None
 
     async def conferir(self, plans: list) -> dict:
-        return {p.chave: ("O PROGRAMA FARIA", "pede a guia") for p in plans}
+        def previsao(plan) -> tuple[str, str]:
+            nome = plan.appointment["patient"]["name"]
+            if nome == "BIA FICTICIA":
+                return "JÁ TEM GUIA", "Guia 555 de 20/12/2026. Não pede outra."
+            if plan.decisao == "CONFERIR":
+                return "PARA UMA PESSOA", plan.motivo
+            if plan.decisao == "PREPARAR":
+                return "O PROGRAMA FARIA", f"faz o pedido ({plan.resumo()}); pede a guia"
+            return "O PROGRAMA FARIA", "pede a guia da consulta, sem pedido médico"
+        return {p.chave: previsao(p) for p in plans}
 
     async def processar(self, plans: list, approval, renew: set) -> dict:
         self.entrou.set()
@@ -123,6 +132,9 @@ def test_sem_entrar_nada_abre_e_so_o_medico_aprova(painel) -> None:
     assert negado.status_code == 403 and "Só o médico" in negado.json()["detail"]
     entrar(cliente, "medico")
     assert cliente.get("/painel/api/eu").json()["nome"] == "DR. FICTICIO"
+    antes = cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
+    assert antes.status_code == 400 and "Conferir sem gravar" in antes.json()["detail"]  # aprova só depois de conferir
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
     assert cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA}).json()["aprovados"] == 5
 
 
@@ -155,15 +167,25 @@ def test_lista_tirar_devolver_e_indicadores_reais(painel) -> None:
     cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
     assert next(i for i in situacao(cliente)["itens"] if i["chave"] == bia)["removido"]
     assert cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA}).json() == {"conferidos": 6}
-    assert next(i for i in situacao(cliente)["itens"] if i["paciente"] == "ANA FICTICIA")["mensagem"].startswith("Previsão:")
+    dados = situacao(cliente)
+    ana = next(i for i in dados["itens"] if i["paciente"] == "ANA FICTICIA")
+    assert ana["mensagem"].startswith("Conferido: faz o pedido") and ana["precisa_pedido"] == 1 and ana["situacao"] == "Aguardando"
+    assert next(i for i in dados["itens"] if i["paciente"] == "GABI FICTICIA")["precisa_pedido"] == 0
     assert falsa.feitos == []  # conferir só lê
+    # A guia que a equipe já tem aparece como autorizada, e conta nas autorizadas.
+    cliente.post("/painel/api/lista/devolver", json={"dia": AMANHA, "chave": bia})
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
+    dados = situacao(cliente)
+    assert next(i for i in dados["itens"] if i["chave"] == bia)["situacao"] == "Autorizada (equipe)"
+    assert (dados["indicadores"]["autorizadas"], dados["indicadores"]["ja_tinham_guia"]) == (1, 1)
 
 
 def test_execucao_completa_com_resultados_problemas_e_historico(painel) -> None:
     cliente, falsa, orch = painel
     entrar(cliente, "medico")
     cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
-    cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
+    assert cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA}).json()["aprovados"] == 5
     assert cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA}).status_code == 200
     dados = esperar(cliente, lambda d: d["estado"] == "parada")
     por_nome = {i["paciente"]: i for i in dados["itens"]}
@@ -199,6 +221,7 @@ def test_pausar_retomar_e_parar_entre_pacientes_sem_duplicar(painel) -> None:
     cliente, falsa, _ = painel
     entrar(cliente, "medico")
     cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
     cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
     falsa.segurar.clear()
     cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA})

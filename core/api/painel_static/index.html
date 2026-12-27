@@ -60,9 +60,20 @@
   </section>
   <p id="aviso" class="aviso" role="status" hidden></p>
 
+  <section class="guia" aria-label="Passo a passo">
+    <ol id="passos">
+      <li data-passo="1"><b>Carregar a lista</b><span>do dia escolhido</span></li>
+      <li data-passo="2"><b>Conferir sem gravar</b><span>ver o que vai ser feito</span></li>
+      <li data-passo="3"><b>Aprovar</b><span>só o médico, só pedidos novos</span></li>
+      <li data-passo="4"><b>iGUT pronto</b><span>aberto com o login do médico</span></li>
+      <li data-passo="5"><b>Iniciar</b><span>e acompanhar</span></li>
+    </ol>
+    <p id="proximo" class="proximo"></p>
+  </section>
+
   <section class="indicadores" aria-label="Indicadores">
     <div class="ind"><span>Na lista</span><b id="i-total">0</b></div>
-    <div class="ind verde"><span>Autorizadas</span><b id="i-autorizadas">0</b></div>
+    <div class="ind verde"><span>Autorizadas</span><b id="i-autorizadas">0</b><small id="i-equipe" class="detalhe"></small></div>
     <div class="ind azul"><span>Em análise</span><b id="i-analise">0</b></div>
     <div class="ind vermelho"><span>Negadas</span><b id="i-negadas">0</b></div>
     <div class="ind"><span>Pendentes</span><b id="i-pendentes">0</b></div>
@@ -90,7 +101,7 @@
             <option value="">Todas as situações</option>
             <option value="Aguardando">Aguardando</option>
             <option value="Em andamento">Em andamento</option>
-            <option value="Autorizada">Autorizada</option>
+            <option value="Autorizada">Autorizadas (sistema e equipe)</option>
             <option value="Em análise">Em análise</option>
             <option value="Negada">Negada</option>
             <option value="problema">Com problema</option>

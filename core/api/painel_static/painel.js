@@ -2,7 +2,7 @@
 // Painel de guias: tudo o que aparece vem do servidor (/painel/api); nada é inventado na tela.
 
 const $ = (id) => document.getElementById(id);
-const estado = { eu: null, dia: "", ultimo: 0, dados: null, aba: "lista", timer: null };
+const estado = { eu: null, dia: "", ultimo: 0, dados: null, aba: "lista", timer: null, igut: null };
 
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
@@ -111,15 +111,48 @@ function desenharEstado(d) {
   $("pausar").disabled = d.estado !== "rodando";
   $("retomar").disabled = !(["pausada", "pausando"].includes(d.estado) || (livre && pend > 0 && d.indicadores.feitos > 0));
   $("parar").disabled = !["rodando", "pausada", "pausando"].includes(d.estado);
-  const aprovaveis = d.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista");
+  // Só pedido NOVO precisa da aprovação: o que já tem guia ou pedido não. Quem diz é a conferência.
+  const pedidos = d.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista");
+  const semConferir = pedidos.filter((i) => i.precisa_pedido === -1).length;
+  const novos = pedidos.filter((i) => i.precisa_pedido === 1);
   const jaAprovados = new Set(d.aprovacao ? d.aprovacao.chaves : []);
-  const faltam = aprovaveis.filter((i) => !jaAprovados.has(i.chave));
-  $("aprovar").disabled = !livre || faltam.length === 0;
-  $("aprovar").textContent = faltam.length ? `Aprovar ${aprovaveis.length} pedido(s)` : (jaAprovados.size ? "Pedidos aprovados" : "Aprovar pedidos");
-  $("aprovacao").textContent = d.aprovacao ? `Aprovado por ${d.aprovacao.por} em ${dataHora(d.aprovacao.em)} (${d.aprovacao.chaves.length} pedido(s))` : (aprovaveis.length ? "Pedidos médicos aguardando a aprovação do médico" : "");
+  const faltam = novos.filter((i) => !jaAprovados.has(i.chave));
+  $("aprovar").disabled = !livre || semConferir > 0 || faltam.length === 0;
+  $("aprovar").textContent = semConferir ? "Confira antes de aprovar" : faltam.length ? `Aprovar ${faltam.length} pedido(s) novo(s)` : (jaAprovados.size ? "Pedidos aprovados" : "Nenhum pedido novo");
+  $("aprovacao").textContent = d.aprovacao ? `Aprovado por ${d.aprovacao.por} em ${dataHora(d.aprovacao.em)} (${d.aprovacao.chaves.length} pedido(s))`
+    : semConferir ? "" : faltam.length ? `${faltam.length} pedido(s) novo(s) aguardando a aprovação do médico` : "";
+  desenharPassos(d, { semConferir, faltam: faltam.length, livre });
   const a = d.atual || {};
   $("agora").textContent = d.estado === "parada" ? (d.ocupado ? (d.ocupado === "carregando" ? "Lendo a agenda no iGUT…" : "Conferindo, sem gravar…") : "Parada.")
     : a.paciente ? `${NOMES_ESTADO[d.estado]}: ${a.horario} ${a.paciente} — ${a.tipo}` : NOMES_ESTADO[d.estado];
+}
+
+function desenharPassos(d, { semConferir, faltam, livre }) {
+  const tem = d.itens.length > 0, i = d.indicadores, igutOk = estado.igut && estado.igut.logado;
+  const fim = tem && i.pendentes === 0;
+  const feito = { 1: tem, 2: tem && semConferir === 0, 3: tem && semConferir === 0 && faltam === 0, 4: igutOk, 5: fim };
+  const passo = d.estado !== "parada" ? 5 : [1, 2, 3, 4, 5].find((n) => !feito[n]) || 0;
+  document.querySelectorAll("#passos li").forEach((li) => {
+    const n = Number(li.dataset.passo);
+    li.classList.toggle("feito", feito[n] && n !== passo);
+    li.classList.toggle("agora", n === passo);
+  });
+  const medico = estado.eu && estado.eu.perfil === "medico";
+  const texto = {
+    1: "Escolha o dia no calendário e clique em Carregar lista. O painel lê a agenda no iGUT (leva cerca de 1 minuto).",
+    2: "Clique em Conferir sem gravar. Cada linha vai mostrar o que o sistema faria. Nada é salvo nem enviado.",
+    3: medico ? `Confira a lista e clique em "Aprovar ${faltam} pedido(s) novo(s)". O sistema vai assiná-los com o seu certificado.`
+      : `Há ${faltam} pedido(s) novo(s). O médico precisa entrar no painel (botão Sair > perfil Médico) e clicar em Aprovar.`,
+    4: "Clique no selo iGUT, lá em cima. Se o Chrome do iGUT estiver fechado, o painel abre; entre nele com o login do médico e clique no selo de novo.",
+    5: d.estado === "rodando" ? "Trabalhando. Acompanhe à direita. Pausar e Parar esperam a paciente atual terminar."
+      : d.estado === "pausada" ? "Pausado. Clique em Retomar para continuar de onde parou."
+      : d.estado !== "parada" ? "Terminando a paciente atual…"
+      : "Tudo pronto. Clique em Iniciar. O sistema faz uma paciente por vez e mostra tudo à direita.",
+    0: i.problemas ? `Lista concluída. Há ${i.problemas} problema(s) para alguém ver, na aba Problemas.` : "Lista concluída. Nada pendente.",
+  }[passo];
+  $("proximo").textContent = `Próximo passo: ${texto}`;
+  const botao = { 1: "carregar", 2: "conferir", 3: medico ? "aprovar" : "sair", 4: "ver-igut", 5: d.estado === "pausada" ? "retomar" : "iniciar" }[passo];
+  for (const id of ["carregar", "conferir", "aprovar", "sair", "ver-igut", "iniciar", "retomar"]) $(id).classList.toggle("destaque", id === botao && livre !== false);
 }
 
 function desenharIndicadores(i) {
@@ -127,12 +160,13 @@ function desenharIndicadores(i) {
   $("i-analise").textContent = i.em_analise; $("i-negadas").textContent = i.negadas;
   $("i-pendentes").textContent = i.pendentes; $("i-problemas").textContent = i.problemas;
   $("barra").style.width = `${i.progresso}%`;
-  $("i-progresso").textContent = `${i.feitos} de ${i.total} feitos (${i.progresso}%)` + (i.ja_tinham_guia ? ` · ${i.ja_tinham_guia} já tinham guia` : "");
+  $("i-progresso").textContent = `${i.feitos} de ${i.total} feitos (${i.progresso}%)`;
+  $("i-equipe").textContent = i.ja_tinham_guia ? `${i.ja_tinham_guia} pela equipe` : "";
   $("n-problemas").textContent = i.problemas;
 }
 
 function classe(situacao) {
-  if (["Autorizada", "Já tinha guia"].includes(situacao)) return "ok";
+  if (["Autorizada", "Autorizada (equipe)"].includes(situacao)) return "ok";
   if (situacao === "Em análise") return "analise";
   if (["Negada", "Precisa de alguém"].includes(situacao)) return "ruim";
   if (situacao === "Em andamento") return "andamento";
@@ -154,6 +188,7 @@ function desenharLista(d) {
     if (busca && !`${i.paciente} ${i.convenio} ${i.tipo}`.toLowerCase().includes(busca)) return false;
     if (filtro === "removido") return i.removido;
     if (filtro === "problema") return ["ruim", "atencao"].includes(classe(i.situacao));
+    if (filtro === "Autorizada") return i.situacao.startsWith("Autorizada");
     return !filtro || i.situacao === filtro;
   });
   const livre = d.estado === "parada" && !d.ocupado;
@@ -238,8 +273,9 @@ $("filtro").addEventListener("change", () => estado.dados && desenharLista(estad
 $("carregar").addEventListener("click", (e) => acao(e.target, () => api("lista/carregar", { dia: estado.dia }), (r) => `Lista carregada: ${r.atendimentos} atendimento(s).`));
 $("conferir").addEventListener("click", (e) => acao(e.target, () => api("lista/conferir", { dia: estado.dia }), (r) => `Conferido sem gravar: ${r.conferidos} atendimento(s). Veja a previsão em cada linha.`));
 $("aprovar").addEventListener("click", (e) => {
-  const n = estado.dados.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista").length;
-  if (!confirm(`Aprovar ${n} pedido(s) médico(s)? O programa vai salvar cada um no iGUT com a sua assinatura digital e finalizar.`)) return;
+  const jaAprovados = new Set(estado.dados.aprovacao ? estado.dados.aprovacao.chaves : []);
+  const n = estado.dados.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista" && i.precisa_pedido === 1 && !jaAprovados.has(i.chave)).length;
+  if (!confirm(`Aprovar ${n} pedido(s) médico(s) novo(s)? O programa vai salvar cada um no iGUT com a sua assinatura digital e finalizar.`)) return;
   acao(e.target, () => api("lista/aprovar", { dia: estado.dia }), (r) => `${r.aprovados} pedido(s) aprovados.`);
 });
 $("iniciar").addEventListener("click", (e) => {
@@ -307,6 +343,7 @@ async function verIgut() {
   b.textContent = "iGUT: …";
   try {
     const r = await api("igut");
+    estado.igut = r;
     b.textContent = r.logado ? "iGUT: pronto" : r.aberto ? "iGUT: entrar" : "iGUT: fechado";
     b.className = `selo selo-igut ${r.logado ? "ok" : "ruim"}`;
     b.title = r.mensagem;

@@ -1674,6 +1674,27 @@ async def test_guia_que_a_equipe_ja_pediu_e_conferida_e_guardada_sem_pedir_outra
     assert (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]["situacao"] == "ja_tem_guia" and fake.calls == []
 
 
+async def test_exame_que_a_equipe_ja_autorizou_nao_precisa_de_pedido(tela, drive, settings, monkeypatch, igut, tmp_path) -> None:
+    """Triagem sem pedido no Drive, mas com a guia da equipe no iGUT: confere a guia, sem cobrar o pedido."""
+    drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    fake, pdf = FakeGdf(), tmp_path / "guia.pdf"
+    pdf.write_bytes(b"%PDF-guia da equipe")
+    fake.answer = {"status": "AUTHORIZED", "guide_number": "555", "auth_password": "555", "validity_date": "26/02/2027", "pdf_path": str(pdf)}
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+
+    async def close(self, job, result, **_) -> dict:
+        raise AssertionError("não lança de novo no iGUT")
+
+    monkeypatch.setattr(GuideOrchestrator, "igut_close_guide", close)
+    [plan] = EM_USO.orders(horario("Triagem", conv="GDF Saúde", esp="Ginecologista"))
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    assert (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]["situacao"] == "sem_pedido"  # sem guia: falta o pedido
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultadataautorizacao": f"{HOJE:%d/%m/%Y}", "Consultavalidadedasenha": f"{HOJE + timedelta(days=50):%d/%m/%Y}"}
+    result = (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]
+    assert result["situacao"] == "ja_tem_guia" and [name for name, _, _ in fake.calls] == ["acompanha"]
+
+
 async def test_guia_da_equipe_de_outra_paciente_ou_procedimento_vira_problema(tela, drive, settings, monkeypatch, igut) -> None:
     drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
     fake = FakeGdf()

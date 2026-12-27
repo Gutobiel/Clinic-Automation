@@ -38,7 +38,7 @@ SITUACOES: dict[str, tuple[str, bool]] = {
     "autorizada": ("Autorizada", False),
     "em_analise": ("Em análise", False),
     "negada": ("Negada", True),
-    "ja_tem_guia": ("Já tinha guia", False),
+    "ja_tem_guia": ("Autorizada (equipe)", False),
     "guia_velha": ("Guia vencida", True),
     "sem_portal": ("Convênio sem portal", False),
     "sem_login": ("Falta login do portal", True),
@@ -135,7 +135,21 @@ class AutomacaoReal:
         async with async_playwright() as pw:
             browser = await self._browser(pw)
             done = programa.load_done()
-            orders = [p for p in plans if p.decisao == PREPARAR and "pdf" not in done.get(p.chave, {})]
+            orders = [p for p in plans if p.decisao == PREPARAR and "pdf" not in done.get(p.chave, {}) and p.chave not in renew]
+            if orders:
+                # Se o iGUT já tem a guia (a equipe autorizou), não há pedido a fazer: só conferir a guia.
+                from core.connectors.igut_records import IgutRecords
+
+                page = await programa.igut_page(browser, self.settings, programa.refuse)
+                keep = []
+                for plan in orders:
+                    try:
+                        known = await IgutRecords(page).guide(str(plan.appointment["appointment_id"])) if not plan.guia else {}
+                    except Exception:
+                        known = {}
+                    if not (known or {}).get("numero"):
+                        keep.append(plan)
+                orders = keep + [p for p in plans if p.decisao == PREPARAR and p.chave in renew and "pdf" not in done.get(p.chave, {})]
             if orders and approval:
                 for plan, reason in await programa.run_list(browser, self.settings, unidade, orders, approval=approval):
                     results[plan.chave] = {"situacao": "pessoa", "mensagem": reason, "guia": ""}
@@ -271,11 +285,14 @@ class Painel:
     def aprovar(self, dia: str, por: str, chaves: list[str] | None) -> int:
         """O médico aprova os pedidos da lista (todos, ou só os que ele escolher). Guarda o conteúdo de cada um:
         se o pedido mudar depois, a aprovação não vale para ele."""
-        itens = [i for i in self.store.itens(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
+        pedidos = [i for i in self.store.itens(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
+        if any(i["precisa_pedido"] == -1 for i in pedidos):
+            raise HTTPException(400, "Clique em 'Conferir sem gravar' antes: o médico aprova só os pedidos que vão ser feitos de verdade.")
+        itens = [i for i in pedidos if i["precisa_pedido"] == 1]
         if chaves is not None:
             itens = [i for i in itens if i["chave"] in set(chaves)]
         if not itens:
-            raise HTTPException(400, "Não há pedidos para aprovar nesta lista.")
+            raise HTTPException(400, "Não há pedido novo para aprovar: os outros já têm guia ou pedido, ou vão para uma pessoa.")
         from scripts.preparar_pedidos_medicos import plan_from_dict
 
         plans = [plan_from_dict(i["plano"]) for i in itens]
@@ -412,11 +429,12 @@ class Painel:
         itens = [i for i in self.store.itens(dia) if not i["removido"]]
         conta = {rotulo: sum(i["situacao"] == rotulo for i in itens) for rotulo, _ in SITUACOES.values()}
         feitos = sum(i["etapa"] == "concluido" for i in itens)
+        equipe = conta[SITUACOES["ja_tem_guia"][0]]
         return {
             "total": len(itens),
             "removidos": sum(i["removido"] for i in self.store.itens(dia)),
-            "autorizadas": conta["Autorizada"],
-            "ja_tinham_guia": conta["Já tinha guia"],
+            "autorizadas": conta["Autorizada"] + equipe,  # pelo sistema e pela equipe
+            "ja_tinham_guia": equipe,
             "em_analise": conta["Em análise"],
             "negadas": conta["Negada"],
             "pendentes": sum(i["etapa"] in ("na_lista", "interrompido", "processando") for i in itens),
@@ -563,6 +581,8 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
         if not item or item["situacao"] != "Guia vencida":
             raise HTTPException(409, "Só para atendimento com guia vencida.")
         painel.store.pedir_nova_guia(dados.dia, dados.chave, True)
+        if item["decisao"] == PREPARAR:  # guia nova de exame precisa de pedido novo, com a aprovação do médico
+            painel.store.previsao(dados.dia, dados.chave, item["mensagem"], True)
         painel.store.atualizar_item(dados.dia, dados.chave, etapa="na_lista", situacao="Aguardando",
                                     mensagem=f"{quem['nome']} confirmou: pedir guia nova.")
         return {"ok": True}
@@ -587,8 +607,13 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
             raise HTTPException(502, f"Não consegui conferir: {exc}") from exc
         finally:
             painel.ocupado = ""
+        # O que a conferência achou já aparece na situação da linha (a guia da equipe aparece como autorizada).
+        rotulos = {"O PROGRAMA FARIA": "Aguardando", "JÁ TEM GUIA": SITUACOES["ja_tem_guia"][0], "GUIA VENCIDA": "Guia vencida",
+                   "SEM LOGIN DO PORTAL": "Falta login do portal", "PARA UMA PESSOA": "Para uma pessoa", "SEM AUTORIZAÇÃO": "Convênio sem portal"}
         for chave, (grupo, texto) in out.items():
-            painel.store.atualizar_item(dia, chave, mensagem=f"Previsão: {grupo.capitalize()}. {texto}")
+            # Só "faz o pedido" pede a aprovação do médico; guia que já existe, pedido que já existe e dúvidas não.
+            novo = grupo == "O PROGRAMA FARIA" and "faz o pedido" in texto
+            painel.store.previsao(dia, chave, f"Conferido: {texto}", novo, rotulos.get(grupo, ""))
         painel.registrar(f"Conferência sem gravar: {len(out)} atendimento(s) analisados.")
         return {"conferidos": len(out)}
 
