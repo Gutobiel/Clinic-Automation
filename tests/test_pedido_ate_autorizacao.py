@@ -44,6 +44,7 @@ from core.domain.medical_order_catalog import MedicalOrderCatalog, order_file_na
 from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 from core.domain.models import BrowserActionDecision, GuideJob, GuideJobStatus, PortalExecutionResult
+from core.orchestrator import runner as maestro
 from core.orchestrator.router import PortalRouter
 from core.orchestrator.runner import GuideOrchestrator
 from scripts import demo_interativa_convenio as atalho1
@@ -510,8 +511,11 @@ async def test_modo_benner_do_atalho_1_nao_pede_exame_sem_conferir_o_pedido(sett
     assert await atalho1.main() == 1 and "foram ocultados" in capsys.readouterr().out
 
 
-async def test_com_pedido_a_ia_opera_o_saude_caixa_e_o_gdf(drive, settings, monkeypatch) -> None:
-    """A clínica respondeu que é a IA que envia o pedido no portal; antes, o sistema parava e pedia para fazer à mão."""
+async def test_com_pedido_a_ia_opera_o_saude_caixa(drive, settings, monkeypatch) -> None:
+    """A clínica respondeu que é a IA que envia o pedido no portal; antes, o sistema parava e pedia para fazer à mão.
+
+    No GDF, desde 27/12/2026, quem envia é o conector, sem IA (os testes estão mais abaixo).
+    """
     for name in ("PORTAL_AMHP_URL", "PORTAL_SAUDE_CAIXA_USER", "SAUDE_CAIXA_USER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
@@ -522,15 +526,12 @@ async def test_com_pedido_a_ia_opera_o_saude_caixa_e_o_gdf(drive, settings, monk
     settings.openai_api_key = "x"
     orch, used = orchestrator(settings)
     caixa = await run(orch, id="a", insurance_name="Saúde Caixa", procedure_codes=[])
-    gdf = await run(orch, id="b", batch_index=1, insurance_name="INAS - GDF Saúde", specialty="Fonoaudiologia", appointment_type="Consulta")
-    assert [caixa["status"], gdf["status"]] == [GuideJobStatus.IN_ANALYSIS] * 2 and used == []
-    first, second = orch.browser_agent.calls
-    assert first["start_url"] == "https://portal.amhp.com.br/" and first["portal_credentials"]["username"] == "clinica"
-    assert first["job"].procedure_codes == ["40901300"] and first["job"].metadata["medical_order_doctor"] == MARCONDES
-    assert second["start_url"].endswith("/sp-sadt") and first["custom_goal"] is second["custom_goal"] is None
-    for call in (first, second):
-        assert Path(call["medical_order_local_path"]).read_bytes().startswith(b"%PDF")
-        assert call["route"].requires_medical_order_attachment
+    assert caixa["status"] == GuideJobStatus.IN_ANALYSIS and used == []
+    [call] = orch.browser_agent.calls
+    assert call["start_url"] == "https://portal.amhp.com.br/" and call["portal_credentials"]["username"] == "clinica"
+    assert call["job"].procedure_codes == ["40901300"] and call["job"].metadata["medical_order_doctor"] == MARCONDES
+    assert call["custom_goal"] is None and call["route"].requires_medical_order_attachment
+    assert Path(call["medical_order_local_path"]).read_bytes().startswith(b"%PDF")
     # Guia que alguém já autorizou à mão: o sistema só baixa, mesmo sem o código.
     await run(orch, id="c", batch_index=2, insurance_name="Saúde Caixa", procedure_codes=[], igut_appointment_id="778",
               metadata={"existing_authorization": "123", "medical_order_local_path": "x"})
@@ -548,6 +549,178 @@ async def test_sem_ia_ou_com_codigos_demais_nada_vai_ao_convenio(drive, settings
         assert result["status"] == GuideJobStatus.AWAITING_HUMAN_2FA
         assert reason in result["denial_reason"] and "Nada foi enviado" in result["denial_reason"]
     assert used == [] and orch.browser_agent.calls == []
+
+
+class FakeGdf:
+    """No lugar do conector do GDF: guarda cada chamada e devolve a resposta combinada."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object, dict]] = []
+        self.answer: dict = {"status": "IN_ANALYSIS", "guide_number": "13200001"}
+        self.falls_after_sending = False
+
+    def __call__(self, **_) -> FakeGdf:
+        return self
+
+    async def __aenter__(self) -> FakeGdf:
+        return self
+
+    async def __aexit__(self, *_) -> None:
+        return None
+
+    async def _asked(self, name: str, what, sent, call: dict) -> dict:
+        self.calls.append((name, what, call))
+        sent()
+        if self.falls_after_sending:
+            raise KeyboardInterrupt("fecharam o programa logo depois do envio")
+        return dict(self.answer)
+
+    async def authorize_with_order(self, request, rules, *, sent) -> dict:
+        return await self._asked("com pedido", request, sent, rules)
+
+    async def authorize_consultation(self, *, sent, **call) -> dict:
+        return await self._asked("consulta", call["procedure_codes"], sent, call)
+
+    async def fetch_guide(self, number, **call) -> dict:
+        self.calls.append(("acompanha", number, call))
+        return dict(self.answer)
+
+
+ANA = {"doctor_name": "Dra. Ana Exemplo", "doctor_crm": "12345"}
+
+
+@pytest.fixture
+def gdf(monkeypatch, drive, settings) -> tuple[GuideOrchestrator, FakeGdf, str]:
+    """O maestro com o conector do GDF de mentira, e a pasta da paciente com o pedido deste atendimento."""
+    fake = FakeGdf()
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    folder = drive.patient(f"PACIENTE - {CPF}", {"documentos": []}, {MEU: order_pdf(), DE_OUTRO: b"%PDF-outro"})
+    write_ficha(drive, folder)
+    settings.openai_api_key = settings.gemini_api_key = ""  # este caminho não usa IA
+    return GuideOrchestrator(settings, browser_agent=FakePortal()), fake, folder
+
+
+def write_ficha(drive: FakeDrive, folder: str, **campos) -> None:
+    fields = {"codigos_tuss": ["41401514"], "medico": MARCONDES, "cids": ["R06.0"], "data_pedido": HOJE.isoformat(), **campos}
+    document = {"categoria": "pedido_medico", "drive_file_id": drive.orders(folder)[MEU]["id"], "ocr_campos": fields}
+    drive.inside(folder)["ficha_paciente.json"]["data"] = json.dumps({"documentos": [document]}).encode()
+
+
+def triagem_gdf(**changes) -> dict:
+    return {"insurance_name": "INAS - GDF", "specialty": "Ginecologista", "appointment_type": "TRIAGEM", "procedure_codes": [], **ANA, **changes}
+
+
+async def test_no_gdf_o_pedido_assinado_vai_na_guia_sem_ia(drive, gdf) -> None:
+    orch, fake, folder = gdf
+    result = await run(orch, **triagem_gdf())
+    assert (result["status"], result["guide_number"]) == (GuideJobStatus.IN_ANALYSIS, "13200001"), result["denial_reason"]
+    [(name, request, rules)] = fake.calls
+    assert name == "com pedido" and rules["anexo"] == "03 – Pedido do profissional de saúde" and orch.browser_agent.calls == []
+    assert (request.requester_name, request.requester_crm) == (MARCONDES, "17641")  # quem assinou
+    assert (request.executor_name, request.executor_crm) == ("Dra. Ana Exemplo", "12345")  # quem atende
+    assert (request.codes, request.cid, request.order_date) == (("41401514",), "R06.0", HOJE.isoformat())
+    assert (request.patient_name, request.patient_cpf, request.card_number) == ("Paciente Teste Silva", "529.982.247-25", "0045012345678901")
+    assert request.order_pdf.read_bytes() == drive.orders(folder)[MEU]["data"]  # exatamente o arquivo do Drive
+
+
+@pytest.mark.parametrize(("campos", "muda", "motivo"), [
+    ({"cids": []}, {}, "CID"), ({"medico": "Médico de Fora"}, {}, "quem assinou"), ({"medico": ""}, {}, "quem assinou"),
+    ({}, {"doctor_crm": ""}, "CRM do profissional"),
+])
+async def test_no_gdf_sem_um_dado_do_pedido_nada_e_enviado(drive, gdf, campos: dict, muda: dict, motivo: str) -> None:
+    orch, fake, folder = gdf
+    write_ficha(drive, folder, **campos)
+    result = await run(orch, **triagem_gdf(**muda))
+    assert result["status"] == GuideJobStatus.AWAITING_HUMAN_2FA and fake.calls == []
+    assert motivo in result["denial_reason"] and "Nada foi enviado" in result["denial_reason"]
+
+
+async def test_no_gdf_guia_em_analise_e_so_acompanhada(drive, gdf) -> None:
+    """Antes, conferir uma guia em análise pedia outra igual."""
+    orch, fake, folder = gdf
+    exam = await run(orch, **triagem_gdf())
+    consult = await run(orch, id="j2", igut_appointment_id="778", insurance_name="INAS - GDF", appointment_type="Consulta", procedure_codes=[], **ANA)
+    assert [c[0] for c in fake.calls] == ["com pedido", "consulta"]
+    fake.calls.clear()
+    drive.items[folder]["name"] = "PASTA DE OUTRA PESSOA"  # nem documento que sumiu segura a resposta do convênio
+    assert (await orch.recheck_in_analysis_jobs())["checked"] == 2
+    assert sorted(c[:2] for c in fake.calls) == [("acompanha", "13200001")] * 2
+    fake.answer = {"status": "DENIED", "guide_number": "13200001", "denial_reason": "O GDF negou a guia 13200001."}
+    for made in (exam, consult):
+        assert (await orch.process_job(made["id"]))["job"]["status"] == GuideJobStatus.DENIED
+
+
+async def test_no_gdf_programa_fechado_no_envio_nao_repete_o_pedido(gdf) -> None:
+    orch, fake, _ = gdf
+    fake.falls_after_sending = True
+    for changes in (triagem_gdf(), {"id": "j2", "igut_appointment_id": "778", "insurance_name": "INAS - GDF", "appointment_type": "Consulta", "procedure_codes": [], **ANA}):
+        saved, _ = orch.store.upsert_job(job(**changes))
+        with pytest.raises(KeyboardInterrupt):
+            await orch.process_job(saved.id)
+        assert orch.store.get_job(saved.id).status == GuideJobStatus.PORTAL_RUNNING
+    fake.calls.clear()
+    fake.answer = {"status": "NEEDS_PERSON", "guide_number": "", "denial_reason": "Confira no portal."}
+    for job_id, codes in (("j1", ("41401514",)), ("j2", ())):
+        again = (await orch.process_job(job_id))["job"]
+        assert again["status"] == GuideJobStatus.AWAITING_HUMAN_2FA and again["denial_reason"] == "Confira no portal."
+        [(name, number, call)] = fake.calls
+        assert (name, number, call["codes"], call["since"]) == ("acompanha", "", codes, HOJE.isoformat())
+        fake.calls.clear()
+
+
+async def test_nos_outros_portais_uma_parada_no_meio_chama_uma_pessoa(drive, settings) -> None:
+    drive.patient(f"PACIENTE - {CPF}", {})
+    orch, used = orchestrator(settings)
+    saved, _ = orch.store.upsert_job(job(insurance_name="Saúde Caixa", appointment_type="Consulta", procedure_codes=["10101012"]))
+    orch.store.update_job(saved.id, status=GuideJobStatus.PORTAL_RUNNING)
+    stopped = (await orch.process_job(saved.id))["job"]
+    assert stopped["status"] == GuideJobStatus.AWAITING_HUMAN_2FA and "Confira no portal" in stopped["denial_reason"] and used == []
+    # A pessoa conferiu e mandou processar de novo.
+    assert (await orch.process_job(saved.id))["job"]["status"] == GuideJobStatus.IN_ANALYSIS and used == ["caixa ['10101012']"]
+
+
+async def test_guia_autorizada_que_nao_chega_ao_drive_fica_pendente_a_vista(drive, gdf, tmp_path, monkeypatch) -> None:
+    orch, fake, folder = gdf
+    pdf = tmp_path / "guia_gdf_13200001.pdf"
+    pdf.write_bytes(b"%PDF-guia")
+    fake.answer = {"status": "AUTHORIZED", "guide_number": "13200001", "auth_password": "901", "validity_date": "26/01/2027", "pdf_path": str(pdf)}
+
+    async def closed(*_, **__) -> dict:
+        return {"success": True, "errors": []}
+
+    orch.igut_close_guide = closed
+    good = await run(orch, **triagem_gdf())
+    assert good["status"] == GuideJobStatus.AUTHORIZED and good["metadata"]["pendencias"] == []
+    [guide] = drive.inside(drive.inside(folder)["06_Guias_Autorizadas"]["id"]).values()
+    assert guide["data"] == b"%PDF-guia"
+    # Rodar de novo atualiza o mesmo arquivo e a mesma linha da ficha: nada fica em dobro.
+    await orch.process_job(good["id"])
+    assert len(drive.inside(drive.inside(folder)["06_Guias_Autorizadas"]["id"])) == 1 and len(drive.ficha(folder)["guias_emitidas"]) == 1
+
+    async def offline(*_, **__) -> dict:
+        raise httpx.ConnectError("sem internet")
+
+    monkeypatch.setattr(orch.drive, "upload_guide_pdf", offline)
+    orch.store.update_job(good["id"], status=GuideJobStatus.IN_ANALYSIS)
+    [pending] = (await orch.process_job(good["id"]))["job"]["metadata"]["pendencias"]
+    assert "não foi para o Drive" in pending and str(pdf) in pending
+
+
+async def test_pasta_sem_cpf_so_serve_com_o_mesmo_nome_e_telefone(drive, settings) -> None:
+    orch, _ = orchestrator(settings)
+    me = job(patient_phone="(61) 90000-1234")
+    saved, _ = orch.store.upsert_job(me)
+    drive.patient("OUTRA_PESSOA - 5561900001234", {"paciente": {"nome": "Outra Pessoa"}})
+    assert await orch._own_folder(saved) is None  # o telefone é o mesmo, a pessoa não
+    drive.items.clear()
+    drive.patient("PACIENTE TESTE SILVA - 5561988887777", {})
+    assert await orch._own_folder(saved) is None  # homônima, ou trocou de telefone: só uma pessoa sabe
+    drive.items.clear()
+    mine = drive.patient("PACIENTE_TESTE_SILVA - 5561900001234", {})
+    assert await orch._own_folder(saved) == mine
+    drive.items.clear()
+    drive.patient("PACIENTE TESTE SILVA - 5561900001234", {"paciente": {"cpf": "11144477735"}})
+    assert await orch._own_folder(saved) is None
 
 
 PORTAL = """<!doctype html><meta charset="utf-8"><a href="#x" onclick="window.menu=1">SP/SADT Solicitado</a>
@@ -815,6 +988,28 @@ async def test_carteirinha_do_igut_completa_a_ficha_sem_trocar_a_que_existe(driv
 # ---------------------------------------------------------------------- caminho inteiro
 
 
+TELA_DA_AGENDA = """<!doctype html><title>agenda</title>
+<form id=formPacienteAgendado><input id=consultaIdPacienteAgendado><input id=idPacienteAgendado>
+<select id=consultaestadoavulsoPacienteAgendado><option value=1>Agendado</option><option value=7>Autorizado</option></select></form>
+<div id=myModalExamesNovo style="display:none"><form id=formSelecionarExames><input name=ConsultaGuiaOperadora><input name=Consultasenha>
+<input name=Consultadataautorizacao><input name=Consultavalidadedasenha></form><button onclick="salvarExamesPai()">Salvar</button><button>Fechar</button></div>
+<script>
+const el = id => document.getElementById(id); let guia = '';
+const manda = (url, dados) => fetch(url, {method: 'POST', body: new URLSearchParams(dados)});
+async function consultasAgendadas(id) {  // como no iGUT: limpa o formulário e preenche tudo de uma vez quando chega a resposta
+ el('consultaIdPacienteAgendado').value = el('idPacienteAgendado').value = '';
+ const dono = await (await fetch('/dono/' + id)).text(), j = await (await fetch('/consultas/agendada/' + id)).json();
+ el('consultaestadoavulsoPacienteAgendado').value = ((j.Consulta || {}).consultaestadoavulso_id) || '1'; el('idPacienteAgendado').value = dono; el('consultaIdPacienteAgendado').value = id; }
+async function salvarPacienteAgendado() { const id = el('consultaIdPacienteAgendado').value;
+ const r = await (await manda('/consultas/editagendada/' + id, {estado: el('consultaestadoavulsoPacienteAgendado').value})).text();
+ if (r === 'OUTROSAGENDAMENTOS') {  // como no iGUT: a pergunta aparece depois de salvar
+  const d = document.createElement('div'); d.className = 'jconfirm jconfirm-open'; d.innerHTML = '<div>Status do Agendamento Esse paciente tem outros agendamentos nesse mesmo dia, você deseja replicar o status desse agendamento para os demais?</div><div class="jconfirm-buttons"><button>OK</button><button>cancelar</button></div>';
+  window.perguntou = 1; const [ok, no] = d.querySelectorAll('button'); ok.onclick = () => { fetch('/consultas/replicarstatus/' + id); d.remove(); }; no.onclick = () => d.remove(); document.body.append(d); } }
+function abrirCodigoeGuia(id) { guia = id; el('myModalExamesNovo').style.display = ''; }
+function salvarExamesPai() { if (!window.vencida) manda('/consultas/salvarexames/' + guia, new FormData(el('formSelecionarExames'))); }
+</script>"""
+
+
 class FakeIgut:
     """Réplica das telas mais as consultas de leitura do iGUT, com os formatos vistos no iGUT real em 23/12/2026."""
 
@@ -823,6 +1018,15 @@ class FakeIgut:
         self.off: dict[str, dict] = {}
         self.codes: dict[str, list[tuple[str, str]]] = {}
         self.linked: dict[str, list[str]] = {}  # guias vinculadas a cada atendimento
+        self.guides: dict[str, dict[str, str]] = {}  # "Códigos e Guia" de cada atendimento
+        self.owner = {"777": "2"}  # de quem é cada horário
+        self.status: dict[str, str] = {}
+        self.uploads: list[str] = []  # PDFs em "Arquivos e Imagens"
+        self.forgets_guide = False  # a tela diz que salvou, mas o iGUT não guardou
+        self.required = False  # falta um campo obrigatório no agendamento
+        self.same_day = False  # a paciente tem outros horários no mesmo dia: o iGUT pergunta se replica o status
+        self.forgets_dates = False  # o iGUT guarda o número, mas fica com as datas antigas
+        self.replicated = 0
         self.visits: list[tuple[date, str]] | None = []  # aba Atendimentos: dia e tipo; None = a lista não veio
         self.slots: dict[str, dict] = {}
         self.when_saved: bytes | None = None  # PDF que o iGUT gera ao salvar; sem ele, sai com o que foi mandado da tela
@@ -868,6 +1072,27 @@ class FakeIgut:
             return 200 if self.closes else 500, html, b"", {}
         if path == "/igut_replica.html":
             return 200, html, (ROOT / "tests/fixtures/igut_replica.html").read_bytes(), {}
+        if path == "/":
+            return 200, html, TELA_DA_AGENDA.encode(), {}
+        if path.startswith("/dono/"):
+            return 200, html, self.owner.get(path[6:], "").encode(), {}
+        if method == "POST" and (match := re.fullmatch(r"/consultas/editagendada/(\d+)", path)):
+            if self.required:
+                return 200, html, b"ERRO_estadocivil", {}  # o servidor recusa, mas a tela diz que salvou
+            self.status[match[1]] = body
+            self.slots[match[1]] = {"Consulta": {"consultaestadoavulso_id": parse_qs(body)["estado"][0]}}
+            return 200, html, b"OUTROSAGENDAMENTOS" if self.same_day else b"1", {}
+        if path.startswith("/consultas/replicarstatus/"):
+            self.replicated += 1
+            return 200, html, b"{}", {}
+        if method == "POST" and (match := re.fullmatch(r"/consultas/salvarexames/(\d+)", path)):
+            if self.forgets_guide:
+                return 200, html, json.dumps({"status": "ERRO", "erro": "Senha obrigatória"}).encode(), {}
+            self.guides[match[1]] = {k: v[0] for k, v in parse_qs(body).items() if not (self.forgets_dates and "data" in k)}
+            return 200, html, b'{"status": "OK"}', {}
+        if method == "POST" and path == "/unidades/salvarprontuariospdf/2":
+            self.uploads.append(path)
+            return 200, html, b"1", {}
         if path == "/pacientes/lista":
             rows = ["PACIENTE TESTE SILVA|111.111.111-11|1|77|PARTICULAR||x", "PACIENTE TESTE SILVA|529.982.247-25|2|77|PARTICULAR||x"]
             return 200, html, json.dumps({"query": "x", "suggestions": rows}).encode(), {}
@@ -906,7 +1131,8 @@ class FakeIgut:
                 f"<li><a data-toggle='tab' href='#guia{n}' onclick='calcularTotaisExames({child});'>GUIA</a></li>"
                 for n, child in enumerate([match[1], *self.linked.get(match[1], [])])
             )
-            return 200, html, f"<ul>{tabs}</ul><input id=ultimo_seq_pai value={len(rows)}><div id=linhaExame0>{fields}</div>".encode(), {}
+            top = "".join(f"<input name={k} value='{v}'>" for k, v in self.guides.get(match[1], {}).items())
+            return 200, html, f"<ul>{tabs}</ul>{top}<input id=ultimo_seq_pai value={len(rows)}><div id=linhaExame0>{fields}</div>".encode(), {}
         if path in self.files:
             return 200, "application/pdf", self.files[path], {"Content-Disposition": 'attachment; filename="pedido.pdf"'}
         return 404, html, b"", {}
@@ -1350,6 +1576,141 @@ async def test_lista_salva_relatorio_pela_aba_relatorio(tela, drive, settings, i
     assert set(drive.orders(folder)) == {MEU} and programa.load_done()["777"]["igut"] == "RELATORIOS/900"
 
 
+async def test_do_pedido_aprovado_ate_a_guia_num_comando_so(tela, drive, settings, monkeypatch, igut, tmp_path, capsys) -> None:
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    fake, closed, pdf = FakeGdf(), [], tmp_path / "guia.pdf"
+    pdf.write_bytes(b"%PDF-guia")
+    fake.answer = {"status": "AUTHORIZED", "guide_number": "13200001", "auth_password": "901", "validity_date": "26/01/2027", "pdf_path": str(pdf)}
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+
+    async def close(self, job, result, **_) -> dict:
+        closed.append((job.igut_appointment_id, job.metadata["patient_id"], result.guide_number))
+        return {"success": True, "errors": [], "pdf_uploaded": True}
+
+    monkeypatch.setattr(GuideOrchestrator, "igut_close_guide", close)
+    [plan] = EM_USO.orders(horario("Triagem", conv="GDF Saúde", esp="Ginecologista"))
+    browser, _ = await tela("?convenio=GDF SAUDE")
+
+    # Sem o pedido no Drive, nem começa.
+    await programa.authorize(browser, settings, "Asa Norte", [plan])
+    assert "o pedido médico ainda não está no Drive" in capsys.readouterr().out and fake.calls == []
+
+    assert await programa.run_list(browser, settings, "Asa Norte", [plan]) == []
+    # Outra pessoa já lançou uma guia neste atendimento: não pede outra.
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "555"}
+    await programa.authorize(browser, settings, "Asa Norte", [plan])
+    assert "já tem a guia nº 555" in capsys.readouterr().out and fake.calls == []
+    # Só as datas, sem o número: foi assim que a equipe deixou uma guia de outubro numa paciente remarcada.
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "", "Consultadataautorizacao": "21/10/2026", "Consultavalidadedasenha": "20/12/2026"}
+    await programa.authorize(browser, settings, "Asa Norte", [plan])
+    said = capsys.readouterr().out
+    assert "uma guia sem número neste atendimento (autorizada em 21/10/2026, validade 20/12/2026)" in said and "vence antes do atendimento" in said
+    assert fake.calls == []
+    # Confirmar que precisa de outra não serve para guia que ainda vale.
+    igut.guides["777"]["Consultavalidadedasenha"] = "20/12/2099"
+    await programa.authorize(browser, settings, "Asa Norte", [plan], renew=True)
+    assert "Não pedi outra" in capsys.readouterr().out and fake.calls == []
+    igut.guides["777"]["Consultavalidadedasenha"] = "20/12/2026"
+    igut.guides["777"] = {**igut.guides["777"]}
+    renewed = True
+
+    await programa.authorize(browser, settings, "Asa Norte", [plan], renew=renewed)
+    said = capsys.readouterr().out
+    assert "venceu em 20/12/2026. Como foi confirmado, peço uma nova" in said
+    igut.guides.clear()
+    [(name, request, _)] = fake.calls
+    [order] = drive.orders(folder).values()
+    assert name == "com pedido" and (request.codes, request.cid) == (("41401514",), "R06.0")
+    assert request.order_pdf.read_bytes() == order["data"]  # o mesmo arquivo que foi assinado no iGUT
+    assert closed == [("777", "2", "13200001")] and "GUIA AUTORIZADA: nº 13200001 | senha 901 | validade 26/01/2027" in said
+    assert "Tudo guardado" in said and len(igut.sent) == 1
+
+    # Rodar o comando inteiro de novo não faz outro pedido nem outra guia.
+    await programa.authorize(browser, settings, "Asa Norte", [plan])
+    assert "já está pronta" in capsys.readouterr().out and len(fake.calls) == len(closed) == 1
+
+
+async def test_guia_so_e_lancada_no_horario_da_mesma_paciente(tela, settings, igut, tmp_path) -> None:
+    pdf = tmp_path / "guia.pdf"
+    pdf.write_bytes(b"%PDF-guia")
+    browser, page = await tela()
+    await page.goto(f"{igut.address}/")
+    scraper = IgutWebScraper(base_url=igut.address, dry_run=False)
+    scraper._page, scraper._context = page, browser.contexts[0]
+
+    async def close(patient: str) -> dict:
+        return await scraper.close_guide(
+            appointment_id="777", guide_number="13200001", auth_password="901", validity_date="26/01/2027", authorization_date="27/12/2026",
+            procedure_codes=["41401514"], pdf_local_path=str(pdf), expected_patient_id=patient,
+        )
+
+    other = await close("9")
+    assert not other["success"] and "é de outra paciente" in other["errors"][0]
+    assert (igut.status, igut.uploads, igut.guides) == ({}, [], {})  # nada foi gravado
+    igut.forgets_guide = igut.required = True
+    lost = await close("2")
+    assert not lost["codigos_guia_filled"] and not lost["status_changed"] and not lost["success"]
+    assert "campo obrigatório" in lost["errors"][0] and "não guardou a guia 13200001" in lost["errors"][1] and "Senha obrigatória" in lost["errors"][1]
+    igut.forgets_guide = igut.required = False
+    await page.evaluate("window.vencida = 1")  # com a carteirinha vencida, a tela não salva e não diz nada
+    silent = await close("2")
+    assert not silent["codigos_guia_filled"] and "validade da carteirinha" in silent["errors"][0]
+    await page.evaluate("window.vencida = 0")
+    igut.forgets_dates = True
+    dates = await close("2")
+    assert not dates["codigos_guia_filled"] and "não a data da autorização" in dates["errors"][0], dates
+    igut.forgets_dates = False
+    igut.same_day = True  # a paciente tem outros horários no mesmo dia
+    igut.slots.pop("777", None)  # volta a "Agendado"
+    igut.status.clear()
+    good = await close("2")
+    assert good["success"] and good["codigos_guia_filled"] and good["pdf_uploaded"] and good["status_changed"], good
+    assert await page.evaluate("window.perguntou") == 1  # o iGUT perguntou
+    assert igut.replicated == 0 and not await page.locator(".jconfirm-open").count()  # recusou replicar o status
+    assert igut.status == {"777": "estado=7"} and igut.guides["777"] == {
+        "ConsultaGuiaOperadora": "13200001", "Consultasenha": "901", "Consultadataautorizacao": "27/12/2026", "Consultavalidadedasenha": "26/01/2027",
+    }
+    # De novo, com o status já "Autorizado": não grava o status outra vez.
+    igut.status.clear()
+    again = await close("2")
+    assert again["success"] and again["status_changed"] and igut.status == {}, again
+
+
+async def test_repetir_o_fechamento_nao_manda_o_pdf_em_dobro_nem_troca_as_datas(settings, monkeypatch) -> None:
+    orch, _ = orchestrator(settings)
+    calls: list[dict] = []
+
+    class Scraper:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_) -> None:
+            return None
+
+        async def close_guide(self, **call) -> dict:
+            calls.append(call)
+            return {"success": False, "errors": ["caiu"], "pdf_uploaded": bool(call["pdf_local_path"])}
+
+    monkeypatch.setattr(orch, "_igut_scraper", lambda **_: Scraper())
+    result = PortalExecutionResult(final_status="AUTHORIZED", guide_number="1", validity_date="26/01/2027", pdf_local_path="guia.pdf")
+    saved, _ = orch.store.upsert_job(job())
+    first = await orch.igut_close_guide(saved, result)
+    saved = orch.store.update_job(saved.id, metadata_patch={"igut_close": first})
+    second = await orch.igut_close_guide(saved, result)
+    assert [c["pdf_local_path"] for c in calls] == ["guia.pdf", None] and second["pdf_uploaded"]
+    assert calls[0]["authorization_date"] == f"{datetime.now():%d/%m/%Y}"  # sem a data do convênio, vale hoje; nunca a validade
+
+
+async def test_guia_negada_guarda_o_numero(gdf) -> None:
+    orch, fake, _ = gdf
+    fake.answer = {"status": "DENIED", "guide_number": "13200009", "denial_reason": "O GDF negou a guia 13200009."}
+    result = await run(orch, **triagem_gdf())
+    assert (result["status"], result["guide_number"]) == (GuideJobStatus.DENIED, "13200009")
+    await orch.process_job(result["id"])
+    assert [c[0] for c in fake.calls] == ["com pedido", "acompanha"]  # negada: não pede de novo sozinho
+
+
 async def test_sem_internet_avisa_e_segue(settings, respostas, capsys) -> None:
     async def offline(url: str) -> None:
         raise PlaywrightError("net::ERR_INTERNET_DISCONNECTED")
@@ -1435,6 +1796,24 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
     with pytest.raises(SystemExit):
         await run_program("--aprovar-lista")
     assert "ainda está em teste" in capsys.readouterr().err
+    # Um atendimento só: o pedido e, com --autorizar, a guia dele.
+    modes.clear()
+    said = await run_program("--atendimento", "4", "--aprovar-lista", "--autorizar")
+    assert "1 atendimento(s)" in said and prepared == ["4", "4"]
+    assert modes[0] is programa.run_list and modes[1].func is programa.authorize
+    monkeypatch.setattr(programa.MedicalOrderCatalog, "load", lambda path: EM_USO)
+    await run_program("--atendimento", "5", "--autorizar")  # consulta sem pedido: vai direto para a guia
+    assert prepared == ["5"]
+    with pytest.raises(SystemExit, match="não está na agenda"):
+        await run_program("--atendimento", "999")
+    with pytest.raises(SystemExit):
+        await run_program("--autorizar")
+    assert "um --atendimento por vez" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        await run_program("--atendimento", "4", "--pedir-nova-guia")
+    assert "com --autorizar" in capsys.readouterr().err
+    await run_program("--atendimento", "4", "--autorizar", "--pedir-nova-guia")
+    assert modes[-1].keywords == {"visible": False, "renew": True}
 
     async def no_internet(*_):
         raise httpx.ConnectError("")

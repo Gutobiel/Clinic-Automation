@@ -136,6 +136,7 @@ class IgutOrderAssistant:
         self.today = today or date.today()
         self.patient_notes: list[str] = []
         self._mine: set[str] = set()  # atendimentos que este programa abriu; os outros ele não finaliza
+        self._last = "iGUT"  # o último botão, para dizer onde parou
         self._ready: tuple[str, list[str], Any] | None = None  # o que `prepare` deixou na tela, para `sign` comparar
         self._signed: tuple[str, ...] | None = None  # atendimento em que `sign` salvou
 
@@ -146,12 +147,21 @@ class IgutOrderAssistant:
 
         `released` é o texto exato do botão que `sign` ou `finish` pode apertar, e uma vez só: repetir o clique
         salvaria dois pedidos. Por isso ele primeiro ensaia, até nada cobrir o botão.
+
+        Os avisos que cobrem a tela aparecem um depois do outro, às vezes atrasados. O tempo de fechar cada um
+        não conta no limite do clique.
         """
+        self._last = what
         shown, label = await target.evaluate("e => [e.innerText || '', [e.innerText, e.value, e.title].filter(Boolean).join(' ')]")
         if _FORBIDDEN.search(normalize_text(label)) and (not released or _alnum(shown) != _alnum(released)):
             raise OrderPreparationError(f"Parei antes de clicar em '{what}': este botão é só do médico.")
-        end, trial = time.monotonic() + (timeout_ms or self.timeout_ms) / 1000, bool(released)
+        limit, trial = (timeout_ms or self.timeout_ms) / 1000, bool(released)
+        notices = 0 if await target.evaluate("e => !!e.closest('.jconfirm')") else 10  # o botão do próprio aviso
+        end = time.monotonic() + limit
         while True:
+            if notices and await self._close_notices(what):
+                self._last, notices, end = what, notices - 1, time.monotonic() + limit
+                continue
             left = max(200, (end - time.monotonic()) * 1000)
             try:
                 await target.click(timeout=min(2000, left), trial=trial)
@@ -159,10 +169,9 @@ class IgutOrderAssistant:
                     return
                 trial = False
             except PlaywrightError as exc:
-                if time.monotonic() >= end or (released and not trial):
+                gone = "not attached" in str(exc)  # o iGUT redesenhou a tela: este botão não volta mais
+                if time.monotonic() >= end or gone or (released and not trial):
                     raise
-                if "intercepts pointer events" in str(exc):
-                    await self._close_notices(what)
 
     async def _notice(self) -> tuple[Any, str]:
         """Aviso do iGUT que está na frente da tela, com o texto dele."""
@@ -172,14 +181,14 @@ class IgutOrderAssistant:
         notice = shown.as_element()
         return notice, " ".join((await notice.inner_text()).split()) if notice else ""
 
-    async def _close_notices(self, what: str) -> None:
-        """O iGUT cobre a tela com avisos de estoque e com a observação da paciente.
+    async def _close_notices(self, what: str) -> bool:
+        """O iGUT cobre a tela com avisos de estoque e com a observação da paciente. False se não há aviso.
 
         Fecha só esses dois, e guarda a observação para mostrar a quem confere. Qualquer outro é com a pessoa.
         """
         notice, text = await self._notice()
         if not notice:
-            return
+            return False
         note = re.match(r"Informa[cç][oõ]es do Paciente\s*(.*?)(?:\s*OK)?$", text, re.I)
         if not note and "ESTOQUE" not in normalize_text(text):
             raise OrderPreparationError(f"Há um aviso do iGUT na frente de '{what}': \"{text[:150]}\". Responda ao aviso e tente de novo.")
@@ -191,8 +200,12 @@ class IgutOrderAssistant:
             raise OrderPreparationError("O aviso do iGUT não tem botão de fechar. Feche à mão e tente de novo.")
         if note and note[1] and note[1] not in self.patient_notes:
             self.patient_notes.append(note[1])
-        await self._click(close, f"fechar o aviso {'da paciente' if note else 'de estoque'}", timeout_ms=3000)
+        try:
+            await self._click(close, f"fechar o aviso {'da paciente' if note else 'de estoque'}", timeout_ms=3000)
+        except PlaywrightError:
+            pass  # sumiu sozinho ou outro aviso entrou na frente: quem chamou olha de novo
         await asyncio.sleep(0.5)  # o aviso some aos poucos
+        return True
 
     async def _poll(self, check: Callable[[], Awaitable[Any]], seconds: float | None = None, every: float = 0.2) -> Any:
         """Repete `check` até dar certo ou acabar o tempo; devolve o último resultado."""
@@ -300,6 +313,7 @@ class IgutOrderAssistant:
     async def open(self, plan: OrderPlan, *, unidade: str) -> str:
         """Abre o atendimento de hoje da paciente, ou continua o que está aberto. Devolve o login conferido."""
         self.patient_notes, self._ready = [], None
+        await self._show_window()
         logged = await self._poll(self.logged_doctor)  # o topo da página pode demorar a aparecer
         if not same_doctor(logged, plan.medico):
             raise OrderPreparationError(
@@ -307,6 +321,22 @@ class IgutOrderAssistant:
             )
         await self._open_consultation(plan, str((plan.appointment.get("unit") or {}).get("name") or unidade))
         return logged
+
+    async def _show_window(self) -> None:
+        """Traz o iGUT para a frente, do tamanho da tela, como no vídeo.
+
+        Esquecida minimizada, a janela quase não se redesenha e os cliques não respondem; estreita, ela esconde o menu.
+        """
+        session = await self.page.context.new_cdp_session(self.page)
+        try:
+            # O Chrome não maximiza uma janela minimizada: ela volta ao normal primeiro.
+            for state in ("normal", "maximized"):
+                window = await session.send("Browser.getWindowForTarget")
+                if window["bounds"].get("windowState") in ("minimized", "normal"):
+                    await session.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds": {"windowState": state}})
+        finally:
+            await session.detach()
+        await self.page.bring_to_front()
 
     async def prepare(self, plan: OrderPlan, *, unidade: str) -> dict[str, Any]:
         """Deixa o pedido preenchido na tela, sem salvar. Retorna o que foi conferido."""
@@ -320,7 +350,7 @@ class IgutOrderAssistant:
             return {"medico_logado": logged, **filled}
         except PlaywrightError as exc:
             raise OrderPreparationError(
-                f"A tela do iGUT não respondeu como no vídeo ({str(exc).splitlines()[0][:150]})."
+                f"A tela do iGUT não respondeu como no vídeo em '{self._last}' ({str(exc).splitlines()[0][:150]})."
             ) from exc
 
     async def _open_consultation(self, plan: OrderPlan, unidade: str) -> None:
@@ -392,20 +422,30 @@ class IgutOrderAssistant:
             )
             return await rows.evaluate("r => r.length") > 0
 
-        if not await self._poll(look):
-            raise OrderPreparationError("Não encontrei na tela: paciente com o CPF da agenda.")
-        await asyncio.sleep(0.4)  # a lista ainda pode mudar com a última letra digitada
-        await look()
-        lines = await rows.evaluate("r => r.map(x => x.fields)")
-        if len(lines) != 1:
-            raise OrderPreparationError(f"Há {len(lines)} cadastros com este CPF. Confira qual é o certo.")
-        fields = lines[0]
-        if _alnum(fields[0]) != _alnum(name):
-            raise OrderPreparationError(f"O nome no iGUT ({fields[0]}) é diferente do nome na agenda ({name}).")
-        if _alnum(insurance) not in [_alnum(f) for f in fields[2:]]:
-            raise OrderPreparationError(f"O convênio do cadastro não é o da agenda ({insurance}).")
-        element = (await rows.evaluate_handle("r => r[0].element")).as_element()
-        await self._click(element, "paciente")
+        for tries_left in (2, 1, 0):
+            if not await self._poll(look):
+                raise OrderPreparationError("Não encontrei na tela: paciente com o CPF da agenda.")
+            await asyncio.sleep(0.4)  # a lista ainda pode mudar com a última letra digitada
+            await look()
+            lines = await rows.evaluate("r => r.map(x => x.fields)")
+            if len(lines) != 1:
+                raise OrderPreparationError(f"Há {len(lines)} cadastros com este CPF. Confira qual é o certo.")
+            fields = lines[0]
+            if _alnum(fields[0]) != _alnum(name):
+                raise OrderPreparationError(f"O nome no iGUT ({fields[0]}) é diferente do nome na agenda ({name}).")
+            if _alnum(insurance) not in [_alnum(f) for f in fields[2:]]:
+                raise OrderPreparationError(f"O convênio do cadastro não é o da agenda ({insurance}).")
+            element = (await rows.evaluate_handle("r => r[0].element")).as_element()
+            try:
+                await self._click(element, "paciente")
+                break
+            except PlaywrightError as exc:  # a lista se refez no meio do clique: procura e confere tudo de novo
+                if not tries_left or "not attached" not in str(exc):
+                    raise
+                await asyncio.sleep(0.5)
+                shown = re.search(r"CPF:\s*([\d.\- ]{11,})", await self._text())
+                if shown and _digits(shown.group(1)) == cpf:
+                    break  # o clique valeu e a ficha abriu; ela é conferida logo depois
         await self._loaded()
         return [f for f in fields[2:] if f.isdigit()]
 

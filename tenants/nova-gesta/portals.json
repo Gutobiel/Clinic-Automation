@@ -7,6 +7,15 @@
       "login_url": "https://gdf.maida.health/sso/login",
       "consult_url": "https://gdf.maida.health/solicitacoes/consulta",
       "sp_sadt_url": "https://gdf.maida.health/solicitacoes/sp-sadt",
+      "sp_sadt": {
+        "fonte": "Telas do portal e 47 guias de triagem da própria equipe, lidas em 27/12/2026",
+        "cbo": "999999",
+        "regime": "01 - Ambulatorial",
+        "carater": "1 - Eletivo",
+        "tipo_atendimento": "23 - Exame",
+        "tabela": "22 - Procedimentos e eventos em saúde",
+        "anexo": "03 – Pedido do profissional de saúde"
+      },
       "history_url": "https://gdf.maida.health/solicitacoes/historico/solicitacao",
       "max_items_per_guide": 4,
       "requires_medical_order_attachment": true,

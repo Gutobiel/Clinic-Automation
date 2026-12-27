@@ -1,0 +1,285 @@
+"""Guia com pedido médico no GDF, numa réplica das telas do portal. Tudo aqui é fictício."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_medical_orders import MARCONDES, ROOT
+
+from core.config.settings import load_tenant_pack
+from core.connectors import maida_gdf
+from core.connectors.maida_gdf import (
+    MaidaGdfConnector,
+    SpSadtRequest,
+    check_sp_sadt_summary,
+    gdf_beneficiary_matches,
+    gdf_guide_status,
+    gdf_professional_matches,
+)
+
+REGRAS = load_tenant_pack("nova-gesta").portals["gdf_saude"]["sp_sadt"]
+HOJE = date.today().isoformat()
+NOME, CARTAO, CPF = "PACIENTE TESTE SILVA", "0012345678", "52998224725"
+MARCIA = "MARCIA MARIA HOLANDA RODRIGUES VASCONCELOS"
+TELA = (ROOT / "tests/fixtures/gdf_replica.html").read_text(encoding="utf-8")
+
+
+def pedido(tmp_path: Path, **muda) -> SpSadtRequest:
+    pdf = tmp_path / "pedido.pdf"
+    pdf.write_bytes(b"%PDF-1.4 pedido assinado")
+    base = {
+        "card_number": CARTAO, "patient_cpf": CPF, "patient_name": NOME, "requester_name": MARCONDES, "requester_crm": "17641",
+        "executor_name": f"Dra. {MARCIA}", "executor_crm": "17506", "specialty": "Ginecologista", "codes": ("41401514",), "cid": "R06.0",
+        "order_pdf": pdf, "order_date": HOJE,
+    }
+    return SpSadtRequest(**{**base, **muda})
+
+
+class Portal:
+    """O lado do convênio: responde às telas e à leitura do histórico, e guarda tudo o que chega."""
+
+    def __init__(self, resposta: str = "AUTORIZADA", **cenario) -> None:
+        self.resposta, self.cenario = resposta, cenario
+        self.guias: list[dict] = []
+        self.enviados: list[dict] = []
+        self.capturados: list[str] = []
+        self.cancelamentos = 0
+        self.linha: list[str] = []  # a ordem em que as coisas aconteceram
+        self.cai_no_envio = False  # o envio chega ao convênio, mas a resposta se perde
+        self.some_no_envio = False  # o envio nem chega
+
+    def guia(self, codigo: str = "41401514", situacao: str = "AUTORIZADA", cartao: str = CARTAO, dia: str = HOJE, tipo: str = "SP_SADT") -> dict:
+        n = len(self.guias) + 1
+        nova = {
+            "idGuia": f"guia-{n}", "tipoGuia": tipo, "data": f"{dia}T10:00:00", "codBeneficiario": cartao, "cpfBeneficiario": "",
+            "numeroGuia": f"1320000{n}", "senha": f"90{n}", "situacaoAtual": situacao, "codigo": codigo,
+        }
+        self.guias.insert(0, nova)
+        return nova
+
+    def le(self, url: str) -> dict:
+        if "historico/prestador" in url:
+            return {"content": [dict(g) for g in self.guias]}
+        guia = next(g for g in self.guias if g["idGuia"] == url.split("guiaspsadt-v2/")[1].split("/")[0])
+        itens = [{"codigoProcedimento": c} for c in guia["codigo"].split()]
+        return {"numeroGuia": guia["numeroGuia"], "situacao": guia["situacaoAtual"], "dataVencimento": "2027-01-26", "procedimentosSolicitados": itens}
+
+    async def atende(self, route) -> None:
+        url, metodo = route.request.url, route.request.method
+        if metodo == "OPTIONS" or "maida.health" not in url:
+            await route.fulfill(status=204, headers=CORS)
+        elif url.startswith("https://gdf.maida.health"):
+            await route.fulfill(body=TELA, content_type="text/html")
+        elif metodo == "GET":
+            await route.fulfill(json=self.le(url), headers=CORS)
+        elif url.endswith("/guiaspsadt-v2"):
+            self.linha.append("envio")
+            if self.some_no_envio:
+                await route.abort()
+                return
+            corpo = json.loads(route.request.post_data)
+            self.enviados.append(corpo)
+            self.guia(" ".join(i[0] for i in corpo["itens"]), self.resposta)
+            await (route.abort() if self.cai_no_envio else route.fulfill(json={}, headers=CORS))
+        elif url.endswith("/executar"):
+            guia = next(g for g in self.guias if g["idGuia"] in url)
+            guia["situacaoAtual"] = "EXECUTADA"
+            self.capturados.append(route.request.post_data)
+            await route.fulfill(json={}, headers=CORS)
+        else:
+            self.cancelamentos += 1
+            await route.fulfill(json={}, headers=CORS)
+
+
+CORS = {"access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*"}
+
+
+@pytest.fixture
+def conector(monkeypatch, tmp_path):
+    rapido = SimpleNamespace(
+        sleep=lambda s: asyncio.sleep(s * 0.06), get_running_loop=asyncio.get_running_loop, Future=asyncio.Future,
+    )
+    monkeypatch.setattr(maida_gdf, "asyncio", rapido)
+
+    def novo(portal: Portal, **opcoes) -> MaidaGdfConnector:
+        class NaReplica(MaidaGdfConnector):
+            _TYPING_MS = 0
+
+            async def start(self) -> None:
+                await super().start()
+                await self._context.route("**/*", portal.atende)
+                await self._context.add_init_script(f"sessionStorage.cenario = {json.dumps(json.dumps(portal.cenario))}")
+
+            async def _read(self, url: str) -> dict:  # esta leitura não passa pelas telas
+                if not self._history:
+                    await self._open_history()
+                assert self._history["headers"]["authorization"] == "Bearer teste"
+                return portal.le(url)
+
+        return NaReplica(
+            username="clinica", password="senha", headless=True, slow_mo=0, downloads_dir=tmp_path / "baixados", screenshots_dir=tmp_path / "telas",
+            in_analysis_wait_seconds=0, in_analysis_poll_interval_seconds=1, **opcoes,
+        )
+
+    return novo
+
+
+async def pede(conector, portal: Portal, tmp_path: Path, **muda) -> dict:
+    async with conector(portal) as gdf:
+        return await gdf.authorize_with_order(
+            pedido(tmp_path, **muda), REGRAS, sent=lambda: portal.linha.append("aviso"), pdf_dest=tmp_path / "guia.pdf",
+        )
+
+
+async def procura(conector, portal: Portal, tmp_path: Path, numero: str = "", codigos: tuple[str, ...] = ()) -> dict:
+    async with conector(portal) as gdf:
+        return await gdf.fetch_guide(numero, card_number=CARTAO, patient_cpf=CPF, since=HOJE, codes=codigos, pdf_dest=tmp_path / "guia.pdf")
+
+
+async def test_pede_a_guia_com_o_pedido_anexado_uma_vez_so(conector, tmp_path) -> None:
+    portal = Portal()
+    r = await pede(conector, portal, tmp_path)
+    assert (r["status"], r["guide_number"], r["auth_password"], r["validity_date"]) == ("AUTHORIZED", "13200001", "901", "26/01/2027"), r
+    [enviado] = portal.enviados
+    assert enviado["cartao"] == CARTAO and enviado["arquivo"] == "%PDF-1.4 pedido assinado"
+    assert enviado["itens"] == [["41401514", "Oximetria Nao Invasiva", "1"]]
+    assert enviado["campos"][:9] == [
+        "17641 - MARCONDES CARNEIRO LEITE JUNIOR", "999999 - CBO do prestador solicitante desconhecido ou não informado", "01 - Ambulatorial",
+        "GINECOLOGIA E OBSTETRICIA", "1 - Eletivo", "23 - Exame", "R060 - Dispnéia", "17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL",
+        "999999 - CBO do prestador solicitante desconhecido ou não informado",
+    ]
+    assert portal.linha == ["aviso", "envio"]  # o registro de que foi enviado vem antes do clique
+    assert portal.capturados == ["1"] and portal.cancelamentos == 0
+    assert Path(r["pdf_path"]).read_bytes() == b"%PDF-1.4 guia 13200001"
+
+
+async def test_lista_que_muda_no_meio_do_clique_nao_troca_a_escolha(conector, tmp_path) -> None:
+    portal = Portal(redesenha=1)
+    r = await pede(conector, portal, tmp_path, codes=("40901300", "40901122"))
+    assert r["status"] == "AUTHORIZED", r
+    assert portal.enviados[0]["campos"][2:8] == [
+        "01 - Ambulatorial", "GINECOLOGIA E OBSTETRICIA", "1 - Eletivo", "23 - Exame", "R060 - Dispnéia", "17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL",
+    ]
+    assert [i[0] for i in portal.enviados[0]["itens"]] == ["40901300", "40901122"]
+
+
+async def test_guia_com_varios_itens_captura_todos(conector, tmp_path) -> None:
+    portal = Portal()
+    r = await pede(conector, portal, tmp_path, codes=("40901300", "40901122"))
+    assert r["status"] == "AUTHORIZED" and [i[0] for i in portal.enviados[0]["itens"]] == ["40901300", "40901122"]
+    assert portal.capturados == ["2"]
+
+
+@pytest.mark.parametrize(("cenario", "muda", "motivo"), [
+    ({"nome": "PACIENTE TESTE SOUZA"}, {}, "não mostrou este nome com este número"),
+    ({}, {"card_number": "0099999999"}, "não mostrou este nome com este número"),
+    ({"trocacartao": "0099999999"}, {}, "a carteirinha"),
+    ({"semcid": 1}, {}, "CID-10 (Principal)"),
+    ({}, {"cid": "Z34.9"}, "CID-10 (Principal)"),
+    ({"semexecutante": 1}, {}, "Profissional executante"),
+    ({}, {"executor_crm": "11111"}, "Profissional executante"),
+    ({"apaga": 1}, {}, "mudou sozinho"),
+    ({}, {"codes": ("41401599",)}, "41401599"),
+    ({}, {"requester_name": "Outro Médico Qualquer"}, "Profissional solicitante"),
+])
+async def test_qualquer_diferenca_para_antes_de_enviar(conector, tmp_path, cenario: dict, muda: dict, motivo: str) -> None:
+    portal = Portal(**cenario)
+    r = await pede(conector, portal, tmp_path, **muda)
+    assert r["status"] == "NEEDS_PERSON" and motivo in r["denial_reason"], r
+    assert portal.enviados == [] and portal.linha == []
+
+
+async def test_guia_que_ja_existe_nao_e_pedida_de_novo(conector, tmp_path) -> None:
+    portal = Portal()
+    portal.guia(situacao="AUTORIZADA")
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "NEEDS_PERSON" and "já tem guia deste exame" in r["denial_reason"] and "13200001" in r["denial_reason"]
+    assert portal.enviados == []
+
+
+async def test_guia_antiga_negada_ou_de_outra_pessoa_nao_impede(conector, tmp_path) -> None:
+    portal = Portal()
+    portal.guia(situacao="NEGADA")
+    portal.guia(situacao="CANCELADA")
+    portal.guia(cartao="0088888888")
+    portal.guia(codigo="40901300")
+    portal.guia(dia="2026-01-05")
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "AUTHORIZED" and r["guide_number"] == "13200006" and len(portal.enviados) == 1
+
+
+async def test_se_a_internet_cai_no_envio_procura_a_guia_em_vez_de_mandar_outra(conector, tmp_path) -> None:
+    portal = Portal()
+    portal.cai_no_envio = True
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "AUTHORIZED" and len(portal.enviados) == 1
+
+    # O envio não chegou, mas o programa não tem como saber: chama uma pessoa, sem insistir.
+    perdido = Portal()
+    perdido.some_no_envio = True
+    r = await pede(conector, perdido, tmp_path)
+    assert r["status"] == "NEEDS_PERSON" and "não envia de novo" in r["denial_reason"] and perdido.linha == ["aviso", "envio"]
+
+
+async def test_depois_de_uma_parada_no_meio_so_procura_a_guia(conector, tmp_path) -> None:
+    portal = Portal()
+    portal.guia()
+    portal.guia(codigo="40901300")
+    portal.guia(codigo="10101012", tipo="GUIA_DE_CONSULTA")
+    r = await procura(conector, portal, tmp_path, codigos=("41401514",))
+    assert (r["status"], r["guide_number"]) == ("AUTHORIZED", "13200001")
+    r = await procura(conector, portal, tmp_path)  # a da consulta, que não tem pedido
+    assert (r["status"], r["guide_number"], portal.linha) == ("AUTHORIZED", "13200003", [])
+    vazio = Portal()
+    r = await procura(conector, vazio, tmp_path, codigos=("41401514",))
+    assert r["status"] == "NEEDS_PERSON" and "não pede outra" in r["denial_reason"] and vazio.linha == []
+
+
+@pytest.mark.parametrize(("resposta", "status"), [("EM_ANALISE", "IN_ANALYSIS"), ("NEGADA", "DENIED"), ("AUTORIZADA_PARCIALMENTE", "NEEDS_PERSON")])
+async def test_o_que_nao_foi_autorizado_nao_e_capturado(conector, tmp_path, resposta: str, status: str) -> None:
+    portal = Portal(resposta)
+    r = await pede(conector, portal, tmp_path)
+    assert (r["status"], r["guide_number"]) == (status, "13200001") and "13200001" in r["denial_reason"]
+    assert len(portal.enviados) == 1 and portal.capturados == [] and not r["pdf_path"]
+
+
+async def test_acompanha_a_guia_em_analise_sem_pedir_outra(conector, tmp_path) -> None:
+    portal = Portal()
+    guia = portal.guia(situacao="EM_ANALISE")
+
+    assert (await procura(conector, portal, tmp_path, guia["numeroGuia"]))["status"] == "IN_ANALYSIS"
+    guia["situacaoAtual"] = "AUTORIZADA"
+    r = await procura(conector, portal, tmp_path, guia["numeroGuia"])
+    assert (r["status"], r["validity_date"]) == ("AUTHORIZED", "26/01/2027") and portal.capturados == ["1"]
+    # A equipe já capturou: só imprime.
+    r = await procura(conector, portal, tmp_path, guia["numeroGuia"])
+    assert r["status"] == "AUTHORIZED" and portal.capturados == ["1"] and Path(r["pdf_path"]).is_file()
+    assert (await procura(conector, portal, tmp_path, "99999999"))["status"] == "NEEDS_PERSON"
+    assert portal.enviados == [] and portal.cancelamentos == 0
+
+
+def test_so_aceita_o_mesmo_profissional_e_a_mesma_paciente() -> None:
+    opcao = "17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL"  # o portal corta em 40 letras
+    assert gdf_professional_matches(opcao, f"Dra. {MARCIA}")
+    assert not gdf_professional_matches("17506 - MARCIA MARIA HOLANDA", MARCIA) and not gdf_professional_matches(opcao, "MARCIA MARIA")
+    linha = f"{NOME}\nCartão: {CARTAO}"
+    assert gdf_beneficiary_matches(linha, name="Paciente  Teste Silva", card="0012345678", cpf="")
+    for errado in ({"name": "Paciente Teste"}, {"card": "0012345679"}, {"card": "12345678"}, {"card": ""}, {"name": ""}):
+        certo = {"name": "Paciente Teste Silva Souza" if errado.get("name") == "Paciente Teste" else NOME, "card": CARTAO, "cpf": ""}
+        assert not gdf_beneficiary_matches(linha, **{**certo, **{k: v for k, v in errado.items() if v != "Paciente Teste"}})
+
+
+def test_resposta_do_convenio_so_vale_se_for_conhecida() -> None:
+    seen = {s: gdf_guide_status(s) for s in ("AUTORIZADA", "EXECUTADA", "NEGADA", "CANCELADA", "AUTORIZADA_PARCIALMENTE", "EM_ANALISE", "COISA_NOVA", "")}
+    assert seen == {
+        "AUTORIZADA": "AUTHORIZED", "EXECUTADA": "AUTHORIZED", "NEGADA": "DENIED", "CANCELADA": "NEEDS_PERSON",
+        "AUTORIZADA_PARCIALMENTE": "NEEDS_PERSON", "EM_ANALISE": "IN_ANALYSIS", "COISA_NOVA": "IN_ANALYSIS", "": "IN_ANALYSIS",
+    }
+
+
+def test_resumo_vazio_ou_trocado_nunca_libera(tmp_path) -> None:
+    assert len(check_sp_sadt_summary("", pedido(tmp_path), REGRAS)) == 8

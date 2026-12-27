@@ -414,6 +414,7 @@ async def test_preenche_os_grupos_novos_sem_consulta_aberta() -> None:
         ("", "Cardiotocografia", O, {}, ["IC: AVALIAR VITALIDADE FETAL"], "CID: Z34"),
         ("", "Mamografia digital bilateral", G, {}, ["MAMOGRAFIA DIGITAL BILATERAL"], "CID: Z01.4"),
         ("?estoque", "Holter 24h", GO, {}, ["HOLTER 24H"], "CID: I10"),
+        ("?redesenha", "Holter 24h", GO, {}, ["HOLTER 24H"], "CID: I10"),
         ("?aberta", "Doppler das carótidas", GO, {}, ["DOPPLER COLORIDO DAS ARETRIAS E CAROTIDAS"], "CID: I10"),
         ("", "COMBO", G, {}, ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA DE ABDOME TOTAL", "ECOGRAFIA MAMÁRIA BILATERAL",
                               "ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"], "CID: Z01.4"),
@@ -480,6 +481,30 @@ async def test_para_quando_o_pedido_nao_bate() -> None:
     ]
     for case, result in zip(cases, await fill_many(cases, timeout_ms=2500), strict=True):
         assert case[4] in result.get("parou", ""), (case[:3], result)
+
+
+@pytest.mark.asyncio
+async def test_fechar_avisos_nao_gasta_o_tempo_do_clique() -> None:
+    """No iGUT real, os dois avisos de estoque aparecem um depois do outro e, juntos, passavam do limite do clique."""
+    async with replica("?estoque") as page:
+        plan = CAT.plan(appt("US Transvaginal", conv="PARTICULAR"), incluir_particular=True)
+        result = await IgutOrderAssistant(page, timeout_ms=1500).prepare(plan, unidade="Asa Norte")
+        assert "CID: Z01.4" in result["conteudo"] and await page.evaluate(NADA_SALVO)
+
+
+@pytest.mark.asyncio
+async def test_janela_minimizada_volta_para_a_frente() -> None:
+    async with replica() as page:
+        session = await page.context.new_cdp_session(page)
+
+        async def window() -> dict:
+            return await session.send("Browser.getWindowForTarget")
+
+        await session.send("Browser.setWindowBounds", {"windowId": (await window())["windowId"], "bounds": {"windowState": "minimized"}})
+        assert (await window())["bounds"]["windowState"] == "minimized"
+        plan = CAT.plan(appt("US Transvaginal", conv="PARTICULAR"), incluir_particular=True)
+        await IgutOrderAssistant(page).open(plan, unidade="Asa Norte")
+        assert (await window())["bounds"]["windowState"] == "maximized"
 
 
 @pytest.mark.asyncio

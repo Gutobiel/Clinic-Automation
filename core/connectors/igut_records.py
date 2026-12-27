@@ -62,6 +62,13 @@ _CODE_ROWS = """html => {
     return {codes, linked};
 }"""
 
+_GUIDE_FIELDS = {"numero": "ConsultaGuiaOperadora", "senha": "Consultasenha", "autorizada_em": "Consultadataautorizacao", "validade": "Consultavalidadedasenha"}
+_GUIDE = """([html, fields]) => {
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    if (!page.querySelector('#ultimo_seq_pai')) return null;
+    return Object.fromEntries(Object.entries(fields).map(([k, name]) => [k, ((page.querySelector(`[name="${name}"]`) || {}).value || '').trim()]));
+}"""
+
 
 @dataclass(frozen=True)
 class SavedOrder:
@@ -165,6 +172,14 @@ class IgutRecords:
             raise OrderPreparationError("O agendamento no iGUT é de outra pessoa. Não usei a carteirinha.")
         source = slot if slot.get("numerocarteiraconvenio") else person
         return tuple(str(source.get(k) or "").strip() for k in ("numerocarteiraconvenio", "datavalidade"))
+
+    async def guide(self, appointment_id: str) -> dict[str, str]:
+        """O que já está em "Códigos e Guia" do atendimento: numero, senha, autorizada_em e validade. O que falta vem vazio."""
+        _, html = await self._get(f"/consultas/examesnovo/{appointment_id}/CONSULTA", "a guia do atendimento", method="POST")
+        found = await self.page.evaluate(_GUIDE, [html, _GUIDE_FIELDS])
+        if found is None:
+            raise OrderPreparationError("O iGUT não mostrou a guia do atendimento.")
+        return found
 
     async def codes(self, appointment_id: str, *, linked: bool = False) -> list[tuple[str, str]]:
         """Código e nome de cada linha de "Códigos e Guia" do atendimento e, com `linked`, das guias vinculadas a ele."""

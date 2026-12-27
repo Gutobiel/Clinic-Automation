@@ -185,6 +185,28 @@ class GoogleDriveConnector:
                     return f
         return None
 
+    async def find_own_folder(
+        self, *, cpf: str, phone: str = "", name: str = ""
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """A pasta que é mesmo desta paciente e, se não houver, as que podem ser, mas não têm CPF para confirmar.
+
+        Telefone e nome não bastam: mãe e bebê usam o mesmo telefone, e há homônimas. Pasta com outro CPF nunca volta.
+        """
+        wanted = _only_digits(cpf)
+        if wanted and (found := await self.find_patient_folder(cpf=wanted)):
+            return found, []
+        unsure: list[dict[str, Any]] = []
+        for key in ({"phone": phone}, {"name": name}):
+            found = await self.find_patient_folder(**key)
+            if not found or found["id"] in {f["id"] for f in unsure}:
+                continue
+            known = _only_digits(((await self.read_patient_dossier(found["id"])).get("paciente") or {}).get("cpf"))
+            if known and known == wanted:
+                return found, []
+            if not known:
+                unsure.append(found)
+        return None, unsure
+
     async def ensure_patient_folder(
         self,
         *,
@@ -284,7 +306,8 @@ class GoogleDriveConnector:
         current = await self.read_patient_dossier(patient_folder_id)
         updated = _deep_merge(current, patch)
         if append_guide:
-            guides = list(updated.get("guias_emitidas") or [])
+            number = append_guide.get("numero_guia")
+            guides = [g for g in updated.get("guias_emitidas") or [] if not number or g.get("numero_guia") != number]
             guides.append(append_guide)
             updated["guias_emitidas"] = guides
         if append_document:
@@ -293,7 +316,7 @@ class GoogleDriveConnector:
             updated["documentos"] = (
                 {**documents, append_document["categoria"]: append_document}
                 if isinstance(documents, dict)
-                else [*documents, append_document]
+                else [*(d for d in documents if d.get("drive_file_id") != append_document.get("drive_file_id")), append_document]
             )
 
         content_bytes = json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8")
@@ -344,9 +367,20 @@ class GoogleDriveConnector:
         subfolder_name: str = "06_Guias_Autorizadas",
     ) -> dict[str, Any]:
         sub_id = await self.ensure_subfolder(patient_folder_id, subfolder_name)
+        safe_name = filename.replace("'", "\\'")
+        same = await self._list_files(f"'{sub_id}' in parents and name = '{safe_name}' and trashed = false")
         headers = await self._auth_headers()
         data = pdf_path.read_bytes()
         async with httpx.AsyncClient(timeout=60.0) as client:
+            if same:  # o nome já diz de qual guia ou pedido é: atualiza em vez de guardar outra cópia
+                resp = await client.patch(
+                    f"{DRIVE_UPLOAD_BASE}/files/{same[0]['id']}",
+                    headers={**headers, "Content-Type": "application/pdf"},
+                    params={"uploadType": "media", "supportsAllDrives": "true", "fields": "id,name,webViewLink"},
+                    content=data,
+                )
+                resp.raise_for_status()
+                return {**same[0], **resp.json()}
             return await self._multipart_upload(
                 client=client,
                 headers=headers,

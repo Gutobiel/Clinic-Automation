@@ -10,6 +10,9 @@ r"""Prepara no iGUT os pedidos médicos da agenda. O médico confere e assina, u
   4) Uma aprovação do médico para a lista do dia. Daí em diante o programa salva (isso assina), finaliza e
      guarda os PDFs sem perguntar. Em teste: só com --cpf.
      ... --cpf 00000000000 --data 24/12/2026 --incluir-particular --aprovar-lista
+  5) Um atendimento do começo ao fim: o médico aprova, o programa salva e assina o pedido, guarda o PDF no Drive,
+     pede a guia ao convênio com esse mesmo PDF, guarda a guia e lança o número no iGUT.
+     ... --data 28/12/2026 --atendimento 000000 --aprovar-lista --autorizar
 
 A API do iGUT só dá a agenda do dia de um profissional por vez: usa --medico-id, senão
 IGUT_MEDICO_IDS do .env (ids separados por vírgula), senão todos os profissionais da clínica.
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 import os
 import re
@@ -53,8 +57,10 @@ from core.domain.medical_order_catalog import (
     ReportItem,
     order_file_name,
 )
+from core.domain.models import GuideJobStatus
 from core.domain.order_approval import DailyApproval
 from core.orchestrator.router import PortalRouter
+from core.orchestrator.runner import GuideOrchestrator
 from scripts.renovar_sessao_igut import DEBUG_PORT, cdp_ready, find_browser
 from scripts.watcher_agendamento_cpf import fetch_patient_appointments_by_cpf, normalize_cpf_digits
 
@@ -127,9 +133,13 @@ async def load_agenda(api: IgutApiConnector, args: argparse.Namespace) -> list[d
     if not ids:
         ids = await api.list_professional_ids()
         print(f"Lendo a agenda de {len(ids)} profissionais...")
-    appts: list[dict[str, Any]] = []
-    for medico_id in ids:
-        appts += await api.list_scheduled_appointments(args.data, args.data, medico_id=medico_id)
+    at_once = asyncio.Semaphore(6)  # mais que isso pesaria no iGUT da clínica
+
+    async def day_of(medico_id: str) -> list[dict[str, Any]]:
+        async with at_once:
+            return await api.list_scheduled_appointments(args.data, args.data, medico_id=medico_id)
+
+    appts = [a for day in await asyncio.gather(*map(day_of, ids)) for a in day]
     return sorted({a["appointment_id"]: a for a in appts}.values(), key=lambda a: a["time"])
 
 
@@ -152,23 +162,14 @@ class DoubtfulPdf(OrderPreparationError):
 async def patient_folder(drive: GoogleDriveConnector, patient: dict[str, Any], *, sozinho: bool = False) -> str:
     """Pasta da paciente. Achada só pelo telefone ou pelo nome, pode ser da mãe, do bebê ou de um homônimo."""
     cpf = normalize_cpf_digits(patient["cpf"])
-    found = await drive.find_patient_folder(cpf=cpf)
+    found, unsure = await drive.find_own_folder(cpf=cpf, phone=patient["phone"], name=patient["name"])
     if found:
         return found["id"]
-    refused = set()
-    for key in ({"phone": patient["phone"]}, {"name": patient["name"]}):
-        found = await drive.find_patient_folder(**key)
-        if not found or found["id"] in refused:
-            continue
-        known = normalize_cpf_digits(((await drive.read_patient_dossier(found["id"])).get("paciente") or {}).get("cpf"))
-        if known == cpf:
-            return found["id"]
-        if not known and sozinho:
-            raise RuntimeError(f"a pasta '{found['name']}' não tem CPF: confirme se é de {patient['name']}")
-        question = f"  A pasta '{found['name']}' do Drive não tem CPF. É mesmo de {patient['name']}? [s/N] "
-        if not known and (await ask(question)).lower() == "s":
-            return found["id"]
-        refused.add(found["id"])
+    for folder in unsure:
+        if sozinho:
+            raise RuntimeError(f"a pasta '{folder['name']}' não tem CPF: confirme se é de {patient['name']}")
+        if (await ask(f"  A pasta '{folder['name']}' do Drive não tem CPF. É mesmo de {patient['name']}? [s/N] ")).lower() == "s":
+            return folder["id"]
     folder = await drive.create_patient_folder(cpf=cpf, name=patient["name"])
     if not folder:
         raise RuntimeError("a pasta principal do Drive não está configurada")
@@ -607,13 +608,77 @@ async def run_list(browser: Any, settings: AppSettings, unidade: str, plans: lis
     return problems
 
 
+# ---------------------------------------------------------------------- guia no convênio
+
+
+async def authorize(
+    browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan], *, visible: bool = False, renew: bool = False
+) -> None:
+    """Pede a guia de cada atendimento com o pedido que está no Drive. Uma por vez, e só se o iGUT ainda não tiver guia.
+
+    `renew`: uma pessoa confirmou que a guia do iGUT venceu e é preciso outra. Só vale se ela venceu mesmo.
+    """
+    page = await igut_page(browser, settings, refuse)
+    orch = GuideOrchestrator(settings)
+    finished = (GuideJobStatus.AUTHORIZED, GuideJobStatus.COMPLETED)
+    for plan in plans:
+        a = plan.appointment
+        print(f"\n>>> GUIA: {a['patient']['name']} | {a['appointment_type']}{GUIAS[plan.guia]} | {a['insurance']['name']}")
+        if plan.decisao == PREPARAR and "pdf" not in load_done().get(plan.chave, {}):
+            print("  Não pedi a guia: o pedido médico ainda não está no Drive.")
+            continue
+        await orch._create_jobs_from_appointments([a])
+        jobs = orch.store.jobs_of_appointment(settings.tenant_slug, plan.chave)
+        if not jobs:
+            print("  Não pedi a guia: este convênio não tem portal configurado.")
+        for job in jobs:
+            if job.status in finished and not job.metadata.get("pendencias"):
+                print(f"  A guia já está pronta: nº {job.guide_number}. Não pedi outra.")
+                continue
+            if not orch._portal_credentials(job.portal_key)["username"]:
+                print("  Não pedi a guia: falta o login do portal deste convênio no arquivo .env.")
+                continue
+            if not plan.guia and not job.guide_number and not job.metadata.get("portal_sent_at"):
+                try:
+                    known = await IgutRecords(page).guide(a["appointment_id"])
+                except (OrderPreparationError, PlaywrightError) as exc:
+                    print(f"  Não pedi a guia: {why(exc)}")
+                    continue
+                if any(known.values()):  # a equipe às vezes lança só as datas: também é guia que já existe
+                    what = f"a guia nº {known['numero']}" if known["numero"] else "uma guia sem número"
+                    dates = ", ".join(f"{label} {known[k]}" for k, label in (("autorizada_em", "autorizada em"), ("validade", "validade")) if known[k])
+                    late = ""
+                    if re.fullmatch(r"\d{2}/\d{2}/\d{4}", known["validade"]):
+                        if datetime.strptime(known["validade"], "%d/%m/%Y").date() < date.fromisoformat(a["date"][:10]):
+                            late = " Ela vence antes do atendimento: a equipe decide se pede outra."
+                    if not (renew and late):
+                        print(f"  O iGUT já tem {what} neste atendimento{f' ({dates})' if dates else ''}. Não pedi outra.{late}")
+                        continue
+                    print(f"  A guia que estava no iGUT venceu em {known['validade']}. Como foi confirmado, peço uma nova.")
+            made = (await orch.process_job(job.id, headless_override=not visible))["job"]
+            number = f"nº {made['guide_number']}" if made["guide_number"] else "ainda sem número"
+            if made["status"] in finished:
+                print(f"  GUIA AUTORIZADA: {number} | senha {made['auth_password'] or '-'} | validade {made['validity_date'] or '-'}")
+                for item in made["metadata"].get("pendencias") or ["Tudo guardado: PDF no Drive e guia lançada no iGUT."]:
+                    print(f"    {item}")
+            elif made["status"] == GuideJobStatus.IN_ANALYSIS:
+                print(f"  EM ANÁLISE no convênio: {number}. O programa só acompanha; não pede outra.")
+            elif made["status"] == GuideJobStatus.DENIED:
+                print(f"  NEGADA: {made['denial_reason']}")
+            else:
+                print(f"  PRECISA DE ALGUÉM: {made['denial_reason'] or 'a guia não foi concluída.'}")
+
+
 async def prepare_all(settings: AppSettings, unidade: str, plans: list[OrderPlan], run: Callable[..., Awaitable[Any]]) -> None:
     if not cdp_ready():
         profile = ROOT / "data" / "igut_chrome_profile"
         profile.mkdir(parents=True, exist_ok=True)
         subprocess.Popen([
             find_browser(), f"--remote-debugging-port={DEBUG_PORT}", f"--user-data-dir={profile}",
-            "--no-first-run", "--no-default-browser-check", "--start-maximized", settings.igut_web_url,
+            "--no-first-run", "--no-default-browser-check", "--start-maximized",
+            # Sem isto, o Chrome economiza quando outra janela fica por cima, e o programa perde cliques.
+            "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
+            settings.igut_web_url,
         ])
         for _ in range(60):
             if cdp_ready():
@@ -648,9 +713,19 @@ async def main() -> None:
     parser.add_argument(
         "--aprovar-lista", action="store_true", help="O médico aprova a lista do dia e o programa salva e finaliza sozinho."
     )
+    parser.add_argument("--atendimento", default="", help="Só este atendimento (número do agendamento no iGUT).")
+    parser.add_argument("--autorizar", action="store_true", help="Depois do pedido no Drive, pede a guia ao convênio.")
+    parser.add_argument("--mostrar-portal", action="store_true", help="Mostra a janela do portal do convênio enquanto trabalha.")
+    parser.add_argument(
+        "--pedir-nova-guia", action="store_true", help="Com --atendimento: a guia do iGUT venceu antes do atendimento e a equipe confirmou que precisa de outra."
+    )
     args = parser.parse_args()
-    if args.aprovar_lista and not args.cpf:
-        parser.error("--aprovar-lista ainda está em teste: por enquanto, só com o --cpf do cadastro de teste.")
+    if args.aprovar_lista and not (args.cpf or args.atendimento):
+        parser.error("--aprovar-lista ainda está em teste: por enquanto, só com o --cpf do cadastro de teste ou com um --atendimento por vez.")
+    if args.autorizar and not (args.cpf or args.atendimento):
+        parser.error("--autorizar ainda está em teste: por enquanto, só com um --atendimento por vez.")
+    if args.pedir_nova_guia and not (args.atendimento and args.autorizar):
+        parser.error("--pedir-nova-guia vale só para um --atendimento, com --autorizar.")
     if args.incluir_particular and not args.cpf:
         parser.error("--incluir-particular é só para o paciente de teste: informe também --cpf.")
 
@@ -663,13 +738,18 @@ async def main() -> None:
         appts = await load_agenda(api, args)
     except (httpx.HTTPError, RuntimeError) as exc:
         raise SystemExit(f"Não consegui ler a agenda do iGUT ({exc or type(exc).__name__}). Confira a internet e tente de novo.")
+    if args.atendimento:
+        appts = [a for a in appts if str(a["appointment_id"]) == args.atendimento]
+        if not appts:
+            raise SystemExit(f"O atendimento {args.atendimento} não está na agenda de {date.fromisoformat(args.data):%d/%m/%Y}.")
     plans = catalog.plan_agenda(appts, incluir_particular=args.incluir_particular)
     print(f"Agenda de {date.fromisoformat(args.data):%d/%m/%Y}: {len(appts)} atendimento(s).")
     done = load_done()
     show(plans, done, PortalRouter(load_tenant_pack(settings.tenant_slug)))
     waiting = [
         p for p in waiting_pdf(done)
-        if not args.cpf or normalize_cpf_digits(p.appointment["patient"]["cpf"]) == normalize_cpf_digits(args.cpf)
+        if (not args.cpf or normalize_cpf_digits(p.appointment["patient"]["cpf"]) == normalize_cpf_digits(args.cpf))
+        and args.atendimento in ("", str(p.appointment["appointment_id"]))
     ]
     if waiting:
         print(f"\n=== ASSINADO, MAS FALTA O PDF NO DRIVE: {len(waiting)} ===")
@@ -687,6 +767,11 @@ async def main() -> None:
         await prepare_all(settings, catalog.data["unidade_padrao"], todo, run_list if args.aprovar_lista else run_orders)
     elif start:
         print("\nNada novo para preparar.")
+    if args.autorizar:
+        # O registro da guia no iGUT usa esta mesma janela do Chrome.
+        os.environ.setdefault("IGUT_CDP_URL", f"http://127.0.0.1:{DEBUG_PORT}")
+        chosen = [p for p in plans if p.decisao == PREPARAR or (args.atendimento and p.decisao == PULAR)]
+        await prepare_all(settings, catalog.data["unidade_padrao"], chosen, functools.partial(authorize, visible=args.mostrar_portal, renew=args.pedir_nova_guia))
 
 
 if __name__ == "__main__":

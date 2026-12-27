@@ -84,6 +84,8 @@ if (liga('comecado')) obs.value = 'CID: Z34';
 if (liga('relcomecado')) document.querySelector('iframe').srcdoc = '<body contenteditable>Rascunho</body>';
 if (liga('outrosexames')) document.querySelector('[placeholder="Outros Exames"]').value = 'RX DE TÓRAX';
 
+// ?redesenha: a lista se refaz, em outra ordem, quando o mouse chega nela
+if (liga('redesenha')) sug.onmousemove = () => { sug.onmousemove = null; PACIENTES.reverse(); buscar(document.querySelector('#emerg input').value); };
 function buscar(q) { sug.innerHTML = ''; if (q.length < 5) return;
  PACIENTES.filter(p => strip(p[0]).startsWith(strip(q).slice(0, 14))).forEach(p => { const li = novo(sug, 'li', '');
   const a = novo(li, 'a', '', () => { sug.innerHTML = ''; abreFicha(p); }); novo(a, 'b', p[0].slice(0, 9)); a.append(`${p[0].slice(9)}|${p[1]}|${p[2]}|77|${CONV}||(61)90000-0000`); }); }

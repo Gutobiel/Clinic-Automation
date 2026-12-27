@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>GDF Saúde (réplica para testes)</title>
+<!-- Réplica das telas do portal do GDF lidas em 27/12/2026. Nomes, números e pessoas são fictícios.
+     O endereço decide a tela; quem responde às chamadas de rede é tests/test_gdf_com_pedido.py. -->
+<style>
+ body { font: 14px sans-serif; margin: 12px } [hidden] { display: none !important }
+ .campo { margin: 6px 0; min-height: 34px } .menu { border: 1px solid #999; background: #fff }
+ .menu div { padding: 4px; min-height: 20px } .linha { padding: 10px; width: 420px; border: 1px solid #ccc }
+ input[role=combobox] { width: 300px; height: 24px } button { min-height: 24px }
+</style>
+<div id="login" hidden><input placeholder="CPF ou CNPJ"><input type="password" placeholder="Senha"><button>Entrar</button></div>
+<div id="perfil" hidden><h1>Workspace</h1><p>Com qual perfil deseja entrar?</p><div id="cartao">Gestão para prestadores e operadoras de saúde</div></div>
+<div id="casa" hidden>Solicitações</div>
+<div id="busca" hidden><h2>Solicitação de SP/SADT</h2><input id="q" placeholder="Procure pelo CPF ou cartão do beneficiário" size="60"><div id="linhas"></div></div>
+<div id="form" hidden>
+ <h2>Solicitação de SP/SADT</h2><div id="quem"></div><div id="campos"></div>
+ <div><label>Quantidade*</label><button id="menos">-</button><input type="number" id="qtd" value="0"><button id="mais">+</button></div>
+ <button id="adicionar" disabled>Adicionar</button>
+ <table><tr><th>Código</th><th>Descrição</th><th>Quantidade</th><th>Remover</th></tr><tbody id="itens"></tbody></table>
+ <h3>Anexos</h3><button id="anexar">Anexar arquivo</button><div id="anexados"></div>
+ <div id="janela" hidden><div id="tipodoc"></div><input type="file" id="arquivo"><button id="fechar">Concluir</button></div>
+ <button id="proximo">Próximo</button>
+</div>
+<pre id="resumo" hidden></pre><button id="enviar" hidden>Enviar solicitação</button>
+<div id="historico" hidden>Histórico de solicitações</div>
+<div id="detalhes" hidden></div>
+<script>
+const Q = JSON.parse(sessionStorage.cenario || '{}'), el = id => document.getElementById(id), mostra = (...ids) => ids.forEach(i => el(i).hidden = false);
+const esconde = (...ids) => ids.forEach(i => el(i).hidden = true), rota = location.pathname;
+const N = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+const PACIENTE = {nome: Q.nome || 'PACIENTE TESTE SILVA', cartao: Q.cartao || '0012345678', cpf: '529.982.247-25'};
+const SOL = ['17641 - MARCONDES CARNEIRO LEITE JUNIOR', '17641 - OUTRA PESSOA DE OUTRO ESTADO'];
+const EXE = ['17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL', '17506 - MARCIA MARIA DE OUTRO ESTADO', '33717 - ADRIEL FELIPE DE REZENDE'];
+const CBO = ['225250 - Médico ginecologista e obstetra', '999999 - CBO do prestador solicitante desconhecido ou não informado'];
+const CIDS = ['A00 - Cólera', 'R060 - Dispnéia', 'R061 - Estridor', 'Z014 - Exame ginecológico (geral) (de rotina)', 'Z34 - Supervisão de gravidez normal', 'Z340 - Supervisão de primeira gravidez normal'];
+const ITENS = ['41401514 - Oximetria Nao Invasiva', '40901300 - Us - Transvaginal', '40901122 - Us - Abdome Total', '41401515 - Item parecido'];
+const CAMPOS = [['Profissional solicitante', SOL, 1], ['Código CBO', CBO], ['Regime de Atendimento', ['01 - Ambulatorial', '02 - Domiciliar']],
+ ['Especialidade da guia', ['CARDIOLOGIA', 'GINECOLOGIA E OBSTETRICIA', 'NUTRICAO']], ['Caráter do Atendimento', ['1 - Eletivo', '2 - Urgência/Emergência']],
+ ['Tipo de Atendimento', ['05 - Exame Ambulatorial', '23 - Exame']], ['CID-10 (Principal)', CIDS.filter(c => !(Q.semcid && c.startsWith('R060'))), 1],
+ ['Profissional executante', EXE.filter(e => !(Q.semexecutante && e.includes('HOLANDA'))), 1], ['Código CBO', CBO], ['Tabela', ['18 - Diárias, taxas e gases', '22 - Procedimentos e eventos em saúde']],
+ ['Código e descrição do procedimento ou item', ITENS, 1]];
+let ordem = 1; const valores = [], itens = []; let anexo = '';
+// Lista como a do portal (react-select): abre no clique, mostra uma lista sem filtro e só depois a resposta da busca.
+function lista(pai, titulo, opcoes, busca, aoEscolher) {
+ const n = ++ordem, d = document.createElement('div'); d.className = 'campo'; d.innerHTML = `<label>${titulo}*</label> <span></span><input role="combobox" id="react-select-${n}-input"><div class="menu"></div>`;
+ pai.append(d); const [i, menu, v] = [d.querySelector('input'), d.querySelector('.menu'), d.querySelector('span')]; let vez = 0;
+ let atual = [], mexeu = false;
+ menu.onmousemove = () => { if (Q.redesenha && !mexeu) { mexeu = true; abre([...atual].reverse()); } };  // a lista muda de ordem no meio do clique
+ const abre = achou => { atual = achou; menu.innerHTML = ''; achou.forEach((o, k) => { const x = document.createElement('div'); x.id = `react-select-${n}-option-${k}`; x.textContent = o;
+   x.onclick = () => { vez++; v.textContent = o; i.value = ''; menu.innerHTML = ''; aoEscolher && aoEscolher(o); }; menu.append(x); }); };
+ i.onclick = () => abre(opcoes); i.onkeydown = e => { if (e.key === 'Escape') menu.innerHTML = ''; };
+ i.oninput = () => { const eu = ++vez; if (busca) setTimeout(() => eu === vez && abre(opcoes.filter(o => N(o).includes(N(i.value)))), 150); else abre(opcoes.filter(o => N(o).includes(N(i.value)))); };
+ return {limpa: () => v.textContent = '', valor: () => v.textContent, titulo};
+}
+function abreForm() {
+ esconde('busca'); mostra('form'); el('quem').innerText = `${PACIENTE.nome}\nCartão do beneficiário\n${PACIENTE.cartao}\nCPF\n${PACIENTE.cpf}`;
+ for (const [t, o, b] of CAMPOS) valores.push(lista(el('campos'), t, o, b, t === 'Profissional executante' ? () => { if (Q.apaga) valores[6].limpa(); } : null));
+ const doc = lista(el('tipodoc'), 'Tipo de documento', ['01 - Laudo', '03 – Pedido do profissional de saúde', '05 – Prescrição']);
+ el('mais').onclick = () => { el('qtd').value = +el('qtd').value + 1; el('adicionar').disabled = false; }; el('menos').onclick = () => el('qtd').value = Math.max(0, el('qtd').value - 1);
+ el('adicionar').onclick = () => { const [c, ...r] = valores[10].valor().split(' - '); itens.push([c, r.join(' - '), el('qtd').value]); valores[9].limpa(); valores[10].limpa(); el('qtd').value = 0; el('adicionar').disabled = true;
+  el('itens').innerHTML = itens.map(x => `<tr><td>${x.join('</td><td>')}</td><td></td></tr>`).join(''); };
+ el('anexar').onclick = () => mostra('janela');
+ el('fechar').onclick = () => { const f = el('arquivo').files[0]; if (!f || !doc.valor()) return; anexo = doc.valor() + '\n' + f.name.slice(0, 5) + '_c51a9150...pdf'; el('anexados').innerText = anexo; esconde('janela'); };
+ el('proximo').onclick = resumo;
+}
+function resumo() {
+ const v = valores.map(x => x.valor()); if (v.slice(0, 9).some(x => !x)) { el('quem').innerText += '\nPreencha este campo'; return; }
+ esconde('form'); const [crm, nome] = v[0].split(' - ');
+ el('resumo').innerText = `Resumo - Solicitação de SP/SADT\nTipo de guia\nSP/SADT\n8- Número da carteira\n${Q.trocacartao || PACIENTE.cartao}\n9- Validade da carteira\n---\n10- Nome\n${PACIENTE.nome}\n89- Nome social\n---\n15- Nome do profissional solicitante\n${nome}\n16- Conselho profissional\n17- Número do conselho\n${crm}\n18- UF\n19- Código CBO\n${v[1]}\n` +
+  itens.map(x => `24- Tabela\nProcedimentos e eventos em saúde\n25- Código do procedimento\n${x[0]}\n26- Descrição\n${x[1]}\n27- Qtde. solicitada\n${x[2]}\n28- Qtde. autorizada\n---\n`).join('') +
+  `30- Nome do contratado\n2326 - NOVA GESTA GINECOLOGIA\n32- Tipo de atendimento\n${v[5].split(' - ')[1]}\n91- Regime de atendimento\n${v[2]}\nAnexos\n${anexo}`;
+ mostra('resumo', 'enviar');
+ el('enviar').onclick = async () => { el('enviar').disabled = true;
+  const f = el('arquivo').files[0], r = await fetch('https://df-sp-sadt-api-live.gdf.live.maida.health/guiaspsadt-v2', {method: 'POST', body: JSON.stringify({cartao: PACIENTE.cartao, campos: v, itens, arquivo: f && await f.text()})}).catch(() => null);
+  esconde('enviar'); el('resumo').innerText = r && r.ok ? 'Solicitação enviada' : 'Não foi possível concluir'; };
+}
+async function detalhes() {
+ mostra('detalhes'); const url = 'https://df-sp-sadt-api-live.gdf.live.maida.health/guiaspsadt-v2/' + rota.split('/').pop(), g = await (await fetch(url)).json();
+ el('detalhes').innerHTML = `<h2>Guia de SP/SADT - ${g.numeroGuia}</h2><button id="imprimir">Imprimir Guia</button> <button id="cancelar">Cancelar Guia</button>
+  <div><span>Informações principais</span> <span id="aba">Capturar guia</span></div><p>Status da guia</p><p>${g.situacao}</p><div id="captura" hidden>` +
+  g.procedimentosSolicitados.map(p => `<label style="display:block;height:24px"><input type="checkbox" style="opacity:0"> ${p.codigoProcedimento}</label><p>Quantidade autorizada</p><p>1</p>`).join('') +
+  `<button id="executar" disabled>Executar itens</button></div>`;
+ el('cancelar').onclick = () => fetch(url + '/cancelar', {method: 'POST'});
+ el('aba').onclick = () => mostra('captura');
+ const caixas = [...document.querySelectorAll('#captura input')]; caixas.forEach(c => c.onchange = () => el('executar').disabled = !caixas.some(x => x.checked));
+ el('executar').onclick = async () => { await fetch(url + '/executar', {method: 'POST', body: String(caixas.filter(c => c.checked).length)}); el('captura').innerText = 'Todos os itens solicitados foram executados'; };
+ el('imprimir').onclick = () => window.open(URL.createObjectURL(new Blob(['%PDF-1.4 guia ' + g.numeroGuia], {type: 'application/pdf'})));
+}
+if (rota.includes('/sso/login')) { mostra('login'); document.querySelector('#login button').onclick = () => location.href = '/workspace/selecionar-perfil'; }
+else if (rota.includes('selecionar-perfil')) { mostra('perfil'); el('cartao').onclick = () => location.href = '/workspace/home'; }
+else if (rota.includes('/detalhes/')) detalhes();
+else if (rota.includes('/historico/')) { mostra('historico'); fetch('https://df-eventos-guia-api-live.gdf.live.maida.health/historico/prestador?idPrestador=abc-1&page=0&size=10', {headers: {authorization: 'Bearer teste'}}); }
+else if (rota.includes('/sp-sadt')) { mostra('busca');
+ el('q').oninput = () => setTimeout(() => { const q = el('q').value.replace(/\D/g, ''); el('linhas').innerHTML = '';
+  if (q.length > 5 && (PACIENTE.cartao === q || PACIENTE.cpf.replace(/\D/g, '') === q)) { const d = document.createElement('div'); d.className = 'linha'; d.innerText = `${PACIENTE.nome}\nCartão: ${PACIENTE.cartao}`; d.onclick = abreForm; el('linhas').append(d); } }, 120); }
+else mostra('casa');
+</script>

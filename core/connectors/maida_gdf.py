@@ -15,6 +15,9 @@ Fluxo completo observado no vídeo operacional de 27/11/2026:
 6. Resumo ("Próximo" -> "Concluir") gerando o número da guia.
 7. Etapa obrigatória pós-autorização: "Capturar guia" -> marcar procedimento ->
    "Solicitar itens" (ou "Executar itens") -> aguardar status Capturada -> "Imprimir Guia" (PDF blob).
+
+Guia com pedido médico (SP/SADT), mapeada no portal em 27/12/2026: `authorize_with_order`. Aqui o programa
+não escolhe opção parecida nem repete envio. O que não bate com o pedido para antes de "Enviar solicitação".
 """
 from __future__ import annotations
 
@@ -24,17 +27,23 @@ import logging
 import os
 import re
 import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+from playwright.async_api import Error as PlaywrightError
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_LOGIN_URL = "https://gdf.maida.health/sso/login"
 DEFAULT_CONSULT_URL = "https://gdf.maida.health/solicitacoes/consulta"
 DEFAULT_HISTORY_URL = "https://gdf.maida.health/solicitacoes/historico/solicitacao"
+DEFAULT_SP_SADT_URL = "https://gdf.maida.health/solicitacoes/sp-sadt"
+# De onde a página do histórico lê cada guia SP/SADT.
+SP_SADT_API = "https://df-sp-sadt-api-live.gdf.live.maida.health/guiaspsadt-v2"
 DEFAULT_REQUESTER_DOCTOR = "MARCONDES CARNEIRO LEITE JUNIOR"
 DEFAULT_REQUESTER_CRM = "17641"
 DEFAULT_CBO = "225250"
@@ -50,6 +59,28 @@ class MaidaLookupError(MaidaGdfError):
 
 class MaidaPortalInstabilityError(MaidaGdfError):
     """Portal GDF Saúde / WAF retornou erro de instabilidade (400/502/503/504/500)."""
+
+
+class MaidaNeedsPersonError(MaidaGdfError):
+    """Algo não bate, ou não dá para saber se a guia já foi pedida: uma pessoa olha antes de seguir."""
+
+
+@dataclass(frozen=True)
+class SpSadtRequest:
+    """O que vai na guia com pedido. O portal tem de mostrar exatamente isto antes do envio."""
+
+    card_number: str
+    patient_cpf: str
+    patient_name: str
+    requester_name: str  # quem assinou o pedido
+    requester_crm: str
+    executor_name: str  # o profissional da agenda
+    executor_crm: str
+    specialty: str
+    codes: tuple[str, ...]
+    cid: str
+    order_pdf: Path
+    order_date: str  # AAAA-MM-DD
 
 
 def _norm(text: str | None) -> str:
@@ -158,6 +189,79 @@ def build_gdf_doctor_search_terms(doctor_name: str, doctor_crm: str = "") -> lis
     return out or [DEFAULT_REQUESTER_DOCTOR]
 
 
+def _digits(value: Any) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def _doctor(name: str) -> str:
+    return re.sub(r"^DRA?\.? ", "", _norm(name))
+
+
+def gdf_professional_matches(option: str, name: str) -> bool:
+    """'17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL': o portal corta o nome em 40 letras."""
+    shown, wanted = _norm(option.partition(" - ")[2]), _doctor(name)
+    return bool(wanted) and shown in (wanted, wanted[:40].strip())
+
+
+def gdf_beneficiary_matches(row: str, *, name: str, card: str, cpf: str) -> bool:
+    """A linha da busca serve com o nome inteiro e a mesma carteirinha (ou, sem ela, o mesmo CPF)."""
+    numbers = {_digits(n) for n in re.findall(r"\d[\d.\-/ ]*\d", row)}
+    number = _digits(card) or _digits(cpf)
+    return bool(number) and number in numbers and bool(_norm(name)) and _norm(name) in _norm(row)
+
+
+def parse_sp_sadt_summary(body: str) -> dict[str, list[str]]:
+    """Lê "Resumo - Solicitação de SP/SADT", em que cada título numerado vem seguido do valor."""
+    lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
+    found: dict[str, list[str]] = {}
+    for title, value in zip(lines, lines[1:]):
+        numbered = re.match(r"\d+\s*-\s*(.+)$", title)
+        if numbered:
+            found.setdefault(_norm(numbered[1]), []).append(value)
+    if "Anexos" in lines:
+        found["ANEXOS"] = lines[lines.index("Anexos") + 1 :]
+    return found
+
+
+def check_sp_sadt_summary(body: str, request: SpSadtRequest, rules: dict[str, str]) -> list[str]:
+    """O que está diferente entre o resumo do portal e o pedido. Lista vazia libera o envio."""
+    seen = parse_sp_sadt_summary(body)
+
+    def first(title: str) -> str:
+        return (seen.get(title) or [""])[0]
+
+    wrong = []
+    if _digits(first("NUMERO DA CARTEIRA")) != _digits(request.card_number):
+        wrong.append("a carteirinha")
+    if _norm(first("NOME")) != _norm(request.patient_name):
+        wrong.append("o nome da paciente")
+    if _norm(first("NOME DO PROFISSIONAL SOLICITANTE")) not in (_doctor(request.requester_name), _doctor(request.requester_name)[:40].strip()):
+        wrong.append("o profissional solicitante")
+    if _digits(first("NUMERO DO CONSELHO")) != _digits(request.requester_crm):
+        wrong.append("o CRM do solicitante")
+    if sorted(seen.get("CODIGO DO PROCEDIMENTO") or []) != sorted(request.codes):
+        wrong.append("os códigos")
+    if set(seen.get("QTDE. SOLICITADA") or []) != {"1"}:
+        wrong.append("a quantidade")
+    if _norm(first("TIPO DE ATENDIMENTO")) != _norm(rules["tipo_atendimento"].partition(" - ")[2]):
+        wrong.append("o tipo de atendimento")
+    if sum(_norm(line) == _norm(rules["anexo"]) for line in seen.get("ANEXOS") or []) != 1:
+        wrong.append("o pedido médico anexado")
+    return wrong
+
+
+def gdf_guide_status(situation: str) -> str:
+    """Situação da guia no histórico do portal. O que não for resposta final conhecida fica com uma pessoa ou em análise."""
+    text = _norm(situation).replace("_", " ")
+    if text in ("AUTORIZADA", "EXECUTADA", "CAPTURADA"):
+        return "AUTHORIZED"
+    if text == "NEGADA":
+        return "DENIED"
+    if "CANCELADA" in text or "PARCIAL" in text or "AGUARDANDO DOCUMENTACAO" in text:
+        return "NEEDS_PERSON"
+    return "IN_ANALYSIS"
+
+
 def detect_gdf_portal_instability(body: str, title: str = "") -> str | None:
     """Detecta páginas de erro externo (Azion WAF, 502/503/504, 500 ou manutenção)."""
     text = body or ""
@@ -262,6 +366,7 @@ class MaidaGdfConnector:
         login_url: str | None = None,
         consult_url: str | None = None,
         history_url: str | None = None,
+        sp_sadt_url: str | None = None,
         username: str | None = None,
         password: str | None = None,
         headless: bool = True,
@@ -277,6 +382,7 @@ class MaidaGdfConnector:
         self.login_url = login_url or os.getenv("GDF_SAUDE_LOGIN_URL") or DEFAULT_LOGIN_URL
         self.consult_url = consult_url or os.getenv("GDF_SAUDE_CONSULT_URL") or DEFAULT_CONSULT_URL
         self.history_url = history_url or os.getenv("GDF_SAUDE_HISTORY_URL") or DEFAULT_HISTORY_URL
+        self.sp_sadt_url = sp_sadt_url or os.getenv("GDF_SAUDE_SP_SADT_URL") or DEFAULT_SP_SADT_URL
         self.username = (
             username
             or os.getenv("PORTAL_GDF_SAUDE_USER")
@@ -303,6 +409,7 @@ class MaidaGdfConnector:
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
+        self._history: dict[str, Any] = {}  # como a página do histórico lê as guias desta clínica
 
     async def __aenter__(self) -> "MaidaGdfConnector":
         await self.start()
@@ -483,6 +590,11 @@ class MaidaGdfConnector:
             ws_card = self._p.get_by_text(re.compile(r"Workspace", re.I)).first
             await ws_card.click(timeout=15_000)
             await asyncio.sleep(2.0)
+            # "Workspace" também é o título da página: aí o perfil é o cartão de prestadores.
+            provider = self._p.get_by_text(re.compile(r"Gest[aã]o para prestadores", re.I)).first
+            if "selecionar-perfil" in self._p.url.lower() and await provider.count():
+                await provider.click(timeout=15_000)
+                await asyncio.sleep(2.0)
 
         await self._close_comunicado_modal()
         logger.info("Portal GDF Saúde autenticado: %s", self._p.url)
@@ -507,6 +619,22 @@ class MaidaGdfConnector:
         search_input = self._p.locator('input[placeholder*="benefici" i]').first
         await search_input.wait_for(state="visible", timeout=20_000)
 
+    _ROWS = """() => {
+        const norm = s => (s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toUpperCase().replace(/\\s+/g, ' ').trim();
+        const raw = [...document.querySelectorAll('div, li, button, a')]
+            .filter(el => {
+                const r = el.getBoundingClientRect();
+                if (r.width < 120 || r.height < 28 || r.height > 180) return false;
+                const t = norm(el.innerText || '');
+                return (t.includes('CARTAO:') || t.includes('CPF:')) && !t.includes('PROCURE PELO CPF');
+            });
+        // Mantém apenas os elementos mais internos (deduplica ancestrais)
+        const candidates = raw.filter(el => !raw.some(other => other !== el && el.contains(other)));
+        const pool = candidates.length ? candidates : raw;
+        window.__linhas = pool;
+        return pool.map(el => (el.innerText || '').trim());
+    }"""
+
     async def _select_beneficiary(
         self,
         *,
@@ -530,55 +658,36 @@ class MaidaGdfConnector:
             )
 
         search_input = self._p.locator('input[placeholder*="benefici" i]').first
-        target_name = _norm(patient_name)
-        name_tokens = [t for t in target_name.split() if len(t) > 2]
+        other_name = False
 
         for label, term in attempts:
             await search_input.click()
             await search_input.fill("")
             await search_input.fill(term)
-            await asyncio.sleep(2.0)
-
+            # A guia sai para quem for escolhido aqui: só serve a linha com o nome e o número da agenda.
+            rows: list[str] = []
+            good: list[int] = []
+            for _ in range(8):  # o portal pode demorar a responder à busca
+                await asyncio.sleep(1.0)
+                rows = await self._p.evaluate(self._ROWS)
+                good = [
+                    i for i, row in enumerate(rows)
+                    if gdf_beneficiary_matches(row, name=patient_name, card=card_number if label == "carteirinha" else "", cpf=patient_cpf)
+                ]
+                if good:
+                    break
+            other_name = other_name or bool(rows and not good)
+            if len(good) != 1:
+                continue
             hit = await self._p.evaluate(
-                """({tokens}) => {
-                    const norm = s => (s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toUpperCase().replace(/\\s+/g, ' ').trim();
-                    const raw = [...document.querySelectorAll('div, li, button, a')]
-                        .filter(el => {
-                            const r = el.getBoundingClientRect();
-                            if (r.width < 120 || r.height < 28 || r.height > 180) return false;
-                            const t = norm(el.innerText || '');
-                            return (t.includes('CARTAO:') || t.includes('CPF:')) && !t.includes('PROCURE PELO CPF');
-                        });
-                    // Mantém apenas os elementos mais internos (deduplica ancestrais)
-                    const candidates = raw.filter(el => !raw.some(other => other !== el && el.contains(other)));
-                    const pool = candidates.length ? candidates : raw;
-                    if (!pool.length) return null;
-                    let best = pool[0];
-                    let bestScore = -1;
-                    for (const el of pool) {
-                        const t = norm(el.innerText || '');
-                        let score = 0;
-                        for (const tok of tokens) {
-                            if (t.includes(tok)) score += 1;
-                        }
-                        if (score > bestScore) {
-                            bestScore = score;
-                            best = el;
-                        }
-                    }
-                    const target = best.querySelector('button, a') || best;
+                """i => {
+                    const target = window.__linhas[i].querySelector('button, a') || window.__linhas[i];
                     target.scrollIntoView({block: 'center'});
                     const rect = target.getBoundingClientRect();
-                    return {
-                        text: (best.innerText || '').trim().slice(0, 140),
-                        x: rect.left + rect.width / 2,
-                        y: rect.top + rect.height / 2,
-                    };
+                    return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
                 }""",
-                {"tokens": name_tokens},
+                good[0],
             )
-            if not hit:
-                continue
 
             await self._p.mouse.click(hit["x"], hit["y"])
             form_opened = False
@@ -590,7 +699,8 @@ class MaidaGdfConnector:
                     break
 
             # Fallbacks caso o componente React exija clique no texto exato ou teclado
-            if not form_opened and (patient_name or "").strip():
+            # Só pelo nome, apenas quando uma linha só tem este nome: outra pessoa pode ter o nome igual.
+            if not form_opened and sum(_norm(patient_name) in _norm(row) for row in rows) == 1 and (patient_name or "").strip():
                 try:
                     by_name = self._p.get_by_text(patient_name.strip(), exact=False).first
                     if await by_name.count():
@@ -604,7 +714,7 @@ class MaidaGdfConnector:
                 except Exception:
                     pass
 
-            if not form_opened:
+            if not form_opened and len(rows) == 1:
                 try:
                     await search_input.press("ArrowDown")
                     await search_input.press("Enter")
@@ -618,9 +728,14 @@ class MaidaGdfConnector:
                     pass
 
             if form_opened:
-                logger.info("GDF Beneficiário (%s) selecionado: %s", label, hit["text"].replace("\n", " | "))
+                logger.info("GDF Beneficiário selecionado pela busca por %s", label)
                 return
 
+        if other_name:
+            raise MaidaNeedsPersonError(
+                "No GDF, a busca pela carteirinha e pelo CPF não mostrou este nome com este número. "
+                "Confira o cadastro da paciente antes de pedir a guia."
+            )
         raise MaidaLookupError(
             f"Beneficiário '{patient_name}' não encontrado no GDF Saúde (tentativas: {[a[0] for a in attempts]})."
         )
@@ -986,7 +1101,7 @@ class MaidaGdfConnector:
             fallback_first=False,
         )
 
-    async def _submit_and_confirm(self) -> dict[str, Any]:
+    async def _submit_and_confirm(self, sent: Callable[[], None] | None = None) -> dict[str, Any]:
         next_btn = self._p.get_by_role("button", name=re.compile(r"Pr[oó]ximo", re.I)).first
         await next_btn.click(timeout=15_000)
         await asyncio.sleep(2.5)
@@ -1004,6 +1119,8 @@ class MaidaGdfConnector:
         ).first
         await conclude_btn.wait_for(state="visible", timeout=20_000)
         await conclude_btn.scroll_into_view_if_needed()
+        if sent:
+            sent()
         await conclude_btn.click(timeout=15_000)
 
         # Aguarda o card com o número da guia renderizar (o portal pode exibir o botão
@@ -1069,15 +1186,18 @@ class MaidaGdfConnector:
         ).first
         await exec_btn.wait_for(state="visible", timeout=15_000)
 
-        checkbox = self._p.locator('input[type="checkbox"]').first
-        if await checkbox.count():
-            checked = False
-            try:
-                if await checkbox.is_checked():
-                    checked = True
-            except Exception:
-                pass
-            if not checked:
+        # A guia com pedido pode ter até quatro itens: marca todos.
+        boxes = self._p.locator('input[type="checkbox"]')
+        for index in range(await boxes.count()):
+            checkbox = boxes.nth(index)
+
+            async def checked() -> bool:
+                try:
+                    return await checkbox.is_checked()
+                except Exception:
+                    return False
+
+            if not await checked():
                 try:
                     await checkbox.check(force=True, timeout=5_000)
                 except Exception:
@@ -1087,11 +1207,11 @@ class MaidaGdfConnector:
                         pass
                 await asyncio.sleep(0.4)
 
-            # Se o botão Executar itens ainda estiver desabilitado, clica no label/container visual do checkbox
-            if await exec_btn.is_disabled():
+            # Se este item não ficou marcado, ou o botão continua desligado, clica no label/container visual do checkbox
+            if not await checked() or await exec_btn.is_disabled():
                 box_pos = await self._p.evaluate(
-                    """() => {
-                        const cb = document.querySelector('input[type="checkbox"]');
+                    """i => {
+                        const cb = document.querySelectorAll('input[type="checkbox"]')[i];
                         if (!cb) return null;
                         let target = cb.closest('label') || cb.parentElement;
                         for (let i = 0; i < 3 && target; i++) {
@@ -1104,7 +1224,8 @@ class MaidaGdfConnector:
                             target = target.parentElement;
                         }
                         return null;
-                    }"""
+                    }""",
+                    index,
                 )
                 if box_pos:
                     await self._p.mouse.click(box_pos["x"], box_pos["y"])
@@ -1113,8 +1234,10 @@ class MaidaGdfConnector:
         await exec_btn.click(timeout=15_000)
         await asyncio.sleep(3.0)
         await self._check_portal_instability("após Executar itens (captura)")
+        return await self._print_guide(dest)
 
-        # 3. Imprime e salva PDF (blob URL em nova aba ou download direto)
+    async def _print_guide(self, dest: Path) -> str:
+        """Imprime e salva o PDF da guia aberta (blob URL em nova aba ou download direto)."""
         dest.parent.mkdir(parents=True, exist_ok=True)
         print_btn = self._p.get_by_text(re.compile(r"Imprimir\s+Guia", re.I)).first
         await print_btn.wait_for(state="visible", timeout=15_000)
@@ -1250,8 +1373,12 @@ class MaidaGdfConnector:
         appointment_type: str = "Consulta",
         cid: str = "",
         pdf_dest: str | Path | None = None,
+        sent: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
-        """Emite e captura uma guia de Consulta no portal INAS — GDF Saúde (Maida)."""
+        """Emite e captura uma guia de Consulta no portal INAS — GDF Saúde (Maida).
+
+        `sent` é chamado logo antes do clique que pede a guia: se o programa parar ali, a próxima execução procura em vez de repetir.
+        """
         codes = [str(c).strip() for c in (procedure_codes or ["10101012"]) if str(c).strip()]
         tuss_code = codes[0] if codes else "10101012"
         resolved_cid = resolve_gdf_cid(specialty, appointment_type, explicit_cid=cid)
@@ -1303,7 +1430,7 @@ class MaidaGdfConnector:
             )
             result["steps"].append(f"Formulário preenchido (TUSS {tuss_code}, CID {resolved_cid})")
 
-            created = await self._submit_and_confirm()
+            created = await self._submit_and_confirm(sent)
             guide_number = created.get("guide_number") or ""
             result["guide_number"] = guide_number
             result["authorization"] = guide_number
@@ -1354,6 +1481,8 @@ class MaidaGdfConnector:
             result["errors"].append(f"{type(exc).__name__}: {exc}")
             result["screenshot_path"] = await self._screenshot("instabilidade_gdf")
             result["body_excerpt"] = (await self._body_text())[:1500]
+        except MaidaNeedsPersonError as exc:
+            result.update(status="NEEDS_PERSON", denial_reason=str(exc), errors=[str(exc)], screenshot_path=await self._screenshot("conferir_gdf"))
         except Exception as exc:
             logger.exception("Erro ao emitir guia no portal GDF Saúde (Maida)")
             result["status"] = "FAILED"
@@ -1361,4 +1490,392 @@ class MaidaGdfConnector:
             result["screenshot_path"] = await self._screenshot("erro_gdf")
             result["body_excerpt"] = (await self._body_text())[:1500]
 
+        return result
+
+    # ------------------------------------------------------------------ guia com pedido médico (SP/SADT)
+
+    _FIELD = r"""([label, occurrence]) => {
+        const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace('*', '').replace(/\s+/g, ' ').trim().toUpperCase();
+        const title = [...document.querySelectorAll('label')].filter(e => e.offsetParent && norm(e.innerText) === norm(label))[occurrence];
+        const box = title && title.parentElement.querySelector('input[role=combobox]');
+        if (!box) return null;
+        const copy = title.parentElement.cloneNode(true);  // sem a lista aberta: opção na lista não é campo preenchido
+        copy.querySelectorAll("[id*='-option'], [id*='-listbox']").forEach(e => e.remove());
+        return {id: box.id, disabled: box.disabled, text: copy.textContent};
+    }"""
+    _TYPING_MS = 40
+
+    async def _field(self, label: str, occurrence: int = 0) -> dict[str, Any]:
+        field = await self._p.evaluate(self._FIELD, [label, occurrence])
+        if not field:
+            raise MaidaLookupError(f"Não achei o campo '{label}' na guia do GDF.")
+        return field
+
+    async def _choose(
+        self, label: str, wanted: str, accept: Callable[[str], bool], *, searches: list[str] | None = None, occurrence: int = 0
+    ) -> str:
+        """Escolhe numa lista só quando exatamente uma opção serve. Nunca fica com uma parecida."""
+        field = await self._field(label, occurrence)
+        if field["disabled"]:
+            raise MaidaLookupError(f"O campo '{label}' está bloqueado na guia do GDF.")
+        options = f"[id^='{field['id'].removesuffix('-input')}-option']"
+        await self._p.locator(f"[id='{field['id']}']").click(force=True)
+        for search in searches or [""]:
+            if search:
+                await self._p.keyboard.press("Control+A")
+                await self._p.keyboard.type(search, delay=self._TYPING_MS)
+            shown: list[str] = []
+            for _ in range(30):
+                await asyncio.sleep(0.3)
+                now = await self._p.evaluate(
+                    r"s => [...document.querySelectorAll(s)].map(e => e.textContent.replace(/\s+/g, ' ').trim())", options
+                )
+                good = [option for option in now if accept(option)]
+                settled, shown = now == shown, now
+                if not good or not settled:  # a lista ainda está mudando
+                    continue
+                if len(good) > 1:
+                    raise MaidaLookupError(f"No campo '{label}' do GDF há {len(good)} opções iguais a {wanted}.")
+                # Pelo texto inteiro, nunca pela posição: a resposta da busca pode redesenhar a lista no meio do clique.
+                text = re.compile(r"^\s*" + r"\s+".join(map(re.escape, good[0].split())) + r"\s*$")
+                try:
+                    await self._p.locator(options).filter(has_text=text).click(timeout=2_000)
+                except PlaywrightError:
+                    continue
+                await asyncio.sleep(0.5)
+                if _norm(good[0]) not in _norm((await self._field(label, occurrence))["text"]):
+                    raise MaidaLookupError(f"O campo '{label}' do GDF não ficou com {wanted}.")
+                return good[0]
+        await self._p.keyboard.press("Escape")
+        raise MaidaLookupError(f"No campo '{label}' do GDF não há a opção {wanted}.")
+
+    async def _button(self, name: str) -> Any:
+        """O único botão visível e ligado com esse texto."""
+        found = self._p.locator("button:not([disabled])").filter(has_text=re.compile(rf"^\W*{re.escape(name)}\W*$", re.I)).filter(visible=True)
+        try:
+            await found.first.wait_for(state="visible", timeout=15_000)
+        except PlaywrightError as exc:
+            raise MaidaLookupError(f"Não achei o botão '{name}' na guia do GDF.") from exc
+        if await found.count() != 1:
+            raise MaidaLookupError(f"Há {await found.count()} botões '{name}' na guia do GDF. Não sei qual é o certo.")
+        return found.first
+
+    async def _open_sp_sadt_form(self) -> None:
+        await self._p.goto(self.sp_sadt_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+        await asyncio.sleep(1.5)
+        await self._close_comunicado_modal()
+        await self._check_portal_instability("abrir Solicitação de SP/SADT")
+        await self._p.locator('input[placeholder*="benefici" i]').first.wait_for(state="visible", timeout=20_000)
+
+    async def _fill_sp_sadt(self, request: SpSadtRequest, rules: dict[str, str]) -> None:
+        """Preenche a guia, anexa o pedido e confere no formulário e no resumo. Não envia."""
+        picked: list[tuple[str, int, str]] = []
+
+        async def choose(label: str, wanted: str, accept: Callable[[str], bool], *, searches: list[str] | None = None, occurrence: int = 0) -> None:
+            picked.append((label, occurrence, await self._choose(label, wanted, accept, searches=searches, occurrence=occurrence)))
+
+        def exact(text: str) -> Callable[[str], bool]:
+            return lambda option: _norm(option) == _norm(text)
+
+        def code(value: str) -> Callable[[str], bool]:
+            return lambda option: _norm(option.partition(" - ")[0]) == _norm(value)
+
+        def doctor(name: str, crm: str) -> tuple[Callable[[str], bool], list[str]]:
+            """O mesmo CRM é de várias pessoas, em estados diferentes: quem decide é o nome inteiro."""
+            def accept(option: str) -> bool:
+                return gdf_professional_matches(option, name) and _digits(crm) in ("", _digits(option.partition(" - ")[0]))
+            return accept, [t for t in dict.fromkeys([_digits(crm), *build_gdf_doctor_search_terms(_doctor(name))]) if t]
+
+        accept, searches = doctor(request.requester_name, request.requester_crm)
+        await choose("Profissional solicitante", request.requester_name, accept, searches=searches)
+        await asyncio.sleep(1)  # a lista de CBO depende do profissional
+        await choose("Código CBO", rules["cbo"], code(rules["cbo"]))
+        await choose("Regime de Atendimento", rules["regime"], exact(rules["regime"]))
+        specialty = resolve_gdf_specialty(request.specialty)
+        await choose("Especialidade da guia", specialty, exact(specialty), searches=[specialty])
+        await choose("Caráter do Atendimento", rules["carater"], exact(rules["carater"]))
+        await choose("Tipo de Atendimento", rules["tipo_atendimento"], exact(rules["tipo_atendimento"]))
+        cid = _norm(request.cid).replace(".", "")
+        await choose("CID-10 (Principal)", cid, code(cid), searches=[cid])
+        accept, searches = doctor(request.executor_name, request.executor_crm)
+        await choose("Profissional executante", request.executor_name, accept, searches=searches)
+        await asyncio.sleep(1)
+        await choose("Código CBO", rules["cbo"], code(rules["cbo"]), occurrence=1)
+
+        for item in request.codes:
+            await self._choose("Tabela", rules["tabela"], exact(rules["tabela"]))
+            await asyncio.sleep(0.8)
+            await self._choose("Código e descrição do procedimento ou item", item, code(item), searches=[item])
+            await self._p.locator("label", has_text="Quantidade").locator("xpath=../button").last.click(timeout=10_000)
+            await asyncio.sleep(0.4)
+            await (await self._button("Adicionar")).click(timeout=10_000)
+            await asyncio.sleep(1)
+        added = re.findall(r"^\s*(\d{8})\s+\S.*?\s(\d+)\s*$", await self._body_text(), re.M)
+        if sorted(added) != sorted((item, "1") for item in request.codes):
+            raise MaidaLookupError("Os códigos que ficaram na guia do GDF não são os do pedido.")
+
+        await (await self._button("Anexar arquivo")).click(timeout=10_000)
+        await asyncio.sleep(1)
+        await self._choose("Tipo de documento", rules["anexo"], exact(rules["anexo"]))
+        await self._p.locator("input[type=file]").first.set_input_files(str(request.order_pdf))
+        await asyncio.sleep(1)
+        await (await self._button("Concluir")).click(timeout=10_000)
+        await asyncio.sleep(1.5)
+
+        # Um campo pode apagar outro, e o resumo não mostra o CID nem o executante: confere os dois lugares.
+        for label, occurrence, text in picked:
+            if _norm(text) not in _norm((await self._field(label, occurrence))["text"]):
+                raise MaidaLookupError(f"O campo '{label}' da guia do GDF mudou sozinho depois de preenchido.")
+        await (await self._button("Próximo")).click(timeout=10_000)
+        for _ in range(30):
+            await asyncio.sleep(0.5)
+            body = await self._body_text()
+            if "RESUMO - SOLICITACAO DE SP/SADT" in _norm(body):
+                break
+        else:
+            missing = "falta um campo obrigatório" if "PREENCHA ESTE CAMPO" in _norm(body) else "o resumo não abriu"
+            raise MaidaLookupError(f"O GDF não aceitou o preenchimento: {missing}.")
+        wrong = check_sp_sadt_summary(body, request, rules)
+        if wrong:
+            raise MaidaNeedsPersonError(f"No resumo do GDF está diferente do pedido: {', '.join(wrong)}. Nada foi enviado.")
+
+    # -- histórico: o que já foi pedido e a resposta do convênio
+
+    async def _open_history(self) -> None:
+        """Abre o histórico e guarda como a própria página lê as guias desta clínica."""
+        found: dict[str, Any] = {}
+
+        def listen(request: Any) -> None:
+            provider = re.search(r"historico/prestador\?(?:.*&)?idPrestador=([\w-]+)", request.url)
+            if provider and request.method == "GET":
+                keep = {k: v for k, v in request.headers.items() if k in ("authorization", "accept", "origin", "referer") or k.startswith("x-")}
+                found.update(url=request.url.split("?")[0], provider=provider[1], headers=keep)
+
+        self._p.on("request", listen)
+        try:
+            await self._p.goto(self.history_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            for _ in range(60):
+                if found:
+                    break
+                await asyncio.sleep(0.3)
+        finally:
+            self._p.remove_listener("request", listen)
+        if not found:
+            await self._check_portal_instability("abrir o histórico")
+            raise MaidaGdfError("O histórico de guias do GDF não abriu.")
+        self._history = found
+
+    async def _read(self, url: str) -> dict[str, Any]:
+        for retry in (True, False):
+            if not self._history:
+                await self._open_history()
+            answer = await self._context.request.get(url, headers=self._history["headers"], timeout=20_000)  # type: ignore[union-attr]
+            if answer.ok:
+                return await answer.json()
+            if answer.status != 401 or not retry:
+                raise MaidaGdfError(f"O GDF não mostrou as guias (erro {answer.status}).")
+            self._history = {}  # a sessão da página venceu: abre de novo
+        raise AssertionError("inalcançável")
+
+    async def patient_guides(self, *, card_number: str, patient_cpf: str, since: str) -> list[dict[str, Any]]:
+        """Guias desta beneficiária no histórico da clínica desde `since` (AAAA-MM-DD), da mais nova para a mais antiga."""
+        if not self._history:
+            await self._open_history()
+        card, cpf, guides = _digits(card_number), _digits(patient_cpf), []
+        for page in range(40):
+            url = f"{self._history['url']}?idPrestador={self._history['provider']}&page={page}&size=100"
+            rows = (await self._read(url)).get("content") or []
+            guides += [
+                g for g in rows
+                if str(g.get("data") or "")[:10] >= since
+                and ((card and _digits(g.get("codBeneficiario")) == card) or (cpf and _digits(g.get("cpfBeneficiario")) == cpf))
+            ]
+            if len(rows) < 100 or str(rows[-1].get("data") or "")[:10] < since:
+                return guides
+        raise MaidaGdfError("O histórico do GDF é maior do que o esperado; não deu para ver se a guia já existe.")
+
+    async def _same_guides(self, guides: list[dict[str, Any]], codes: tuple[str, ...], *, valid: bool = True) -> list[dict[str, Any]]:
+        """Das guias SP/SADT, as que têm algum destes códigos. `valid` deixa de fora as negadas e as canceladas."""
+        same = []
+        for guide in guides:
+            if guide.get("tipoGuia") != "SP_SADT" or (valid and _norm(guide.get("situacaoAtual")) in ("CANCELADA", "NEGADA")):
+                continue
+            details = await self._read(f"{SP_SADT_API}/{guide['idGuia']}")
+            if {str(item.get("codigoProcedimento")) for item in details.get("procedimentosSolicitados") or []} & set(codes):
+                same.append(guide)
+        return same
+
+    async def _new_guide(self, known: list[dict[str, Any]], request: SpSadtRequest) -> dict[str, Any]:
+        """A guia que apareceu no histórico depois do envio."""
+        before = {g["idGuia"] for g in known}
+        for _ in range(20):
+            await asyncio.sleep(3)
+            guides = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=request.order_date)
+            new = await self._same_guides([g for g in guides if g["idGuia"] not in before], request.codes, valid=False)
+            if new:
+                return new[0]
+        raise MaidaNeedsPersonError("a guia não apareceu no histórico do GDF")
+
+    async def authorize_with_order(
+        self,
+        request: SpSadtRequest,
+        rules: dict[str, str],
+        *,
+        sent: Callable[[], None],
+        pdf_dest: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Pede a guia com o pedido médico anexado. Envia uma vez só, e só se tudo bater com o pedido.
+
+        `sent` é chamado logo antes do clique que envia. Se o programa parar depois disso, use `fetch_guide`: ele só procura.
+        """
+        result: dict[str, Any] = {
+            "status": "FAILED", "portal_unstable": False, "guide_number": "", "auth_password": "", "validity_date": "",
+            "pdf_path": "", "screenshot_path": "", "steps": [], "errors": [],
+        }
+        if self.dry_run:
+            result.update(status="DRY_RUN", message=f"[DRY RUN] Pediria a guia SP/SADT {', '.join(request.codes)}, CID {request.cid}.")
+            return result
+        clicked = False
+        try:
+            await self._login()
+            result["steps"].append("Login no GDF")
+            known = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=request.order_date)
+            same = await self._same_guides(known, request.codes)
+            if same:
+                numbers = ", ".join(str(g.get("numeroGuia") or "sem número") for g in same)
+                raise MaidaNeedsPersonError(
+                    f"O GDF já tem guia deste exame, pedida depois do pedido médico (nº {numbers}). Confira se é desta consulta."
+                )
+            await self._open_sp_sadt_form()
+            await self._select_beneficiary(
+                card_number=request.card_number, patient_cpf=request.patient_cpf, patient_name=request.patient_name
+            )
+            await self._fill_sp_sadt(request, rules)
+            result["steps"].append(f"Guia preenchida e conferida com o pedido ({', '.join(request.codes)}, CID {request.cid})")
+            button = await self._button("Enviar solicitação")
+            sent()
+            clicked = True
+            await button.click(timeout=15_000)
+            guide = await self._new_guide(known, request)
+            result["steps"].append("Solicitação enviada uma vez")
+            await self._follow(
+                guide, result, pdf_dest, card_number=request.card_number, patient_cpf=request.patient_cpf, since=request.order_date
+            )
+        except Exception as exc:
+            logger.exception("Guia com pedido no GDF não concluída")
+            text = str(exc).splitlines()[0]
+            result["errors"].append(text)
+            if clicked and not result["guide_number"]:
+                result["status"] = "NEEDS_PERSON"
+                result["denial_reason"] = (
+                    f"A solicitação chegou a ser enviada ao GDF, mas {text[:1].lower()}{text[1:].rstrip('.')}. "
+                    "Confira no portal; o programa não envia de novo."
+                )
+            elif clicked:
+                result["status"] = "IN_ANALYSIS"  # a guia existe: a próxima consulta continua daqui, sem enviar de novo
+            elif isinstance(exc, MaidaPortalInstabilityError):
+                result["portal_unstable"] = True
+            elif isinstance(exc, (MaidaNeedsPersonError, MaidaLookupError)):
+                result["status"], result["denial_reason"] = "NEEDS_PERSON", text
+            result["screenshot_path"] = await self._screenshot("guia_com_pedido_gdf")
+        return result
+
+    _PAGES = {"SP_SADT": "sp-sadt", "GUIA_DE_CONSULTA": "consulta"}
+
+    async def _follow(
+        self, guide: dict[str, Any], result: dict[str, Any], pdf_dest: str | Path | None, *, card_number: str, patient_cpf: str, since: str
+    ) -> None:
+        """Lê a resposta do convênio no histórico. Autorizada, captura os itens e guarda o PDF. Nunca pede guia."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.in_analysis_wait_seconds
+
+        async def again() -> dict[str, Any]:
+            guides = await self.patient_guides(card_number=card_number, patient_cpf=patient_cpf, since=since)
+            return next((g for g in guides if g["idGuia"] == guide["idGuia"]), guide)
+
+        while True:
+            number = str(guide.get("numeroGuia") or guide.get("numeroGuiaPrestador") or "")
+            result.update(guide_number=number, auth_password=str(guide.get("senha") or ""))
+            situation = str(guide.get("situacaoAtual") or "")
+            status = gdf_guide_status(situation)
+            # O número pode levar alguns segundos para aparecer, mesmo com a guia já autorizada.
+            if (status != "IN_ANALYSIS" and number) or loop.time() >= deadline:
+                break
+            await asyncio.sleep(self.in_analysis_poll_interval_seconds)
+            guide = await again()
+        result["steps"].append(f"Resposta do GDF: guia {number or 'sem número'}, {situation.replace('_', ' ').lower()}")
+        shown = situation.replace("_", " ").capitalize()
+        if status != "AUTHORIZED":
+            result["status"] = status
+            result["denial_reason"] = {
+                "DENIED": f"O GDF negou a guia {number}. O motivo está na carta de negativa, no portal.",
+                "NEEDS_PERSON": f"A guia {number} do GDF está como '{shown}'. Uma pessoa precisa ver no portal.",
+            }.get(status, f"A guia {number} do GDF está em análise ('{shown}').")
+            result["screenshot_path"] = await self._screenshot("resposta_gdf")
+            return
+
+        # Autorizada. Se a captura ou o PDF falhar, a próxima consulta tenta de novo: a guia já existe.
+        result["status"] = "IN_ANALYSIS"
+        await self._p.goto(
+            f"{self.history_url}/detalhes/{self._PAGES[guide['tipoGuia']]}/{guide['idGuia']}",
+            wait_until="domcontentloaded", timeout=self.timeout_ms,
+        )
+        for _ in range(40):
+            await asyncio.sleep(0.5)
+            if number in await self._body_text():
+                break
+        else:
+            raise MaidaGdfError(f"A página da guia {number} não abriu no GDF.")
+        if guide["tipoGuia"] == "SP_SADT":
+            expires = re.match(r"(\d{4})-(\d{2})-(\d{2})", str((await self._read(f"{SP_SADT_API}/{guide['idGuia']}")).get("dataVencimento") or ""))
+            result["validity_date"] = "/".join(reversed(expires.groups())) if expires else ""
+        dest = Path(pdf_dest) if pdf_dest else self.downloads_dir / "guias" / f"guia_gdf_{number}.pdf"
+        if _norm(situation) == "AUTORIZADA":
+            result["pdf_path"] = await self._capture_and_print_guide(number, dest)
+            if _norm((await again()).get("situacaoAtual")) == "AUTORIZADA":
+                raise MaidaGdfError(f"A guia {number} está autorizada, mas a captura no GDF não terminou.")
+            result["steps"].append("Itens capturados no GDF")
+        else:
+            result["pdf_path"] = await self._print_guide(dest)
+        if not result["pdf_path"]:
+            raise MaidaGdfError(f"A guia {number} está autorizada, mas o GDF não entregou o PDF.")
+        result["steps"].append("PDF da guia baixado")
+        result["status"] = "AUTHORIZED"
+
+    async def fetch_guide(
+        self, guide_number: str, *, card_number: str, patient_cpf: str, since: str, codes: tuple[str, ...] = (),
+        pdf_dest: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Situação de uma guia que já foi pedida. Serve para as que ficaram em análise; não pede outra.
+
+        Sem o número, a execução anterior parou logo depois do envio: procura a guia pedida desde `since`, com estes
+        códigos ou, sem códigos, a de consulta.
+        """
+        result: dict[str, Any] = {
+            "status": "FAILED", "portal_unstable": False, "guide_number": guide_number, "auth_password": "", "validity_date": "",
+            "pdf_path": "", "screenshot_path": "", "steps": [], "errors": [],
+        }
+        try:
+            await self._login()
+            guides = await self.patient_guides(card_number=card_number, patient_cpf=patient_cpf, since=since)
+            if guide_number:
+                mine = [g for g in guides if _digits(guide_number) in (_digits(g.get("numeroGuia")), _digits(g.get("numeroGuiaPrestador")))]
+                missing = f"A guia {guide_number} não está no histórico desta paciente no GDF"
+            else:
+                consults = [g for g in guides if g.get("tipoGuia") == "GUIA_DE_CONSULTA" and _norm(g.get("situacaoAtual")) not in ("CANCELADA", "NEGADA")]
+                mine = await self._same_guides(guides, codes) if codes else consults
+                missing = f"O programa parou logo depois de pedir a guia, e o histórico do GDF mostra {len(mine)} desde então"
+            if len(mine) != 1:
+                raise MaidaNeedsPersonError(f"{missing}. Confira no portal; o programa não pede outra.")
+            await self._follow(mine[0], result, pdf_dest, card_number=card_number, patient_cpf=patient_cpf, since=since)
+        except Exception as exc:
+            logger.exception("Consulta da guia %s no GDF não concluída", guide_number)
+            result["errors"].append(str(exc).splitlines()[0])
+            if isinstance(exc, MaidaPortalInstabilityError):
+                result["portal_unstable"] = True
+            elif isinstance(exc, MaidaNeedsPersonError):
+                result["status"], result["denial_reason"] = "NEEDS_PERSON", str(exc)
+            else:
+                result["status"] = "IN_ANALYSIS"  # a guia existe: na próxima consulta tenta de novo
+            result["screenshot_path"] = await self._screenshot("guia_gdf")
         return result

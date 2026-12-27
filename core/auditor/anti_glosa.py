@@ -151,6 +151,7 @@ class AntiGlosaAuditor:
         medical_order_file_id = str(chosen.get("id") or chosen.get("drive_file_id") or "") or None
 
         order_meta: dict[str, Any] = {}
+        order_date: date | None = None
         if route.requires_medical_order_attachment:
             has_local_order = bool((job.metadata or {}).get("medical_order_local_path"))
             folder_cpf, job_cpf = _cpf(pac_info.get("cpf")), _cpf(job.patient_cpf)
@@ -254,6 +255,8 @@ class AntiGlosaAuditor:
             extracted_card_expiry=expiry_date.isoformat() if expiry_date else (str(raw_expiry) if raw_expiry else None),
             medical_order_file_id=medical_order_file_id,
             medical_order_doctor=str(order_meta.get("medico") or "") or None,
+            medical_order_cids=[str(c) for c in order_meta.get("cids") or []],
+            medical_order_date=order_date.isoformat() if order_date else None,
             procedure_codes=[str(c) for c in tuss_codes],
             alert_message=alert_message,
         )

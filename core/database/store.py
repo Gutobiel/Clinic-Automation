@@ -195,6 +195,14 @@ class JobStore:
             row = conn.execute("SELECT * FROM guide_jobs WHERE id = ?", (job_id,)).fetchone()
             return self._row_to_job(row) if row else None
 
+    def jobs_of_appointment(self, tenant_slug: str, igut_appointment_id: str) -> list[GuideJob]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM guide_jobs WHERE tenant_slug = ? AND igut_appointment_id = ? ORDER BY batch_index",
+                (tenant_slug, str(igut_appointment_id)),
+            ).fetchall()
+            return [self._row_to_job(r) for r in rows]
+
     def list_jobs(
         self,
         tenant_slug: str | None = None,

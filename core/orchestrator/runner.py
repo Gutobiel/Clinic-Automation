@@ -4,7 +4,7 @@ import logging
 import os
 import unicodedata
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +15,11 @@ from core.connectors.benner_wes import DEFAULT_AMHP_URL, BennerWesConnector
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_web import IgutWebScraper, _build_doc_name
-from core.connectors.maida_gdf import MaidaGdfConnector
+from core.connectors.maida_gdf import MaidaGdfConnector, SpSadtRequest
 from core.connectors.notifier import ClinicNotifier
 from core.database.store import JobStore
 from core.domain.medical_order_catalog import MedicalOrderCatalog, OrderPlan
-from core.domain.models import GuideJob, GuideJobStatus, PortalExecutionResult, PortalRoute
+from core.domain.models import AntiGlosaResult, GuideJob, GuideJobStatus, PortalExecutionResult, PortalRoute
 from core.orchestrator.router import PortalRouter
 
 logger = logging.getLogger(__name__)
@@ -367,8 +367,21 @@ class GuideOrchestrator:
             raise ValueError(f"Não foi possível rotear o convênio '{job.insurance_name}'.")
 
         use_benner = route.portal_key == "saude_caixa" and route.motor == "BennerWesWorker"
-        # Guia já autorizada à mão (scripts/vincular_guia_ao_job.py): este conector só baixa o PDF dela.
-        guide_exists = use_benner and bool((job.metadata or {}).get("existing_authorization") or job.guide_number)
+        gdf = route.portal_key == "gdf_saude" and route.motor == "MaidaGdfWorker" and (
+            not target_url_override or "maida.health" in target_url_override or "portal.amhp.com.br" in target_url_override
+        )
+        # Guia já autorizada à mão (scripts/vincular_guia_ao_job.py) ou em análise: estes conectores só acompanham e baixam o PDF.
+        guide_exists = (use_benner or gdf) and bool((job.metadata or {}).get("existing_authorization") or job.guide_number)
+        # No GDF, dá para saber pelo histórico se a guia já foi pedida. Aí nada mais é enviado, e documento não segura a resposta.
+        following = gdf and (guide_exists or bool((job.metadata or {}).get("portal_sent_at")))
+        if job.status == GuideJobStatus.PORTAL_RUNNING and not gdf and not guide_exists and not target_url_override:
+            stopped = (
+                f"A última tentativa parou no meio do portal {route.display_name}, e não dá para saber se a guia foi pedida. "
+                "Confira no portal. Se não foi, mande processar de novo."
+            )
+            job = self.store.update_job(job.id, status=GuideJobStatus.AWAITING_HUMAN_2FA, denial_reason=stopped) or job
+            self.store.record_event(job.id, "PORTAL_INTERRUPTED", stopped)
+            return {"job": job.model_dump(), "audit": None, "execution": None}
 
         # 1. Coleta de Dossiê no Google Drive
         self.store.update_job(job.id, status=GuideJobStatus.DOCS_COLLECTING, portal_key=route.portal_key)
@@ -382,13 +395,8 @@ class GuideOrchestrator:
             try:
                 folder_id = job.drive_patient_folder_id
                 if not folder_id:
-                    folder = await self.drive.find_patient_folder(
-                        cpf=job.patient_cpf,
-                        phone=job.patient_phone,
-                        name=job.patient_name,
-                    )
-                    if folder:
-                        folder_id = folder["id"]
+                    folder_id = await self._own_folder(job)
+                    if folder_id:
                         job = self.store.update_job(job.id, drive_patient_folder_id=folder_id) or job
                 if folder_id:
                     if not dossier:
@@ -442,7 +450,7 @@ class GuideOrchestrator:
             except Exception as exc:
                 logger.warning("Não foi possível atualizar auditoria no Drive: %s", exc)
 
-        if not audit.approved:
+        if not audit.approved and not following:
             job = self.store.update_job(
                 job.id,
                 status=GuideJobStatus.BLOCKED_MISSING_DOCS,
@@ -470,6 +478,7 @@ class GuideOrchestrator:
         if (
             route.requires_medical_order_attachment
             and not medical_order_local_path
+            and not following
             and audit.medical_order_file_id
             and self.drive.is_configured()
         ):
@@ -514,41 +523,32 @@ class GuideOrchestrator:
         if not start_url:
             raise ValueError(f"URL de portal não configurada para {route.portal_key}.")
 
-        use_maida = (
-            route.portal_key == "gdf_saude"
-            and route.motor == "MaidaGdfWorker"
-            and route.guide_type == "Consulta"
-            and (
-                not target_url_override
-                or "maida.health" in target_url_override
-                or "portal.amhp.com.br" in target_url_override
-            )
-        )
-
-        # Os conectores do Saúde Caixa e do GDF só pedem consulta e não anexam nada. Com pedido, quem opera é a IA.
+        # O conector do GDF pede consulta e guia com pedido, sem IA. O do Saúde Caixa só pede consulta: com pedido, quem opera é a IA.
+        use_maida = gdf and (route.guide_type == "Consulta" or route.requires_medical_order_attachment or following)
         credentials = portal_credentials_override or self._portal_credentials(route.portal_key)
         cannot_send = ""
-        if route.requires_medical_order_attachment and not guide_exists:
+        order: SpSadtRequest | None = None
+        if route.requires_medical_order_attachment and not guide_exists and not following:
             if len(job.procedure_codes) > route.max_items_per_guide:
                 cannot_send = (
                     f"São {len(job.procedure_codes)} códigos, e {route.display_name} aceita até "
                     f"{route.max_items_per_guide} por guia. Divida os códigos em dois atendimentos."
                 )
-            elif use_benner or use_maida:
+            elif use_maida:
+                order, cannot_send = self._gdf_order(job, audit, medical_order_local_path)
+            elif use_benner:
                 if not self.settings.has_browser_ai:
                     cannot_send = "Falta a chave da IA (OPENAI_API_KEY ou GEMINI_API_KEY) no arquivo .env."
                 elif not (medical_order_local_path and Path(medical_order_local_path).is_file()):
                     cannot_send = "O PDF do pedido médico não chegou a este computador."
-                if use_benner and not target_url_override:
+                if not target_url_override:
                     # O Saúde Caixa só abre por dentro do Portal do Associado AMHP.
                     start_url = os.getenv("PORTAL_AMHP_URL") or DEFAULT_AMHP_URL
-                if use_benner and not credentials.get("username"):
+                if not credentials.get("username"):
                     credentials = self._portal_credentials("amhp")
-                if use_maida and not target_url_override:
-                    start_url = self.pack.portals["gdf_saude"]["sp_sadt_url"]
                 max_steps_override = max(max_steps_override, 70)  # login, cabeçalho, eventos, anexo e validação
                 custom_goal = None  # o texto dos atalhos é para consulta sem anexo
-                use_benner = use_maida = False
+                use_benner = False
             if audit.medical_order_doctor:
                 job = self.store.update_job(job.id, metadata_patch={"medical_order_doctor": audit.medical_order_doctor}) or job
 
@@ -571,6 +571,7 @@ class GuideOrchestrator:
             exec_result = await self._execute_maida_gdf(
                 job=job,
                 route=route,
+                order=order,
                 target_url_override=target_url_override,
                 portal_credentials_override=portal_credentials_override,
                 headless_override=headless_override,
@@ -614,16 +615,15 @@ class GuideOrchestrator:
             self.store.close_portal_breaker(job.tenant_slug, route.portal_key)
             drive_pdf_id: str | None = None
             drive_pdf_link: str | None = None
+            pending: list[str] = []  # o que ainda falta com a guia já autorizada
 
             # 5a. Sobe o PDF para o Google Drive do paciente (cria a pasta se não existir)
             if exec_result.pdf_local_path and self.drive.is_configured():
                 try:
                     folder_id = job.drive_patient_folder_id
                     if not folder_id:
-                        folder_id = await self.drive.ensure_patient_folder(
-                            cpf=job.patient_cpf,
-                            phone=job.patient_phone,
-                            name=job.patient_name,
+                        folder_id = await self._own_folder(job) or await self.drive.create_patient_folder(
+                            cpf=job.patient_cpf, name=job.patient_name
                         )
                         if folder_id:
                             job = self.store.update_job(job.id, drive_patient_folder_id=folder_id) or job
@@ -654,6 +654,12 @@ class GuideOrchestrator:
                         logger.info("PDF da guia %s salvo no Google Drive (id=%s).", exec_result.guide_number, drive_pdf_id)
                 except Exception as exc:
                     logger.warning("Falha ao subir PDF da guia para o Google Drive: %s", exc)
+            if self.drive.is_configured() and not drive_pdf_id:
+                pending.append(
+                    f"O PDF da guia não foi para o Drive. Ele está em {exec_result.pdf_local_path}."
+                    if exec_result.pdf_local_path else "A guia está autorizada, mas o PDF dela não foi baixado."
+                )
+                self.store.record_event(job.id, "DRIVE_UPLOAD_MISSING", pending[-1])
 
             # 5b. Fecha a guia no iGUT (Códigos e Guia + envio do PDF + status)
             if skip_igut_close:
@@ -697,6 +703,7 @@ class GuideOrchestrator:
                     "drive_pdf_link": drive_pdf_link,
                     "screenshot_path": exec_result.screenshot_path,
                     "igut_close": igut_close,
+                    "pendencias": pending + [str(e) for e in igut_close.get("errors") or []],
                 },
             ) or job
             await self.notifier.notify_guide_authorized(job, exec_result)
@@ -716,6 +723,7 @@ class GuideOrchestrator:
             job = self.store.update_job(
                 job.id,
                 status=GuideJobStatus.DENIED,
+                guide_number=exec_result.guide_number,
                 denial_reason=exec_result.denial_reason,
                 metadata_patch={"screenshot_path": exec_result.screenshot_path},
             ) or job
@@ -807,6 +815,40 @@ class GuideOrchestrator:
             "execution": exec_result.model_dump(),
             "circuit_breaker": breaker_payload,
         }
+
+    async def _own_folder(self, job: GuideJob) -> str | None:
+        """Pasta desta paciente no Drive. A que não tem CPF só serve com o mesmo telefone e o mesmo nome."""
+        found, unsure = await self.drive.find_own_folder(cpf=job.patient_cpf, phone=job.patient_phone, name=job.patient_name)
+        if found:
+            return str(found["id"])
+        phone = "".join(c for c in job.patient_phone if c.isdigit())[-8:]
+        for folder in unsure:
+            shown = "".join(c for c in folder["name"] if c.isdigit())
+            if len(phone) == 8 and phone in shown and _norm(job.patient_name) in _norm(folder["name"].replace("_", " ")):
+                return str(folder["id"])
+            self.store.record_event(job.id, "DRIVE_FOLDER_UNCONFIRMED", "Há uma pasta parecida no Drive, mas sem CPF para confirmar. Não usei.")
+        return None
+
+    def _gdf_order(self, job: GuideJob, audit: AntiGlosaResult, pdf: str | None) -> tuple[SpSadtRequest | None, str]:
+        """O que vai na guia do GDF, ou o que falta para pedir. Solicitante é quem assinou; executante é o da agenda."""
+        requester = audit.medical_order_doctor or ""
+        requester_crm = self._enrich_doctor(requester)[0] if requester else ""
+        for ok, missing in (
+            (pdf and Path(pdf).is_file(), "O PDF do pedido médico não chegou a este computador."),
+            (requester_crm, "Não sei o nome e o CRM de quem assinou o pedido."),
+            (job.doctor_name and job.doctor_crm, "Falta o CRM do profissional do atendimento."),
+            (audit.medical_order_cids, "Não sei o CID do pedido médico."),
+            (audit.medical_order_date, "Não sei a data do pedido médico."),
+            (audit.procedure_codes, "Falta o código do exame."),
+        ):
+            if not ok:
+                return None, missing
+        return SpSadtRequest(
+            card_number=job.card_number, patient_cpf=job.patient_cpf, patient_name=job.patient_name,
+            requester_name=requester, requester_crm=requester_crm, executor_name=job.doctor_name, executor_crm=job.doctor_crm,
+            specialty=job.specialty, codes=tuple(job.procedure_codes), cid=audit.medical_order_cids[0],
+            order_pdf=Path(str(pdf)), order_date=str(audit.medical_order_date),
+        ), ""
 
     async def _execute_benner_wes(
         self,
@@ -939,8 +981,12 @@ class GuideOrchestrator:
         headless_override: bool | None = None,
         slow_mo_override: int | None = None,
         record_video_dir: str | None = None,
+        order: SpSadtRequest | None = None,
     ) -> PortalExecutionResult:
-        """Executa o fluxo determinístico do portal INAS — GDF Saúde (Maida Health)."""
+        """Executa o fluxo determinístico do portal INAS — GDF Saúde (Maida Health).
+
+        Pede uma guia só uma vez. Com número, só acompanha; se parou depois do envio, procura a guia no histórico.
+        """
         credentials = portal_credentials_override or self._portal_credentials("gdf_saude")
         username = credentials.get("username") or ""
         password = credentials.get("password") or ""
@@ -976,20 +1022,39 @@ class GuideOrchestrator:
             in_analysis_poll_interval_seconds=self.settings.in_analysis_poll_interval_seconds,
         )
 
+        meta = job.metadata or {}
+        number = str(meta.get("existing_authorization") or job.guide_number or "").strip()
+        sent_at = str(meta.get("portal_sent_at") or "")
+
+        def sent() -> None:
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            self.store.update_job(job.id, metadata_patch={"portal_sent_at": now})
+            self.store.record_event(job.id, "PORTAL_REQUEST_SENT", "Solicitação enviada ao GDF. Daqui em diante, só se acompanha.")
+
         async with connector:
-            result = await connector.authorize_consultation(
-                card_number=job.card_number,
-                patient_cpf=job.patient_cpf,
-                patient_name=job.patient_name,
-                doctor_name=job.doctor_name,
-                doctor_crm=job.doctor_crm,
-                cbo=job.doctor_cbo or self.DEFAULT_CBO,
-                specialty=job.specialty or "Ginecologia e Obstetrícia",
-                procedure_codes=list(codes),
-                appointment_date=job.appointment_date,
-                appointment_type=job.appointment_type or "Consulta",
-                cid=cid,
-            )
+            if number or sent_at:
+                result = await connector.fetch_guide(
+                    number, card_number=job.card_number, patient_cpf=job.patient_cpf,
+                    since=sent_at[:10] or (datetime.now() - timedelta(days=90)).date().isoformat(),
+                    codes=tuple(codes) if route.requires_medical_order_attachment else (),
+                )
+            elif order:
+                result = await connector.authorize_with_order(order, self.pack.portals["gdf_saude"]["sp_sadt"], sent=sent)
+            else:
+                result = await connector.authorize_consultation(
+                    card_number=job.card_number,
+                    patient_cpf=job.patient_cpf,
+                    patient_name=job.patient_name,
+                    doctor_name=job.doctor_name,
+                    doctor_crm=job.doctor_crm,
+                    cbo=job.doctor_cbo or self.DEFAULT_CBO,
+                    specialty=job.specialty or "Ginecologia e Obstetrícia",
+                    procedure_codes=list(codes),
+                    appointment_date=job.appointment_date,
+                    appointment_type=job.appointment_type or "Consulta",
+                    cid=cid,
+                    sent=sent,
+                )
 
         status = str(result.get("status") or "FAILED").upper()
         is_unstable = bool(result.get("portal_unstable"))
@@ -999,7 +1064,7 @@ class GuideOrchestrator:
             final_status = "AUTHORIZED"
         elif status == "DENIED":
             final_status = "DENIED"
-        elif status == "DRY_RUN":
+        elif status in ("DRY_RUN", "NEEDS_PERSON"):
             final_status = "AWAITING_HUMAN_2FA"
         else:
             final_status = "IN_ANALYSIS" if status != "FAILED" else "FAILED"
@@ -1068,12 +1133,10 @@ class GuideOrchestrator:
         if effective_dry is None:
             effective_dry = self.settings.automation_mode == "SHADOW"
 
-        # Data de autorização: usa a do resultado ou hoje
-        auth_date = (
-            exec_result.authorization_date
-            or exec_result.validity_date
-            or datetime.now(timezone.utc).strftime("%d/%m/%Y")
-        )
+        # Data de autorização: a do resultado ou hoje. Nunca a validade, que é outra data.
+        auth_date = exec_result.authorization_date or datetime.now().strftime("%d/%m/%Y")
+        # Numa segunda tentativa, o PDF que já está no iGUT não vai de novo.
+        pdf_there = bool((job.metadata.get("igut_close") or {}).get("pdf_uploaded"))
 
         # Data de agendamento DD/MM para o nome do arquivo
         appt_ddmm = ""
@@ -1095,13 +1158,16 @@ class GuideOrchestrator:
                     authorization_date=auth_date,
                     procedure_codes=job.procedure_codes or [],
                     appointment_type=job.appointment_type or "Consulta",
-                    pdf_local_path=exec_result.pdf_local_path,
+                    pdf_local_path=None if pdf_there else exec_result.pdf_local_path,
                     doctor_name=job.doctor_name,
                     appointment_date_ddmm=appt_ddmm,
+                    expected_patient_id=str(job.metadata.get("patient_id") or ""),
                 )
         except Exception as exc:
             logger.error("Erro no fechamento iGUT (appt %s): %s", job.igut_appointment_id, exc)
             close_result = {"success": False, "errors": [str(exc)]}
+        if pdf_there:
+            close_result["pdf_uploaded"] = True
 
         self.store.record_event(
             job.id,

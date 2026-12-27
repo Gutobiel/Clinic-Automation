@@ -33,6 +33,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+from core.connectors.igut_records import IgutRecords
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -169,6 +173,11 @@ class IgutWebScraper:
             )
 
     async def stop(self) -> None:
+        if self.cdp_url:
+            # É o Chrome em que a pessoa entrou no iGUT: só solta. Fechar a janela perderia o login.
+            if getattr(self, "_pw", None):
+                await self._pw.stop()
+            return
         if self._context:
             if self.storage_state_path:
                 try:
@@ -224,6 +233,7 @@ class IgutWebScraper:
         doctor_name: str = "",
         appointment_date_ddmm: str = "",
         separate_guide: str = "",
+        expected_patient_id: str = "",
     ) -> dict[str, Any]:
         """Fecha a guia no iGUT:
         1. Preenche 'Códigos e Guia'.
@@ -233,6 +243,8 @@ class IgutWebScraper:
         `separate_guide`: guia da triagem, da coleta ou do exame de uma consulta. O status e os
         campos de 'Códigos e Guia' são os da consulta, então só o PDF é enviado; o número da
         guia separada tem de ser lançado por uma pessoa, na aba dela.
+
+        `expected_patient_id`: de quem é a guia. Se o horário passou para outra paciente, nada é gravado.
 
         Retorna dict com as ações realizadas e eventuais erros.
         """
@@ -307,6 +319,12 @@ class IgutWebScraper:
             except Exception:
                 pass
 
+        if expected_patient_id and patient_id != str(expected_patient_id):
+            who = "é de outra paciente" if patient_id else "não mostrou de quem é"
+            result["errors"].append(f"Não lancei a guia: no iGUT, o horário {appt_id_str} {who}. Lance à mão no atendimento certo.")
+            result["success"] = False
+            return result
+
         pdf = {
             "patient_id": patient_id, "appt_id_str": appt_id_str, "guide_number": guide_number, "pdf_local_path": pdf_local_path,
             "doctor_name": doctor_name, "appointment_type": appointment_type, "appointment_date_ddmm": appointment_date_ddmm,
@@ -332,6 +350,7 @@ class IgutWebScraper:
                         }
                     }
                     if (!targetVal) return {ok: false, reason: 'option_not_found', opts: [...sel.options].map(o => o.value + ':' + o.text.trim()).slice(0, 15)};
+                    if (sel.value === targetVal) return {ok: true, already: true, val: targetVal};
                     sel.value = targetVal;
                     sel.dispatchEvent(new Event('change', {bubbles: true}));
                     if (window.jQuery) {
@@ -340,13 +359,28 @@ class IgutWebScraper:
                     return {ok: true, val: targetVal};
                 }"""
             )
-            if status_set.get("ok"):
+            if status_set.get("already"):
+                result["status_changed"] = True  # já estava "Autorizado": não grava de novo
+            elif status_set.get("ok"):
                 try:
                     async with page.expect_response(
                         lambda r: f"consultas/editagendada/{appt_id_str}" in r.url and r.status == 200,
                         timeout=12_000,
                     ):
                         await page.evaluate("() => salvarPacienteAgendado('fechar')")
+                    # Com outros horários da paciente no mesmo dia, o iGUT pergunta se replica o status.
+                    # A guia é só deste atendimento: nunca replica.
+                    for _ in range(10):
+                        if await self._answer_notices():
+                            break
+                        await asyncio.sleep(0.3)
+                    # O servidor pode recusar por falta de um campo obrigatório e a tela dizer "Salvo": lê de novo.
+                    kept_status = await page.evaluate(
+                        "async id => String(((await (await fetch('/consultas/agendada/' + id)).json()).Consulta || {}).consultaestadoavulso_id ?? '')",
+                        appt_id_str,
+                    )
+                    if kept_status != str(status_set.get("val")):
+                        raise RuntimeError("o iGUT não guardou. Pode faltar um campo obrigatório no agendamento; mude à mão")
                     result["status_changed"] = True
                     logger.info(
                         "iGUT: status alterado para Autorizado (val=%s, appt %s).",
@@ -372,14 +406,8 @@ class IgutWebScraper:
         # -- 3. Preenche "Códigos e Guia" (#myModalExamesNovo) ------------
         if guide_number or auth_password:
             try:
-                # Fecha eventuais popups de alerta do paciente (ex.: "Informações do Paciente")
-                await page.evaluate(
-                    """() => {
-                        document.querySelectorAll('.jconfirm.jconfirm-open .jconfirm-buttons button, .jconfirm.jconfirm-open .jconfirm-closeIcon').forEach(b => {
-                            try { b.click(); } catch (e) {}
-                        });
-                    }"""
-                )
+                # Fecha os avisos que ficaram na frente (ex.: "Informações do Paciente"), sem aceitar nada.
+                await self._answer_notices()
                 await asyncio.sleep(0.3)
 
                 await page.evaluate(
@@ -399,22 +427,38 @@ class IgutWebScraper:
                         auth_password,
                     )
                 if authorization_date:
-                    await self._fill_if_present(
-                        "#formSelecionarExames input[name='Consultadataautorizacao']",
-                        authorization_date,
-                    )
+                    await self._type_date("#formSelecionarExames input[name='Consultadataautorizacao']", authorization_date)
                 if validity_date:
-                    await self._fill_if_present(
-                        "#formSelecionarExames input[name='Consultavalidadedasenha']",
-                        validity_date,
-                    )
+                    await self._type_date("#formSelecionarExames input[name='Consultavalidadedasenha']", validity_date)
 
                 salvar_btn = page.locator("#myModalExamesNovo button[onclick*='salvarExamesPai']").first
                 if await salvar_btn.count():
-                    await salvar_btn.click(timeout=self.timeout_ms, force=True)
-                    await asyncio.sleep(1.5)
-                    result["codigos_guia_filled"] = True
-                    logger.info("iGUT: Códigos e Guia preenchidos (appt %s, guia %s).", appt_id_str, guide_number)
+                    why = ""
+                    try:
+                        async with page.expect_response(lambda r: f"consultas/salvarexames/{appt_id_str}" in r.url, timeout=12_000) as answer:
+                            await salvar_btn.click(timeout=self.timeout_ms, force=True)
+                        reply = await (await answer.value).json()
+                        if isinstance(reply, dict) and reply.get("status") == "ERRO":
+                            why = f" Ele respondeu: {reply.get('erro')}."
+                    except PlaywrightTimeoutError:
+                        # Sem avisar, a tela não salva com a carteirinha vencida ou, no Particular, sem o pagamento.
+                        why = " A tela não deixou salvar. Veja a validade da carteirinha na guia."
+                    # "Salvo" na tela não basta: lê de novo o que o iGUT guardou.
+                    kept = await IgutRecords(page).guide(appt_id_str)
+                    want = {"numero": guide_number, "senha": auth_password, "autorizada_em": authorization_date, "validade": validity_date}
+                    wrong = [k for k, v in want.items() if v and kept[k] != v]
+                    result["codigos_guia_filled"] = not wrong
+                    if wrong and kept["numero"] == guide_number:
+                        names = {"senha": "a senha", "autorizada_em": "a data da autorização", "validade": "a validade da senha"}
+                        result["errors"].append(
+                            f"Em Códigos e Guia, o iGUT guardou a guia {guide_number}, mas não "
+                            + " nem ".join(names[k] for k in wrong) + ". Confira e corrija à mão."
+                        )
+                    elif wrong:
+                        if not why and not await IgutRecords(page).codes(appt_id_str):
+                            why = " O atendimento está sem código lá."
+                        result["errors"].append(f"O iGUT não guardou a guia {guide_number} em Códigos e Guia.{why} Confira e lance à mão.")
+                    logger.info("iGUT: Códigos e Guia (appt %s), gravado: %s.", appt_id_str, result["codigos_guia_filled"])
 
                 fechar_btn = page.locator("#myModalExamesNovo button:has-text('Fechar')").first
                 if await fechar_btn.count():
@@ -433,6 +477,30 @@ class IgutWebScraper:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    _NOTICES = r"""() => {
+        const out = [];
+        for (const box of document.querySelectorAll('.jconfirm.jconfirm-open')) {
+            const text = (box.innerText || '').replace(/\s+/g, ' ').trim();
+            const buttons = [...box.querySelectorAll('.jconfirm-buttons button')];
+            const no = buttons.find(b => /^\s*(cancelar?|n[aã]o|fechar)\s*$/i.test(b.innerText));
+            const close = box.querySelector('.jconfirm-closeIcon');
+            if (/replicar o status/i.test(text)) { if (no) { no.click(); out.push('replicar: cancelado'); } else out.push('replicar: sem botao de cancelar'); }
+            else if (no) { no.click(); out.push('fechado'); }
+            else if (close && close.offsetParent) { close.click(); out.push('fechado'); }
+            else if (buttons.length === 1) { buttons[0].click(); out.push('ciente'); }  // aviso só informativo
+            else out.push('desconhecido: ' + text.slice(0, 120));
+        }
+        return out;
+    }"""
+
+    async def _answer_notices(self) -> bool:
+        """Responde aos avisos do iGUT sem aceitar nada: não replica status nem confirma o que não conhece."""
+        answered = await self._page.evaluate(self._NOTICES)
+        odd = [a for a in answered if a.startswith(("desconhecido", "replicar: sem"))]
+        if odd:
+            raise RuntimeError(f"Aviso do iGUT que o programa não sabe responder: {odd[0]}")
+        return bool(answered)
 
     async def _send_pdf(
         self, result: dict[str, Any], *, patient_id: str, appt_id_str: str, guide_number: str, pdf_local_path: str | None,
@@ -503,6 +571,20 @@ class IgutWebScraper:
             await el.fill(value, timeout=self.timeout_ms)
             return True
         return False
+
+    async def _type_date(self, selector: str, value: str) -> None:
+        """Data com máscara: o iGUT ignora o preenchimento direto; só aceita apagar e digitar, como uma pessoa."""
+        field = self._page.locator(selector).first
+        if not await field.count():
+            return
+        await field.click(timeout=self.timeout_ms)
+        await self._page.keyboard.press("End")
+        for _ in range(len(await field.input_value()) + 2):
+            await self._page.keyboard.press("Backspace")
+        await self._page.keyboard.type(re.sub(r"\D", "", value), delay=40)
+        await self._page.keyboard.press("Escape")  # fecha o calendário
+        if await field.input_value() != value:  # campo sem máscara
+            await field.fill(value, timeout=self.timeout_ms)
 
     async def _click_if_present(self, selector: str) -> bool:
         el = self._page.locator(selector).first
