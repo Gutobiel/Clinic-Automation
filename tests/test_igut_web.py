@@ -39,6 +39,14 @@ def test_triagem_nomeia_aut_triagem() -> None:
     assert name.startswith("AUT TRIAGEM")
 
 
+def test_marcacao_generica_ganha_o_nome_pelo_codigo() -> None:
+    def name(codes: list[str]) -> str:
+        return _build_doc_name(doctor_name="DRA X", appointment_type="Procedimento - Ambulatório", appointment_date_ddmm="28/12", procedure_codes=codes)
+
+    assert name(["41301099"]).startswith("AUT COLETA") and name(["41401514"]).startswith("AUT TRIAGEM")
+    assert name(["10101012"]).startswith("AUT CONSULTA") and name([]).startswith("AUT CONSULTA")
+
+
 def test_nome_vazio_usa_medico_fallback() -> None:
     name = _build_doc_name(
         doctor_name="",

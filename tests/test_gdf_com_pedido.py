@@ -167,6 +167,20 @@ async def test_lista_que_muda_no_meio_do_clique_nao_troca_a_escolha(conector, tm
     assert [i[0] for i in portal.enviados[0]["itens"]] == ["40901300", "40901122"]
 
 
+async def test_opcao_repetida_na_lista_e_uma_so(conector, tmp_path) -> None:
+    """No GDF real, "Z014 - Exame ginecológico (geral) (de rotina)" aparece duas vezes, igual."""
+    portal = Portal(cidduplo=1)
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "AUTHORIZED" and portal.enviados[0]["campos"][6] == "R060 - Dispnéia", r
+
+
+async def test_item_que_demora_a_entrar_na_lista(conector, tmp_path) -> None:
+    """No GDF real, a coleta (41301099) leva alguns segundos para aparecer na lista de itens."""
+    portal = Portal(devagar=1)
+    r = await pede(conector, portal, tmp_path, codes=("40901300", "40901122"))
+    assert r["status"] == "AUTHORIZED" and [i[0] for i in portal.enviados[0]["itens"]] == ["40901300", "40901122"], r
+
+
 async def test_guia_com_varios_itens_captura_todos(conector, tmp_path) -> None:
     portal = Portal()
     r = await pede(conector, portal, tmp_path, codes=("40901300", "40901122"))

@@ -33,7 +33,7 @@ const PACIENTE = {nome: Q.nome || 'PACIENTE TESTE SILVA', cartao: Q.cartao || '0
 const SOL = ['17641 - MARCONDES CARNEIRO LEITE JUNIOR', '17641 - OUTRA PESSOA DE OUTRO ESTADO'];
 const EXE = ['17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL', '17506 - MARCIA MARIA DE OUTRO ESTADO', '33717 - ADRIEL FELIPE DE REZENDE'];
 const CBO = ['225250 - Médico ginecologista e obstetra', '999999 - CBO do prestador solicitante desconhecido ou não informado'];
-const CIDS = ['A00 - Cólera', 'R060 - Dispnéia', 'R061 - Estridor', 'Z014 - Exame ginecológico (geral) (de rotina)', 'Z34 - Supervisão de gravidez normal', 'Z340 - Supervisão de primeira gravidez normal'];
+const CIDS = ['A00 - Cólera', ...(Q.cidduplo ? ['R060 - Dispnéia'] : []), 'R060 - Dispnéia', 'R061 - Estridor', 'Z014 - Exame ginecológico (geral) (de rotina)', 'Z34 - Supervisão de gravidez normal', 'Z340 - Supervisão de primeira gravidez normal'];
 const ITENS = ['41401514 - Oximetria Nao Invasiva', '40901300 - Us - Transvaginal', '40901122 - Us - Abdome Total', '41401515 - Item parecido'];
 const CAMPOS = [['Profissional solicitante', SOL, 1], ['Código CBO', CBO], ['Regime de Atendimento', ['01 - Ambulatorial', '02 - Domiciliar']],
  ['Especialidade da guia', ['CARDIOLOGIA', 'GINECOLOGIA E OBSTETRICIA', 'NUTRICAO']], ['Caráter do Atendimento', ['1 - Eletivo', '2 - Urgência/Emergência']],
@@ -58,8 +58,9 @@ function abreForm() {
  for (const [t, o, b] of CAMPOS) valores.push(lista(el('campos'), t, o, b, t === 'Profissional executante' ? () => { if (Q.apaga) valores[6].limpa(); } : null));
  const doc = lista(el('tipodoc'), 'Tipo de documento', ['01 - Laudo', '03 – Pedido do profissional de saúde', '05 – Prescrição']);
  el('mais').onclick = () => { el('qtd').value = +el('qtd').value + 1; el('adicionar').disabled = false; }; el('menos').onclick = () => el('qtd').value = Math.max(0, el('qtd').value - 1);
- el('adicionar').onclick = () => { const [c, ...r] = valores[10].valor().split(' - '); itens.push([c, r.join(' - '), el('qtd').value]); valores[9].limpa(); valores[10].limpa(); el('qtd').value = 0; el('adicionar').disabled = true;
-  el('itens').innerHTML = itens.map(x => `<tr><td>${x.join('</td><td>')}</td><td></td></tr>`).join(''); };
+ el('adicionar').onclick = () => { const [c, ...r] = valores[10].valor().split(' - '), q = el('qtd').value; el('adicionar').disabled = true;
+  setTimeout(() => { itens.push([c, r.join(' - '), q]); valores[9].limpa(); valores[10].limpa(); el('qtd').value = 0;  // ?devagar: o GDF demora a aceitar o item
+   el('itens').innerHTML = itens.map(x => `<tr><td>${x.join('</td><td>')}</td><td></td></tr>`).join(''); }, Q.devagar ? 600 : 0); };
  el('anexar').onclick = () => mostra('janela');
  el('fechar').onclick = () => { const f = el('arquivo').files[0]; if (!f || !doc.valor()) return; anexo = doc.valor() + '\n' + f.name.slice(0, 5) + '_c51a9150...pdf'; el('anexados').innerText = anexo; esconde('janela'); };
  el('proximo').onclick = resumo;

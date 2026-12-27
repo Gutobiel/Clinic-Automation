@@ -334,6 +334,7 @@ class IgutWebScraper:
         pdf = {
             "patient_id": patient_id, "appt_id_str": appt_id_str, "guide_number": guide_number, "pdf_local_path": pdf_local_path,
             "doctor_name": doctor_name, "appointment_type": appointment_type, "appointment_date_ddmm": appointment_date_ddmm,
+            "procedure_codes": procedure_codes,
         }
         if separate_guide:
             await self._send_pdf(result, **pdf)
@@ -510,7 +511,7 @@ class IgutWebScraper:
 
     async def _send_pdf(
         self, result: dict[str, Any], *, patient_id: str, appt_id_str: str, guide_number: str, pdf_local_path: str | None,
-        doctor_name: str, appointment_type: str, appointment_date_ddmm: str,
+        doctor_name: str, appointment_type: str, appointment_date_ddmm: str, procedure_codes: list[str] | None = None,
     ) -> None:
         """Envia o PDF autorizado para "Arquivos e Imagens" da paciente."""
         if pdf_local_path and Path(pdf_local_path).exists():
@@ -524,6 +525,7 @@ class IgutWebScraper:
                         doctor_name=doctor_name,
                         appointment_type=appointment_type,
                         appointment_date_ddmm=appointment_date_ddmm,
+                        procedure_codes=procedure_codes,
                     )
                     pdf_path_obj = Path(pdf_local_path)
                     pdf_bytes = pdf_path_obj.read_bytes()
@@ -609,6 +611,7 @@ def _build_doc_name(
     doctor_name: str,
     appointment_type: str,
     appointment_date_ddmm: str,
+    procedure_codes: list[str] | None = None,
 ) -> str:
     """Monta o nome do documento no padrão observado no vídeo.
 
@@ -617,6 +620,12 @@ def _build_doc_name(
         "AUT EXAME - DR MARCOS (10/11)"
     """
     appt_norm = re.sub(r"\s+", " ", (appointment_type or "CONSULTA").upper().strip())
+    codes = {re.sub(r"\D", "", str(c)) for c in procedure_codes or []}
+    # "Procedimento - Ambulatório" não diz o que é; o código diz.
+    if codes == {"41301099"}:
+        appt_norm = "COLETA"
+    elif codes == {"41401514"}:
+        appt_norm = "TRIAGEM"
     if any(k in appt_norm for k in ("EXAME", "ECOGRAFIA", "ULTRASSOM", "MORFOLOG", "DOPPLER", "TOMOGRAFIA")):
         prefix = "AUT EXAME"
     elif any(k in appt_norm for k in ("TRIAGEM",)):

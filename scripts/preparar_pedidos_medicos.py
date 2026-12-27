@@ -495,10 +495,13 @@ async def refuse(dialog: Any) -> None:
     await (dialog.accept() if dialog.type == "beforeunload" else dialog.dismiss())
 
 
-async def run_list(browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> list[tuple[OrderPlan, str]]:
+async def run_list(
+    browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan], *, approval: DailyApproval | None = None
+) -> list[tuple[OrderPlan, str]]:
     """Uma aprovação por dia: o médico libera a lista e o programa salva, finaliza e guarda os PDFs sem perguntar.
 
     O que não bate fica de fora sem travar os outros. Devolve esses casos, com o motivo.
+    `approval`: a aprovação feita no painel. Com ela, nada é perguntado: só entra o que ela cobre.
     """
     router = PortalRouter(load_tenant_pack(settings.tenant_slug))
     page = await igut_page(browser, settings, refuse)
@@ -528,6 +531,8 @@ async def run_list(browser: Any, settings: AppSettings, unidade: str, plans: lis
         return ""
 
     while not await logged():
+        if approval:
+            raise RuntimeError(f"O iGUT não está aberto com o login de {plans[0].medico}. Entre no iGUT e tente de novo.")
         await ask(f"\nEntre no iGUT com o login de {plans[0].medico} e aperte ENTER... ")
 
     print("\nVendo no Prontuário se algum médico já fez o pedido...")
@@ -547,7 +552,13 @@ async def run_list(browser: Any, settings: AppSettings, unidade: str, plans: lis
                 continue  # o mesmo motivo já foi dito no outro pedido desta consulta
             print(f">>> {plan.appointment['patient']['name']} | {plan.appointment['appointment_type']}{GUIAS[plan.guia]}")
             problem(plan, why(exc))
-    todo, approval = await approve(todo, maybe)
+    if approval:
+        left = [p for p in todo if not approval.covers(p, date.today())]
+        for plan in left:
+            problem(plan, "Este pedido não está na lista que o médico aprovou hoje (ou mudou depois). Não foi salvo.")
+        todo = [p for p in todo if approval.covers(p, date.today())]
+    else:
+        todo, approval = await approve(todo, maybe)
     for plan in plans:
         if plan.chave in load_done():
             await deliver(plan)
@@ -613,37 +624,48 @@ async def run_list(browser: Any, settings: AppSettings, unidade: str, plans: lis
 
 
 async def authorize(
-    browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan], *, visible: bool = False, renew: bool = False
-) -> None:
+    browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan], *, visible: bool = False, renew: bool | set[str] = False
+) -> dict[str, dict[str, str]]:
     """Pede a guia de cada atendimento com o pedido que está no Drive. Uma por vez, e só se o iGUT ainda não tiver guia.
 
-    `renew`: uma pessoa confirmou que a guia do iGUT venceu e é preciso outra. Só vale se ela venceu mesmo.
+    `renew`: uma pessoa confirmou que a guia do iGUT venceu e é preciso outra (True para todos, ou as chaves). Só vale se venceu mesmo.
+    Devolve, para cada pedido, a situação ("autorizada", "em_analise", "negada", "ja_tem_guia", "guia_velha", "sem_portal",
+    "sem_login", "sem_pedido", "pessoa") com a mensagem e o número da guia.
     """
     page = await igut_page(browser, settings, refuse)
     orch = GuideOrchestrator(settings)
     finished = (GuideJobStatus.AUTHORIZED, GuideJobStatus.COMPLETED)
+    results: dict[str, dict[str, str]] = {}
+
+    def note(plan: OrderPlan, situacao: str, mensagem: str, guia: str = "") -> None:
+        print(f"  {mensagem}")
+        results[plan.chave] = {"situacao": situacao, "mensagem": mensagem.strip(), "guia": guia}
+
     for plan in plans:
         a = plan.appointment
         print(f"\n>>> GUIA: {a['patient']['name']} | {a['appointment_type']}{GUIAS[plan.guia]} | {a['insurance']['name']}")
         if plan.decisao == PREPARAR and "pdf" not in load_done().get(plan.chave, {}):
-            print("  Não pedi a guia: o pedido médico ainda não está no Drive.")
+            note(plan, "sem_pedido", "Não pedi a guia: o pedido médico ainda não está no Drive.")
             continue
         await orch._create_jobs_from_appointments([a])
         jobs = orch.store.jobs_of_appointment(settings.tenant_slug, plan.chave)
         if not jobs:
-            print("  Não pedi a guia: este convênio não tem portal configurado.")
+            note(plan, "sem_portal", "Não pedi a guia: este convênio não tem portal configurado.")
         for job in jobs:
             if job.status in finished and not job.metadata.get("pendencias"):
-                print(f"  A guia já está pronta: nº {job.guide_number}. Não pedi outra.")
+                note(plan, "autorizada", f"A guia já está pronta: nº {job.guide_number}. Não pedi outra.", job.guide_number or "")
                 continue
-            if not orch._portal_credentials(job.portal_key)["username"]:
-                print("  Não pedi a guia: falta o login do portal deste convênio no arquivo .env.")
+            login = orch._portal_credentials(job.portal_key)["username"] or (
+                job.portal_key in ("saude_caixa", "benner_conecta_amhp") and orch._portal_credentials("amhp")["username"]
+            )
+            if not login:
+                note(plan, "sem_login", "Não pedi a guia: falta o login do portal deste convênio no arquivo .env.")
                 continue
             if not plan.guia and not job.guide_number and not job.metadata.get("portal_sent_at"):
                 try:
                     known = await IgutRecords(page).guide(a["appointment_id"])
                 except (OrderPreparationError, PlaywrightError) as exc:
-                    print(f"  Não pedi a guia: {why(exc)}")
+                    note(plan, "pessoa", f"Não pedi a guia: {why(exc)}")
                     continue
                 if any(known.values()):  # a equipe às vezes lança só as datas: também é guia que já existe
                     what = f"a guia nº {known['numero']}" if known["numero"] else "uma guia sem número"
@@ -657,22 +679,29 @@ async def authorize(
                         # Guia sem validade (a de consulta): a de exame do GDF vale 60 dias; mais velha que isso é de outra marcação.
                         if (day - datetime.strptime(known["autorizada_em"], "%d/%m/%Y").date()).days > 60:
                             late = " Ela foi autorizada há mais de 60 dias do atendimento: a equipe decide se pede outra."
-                    if not (renew and late):
-                        print(f"  O iGUT já tem {what} neste atendimento{f' ({dates})' if dates else ''}. Não pedi outra.{late}")
+                    confirmed = renew is True or (isinstance(renew, set) and plan.chave in renew)
+                    if not (confirmed and late):
+                        situacao = "guia_velha" if late else "ja_tem_guia"
+                        note(plan, situacao, f"O iGUT já tem {what} neste atendimento{f' ({dates})' if dates else ''}. Não pedi outra.{late}", known["numero"])
                         continue
                     print(f"  A guia que estava no iGUT é velha ({dates}). Como foi confirmado, peço uma nova.")
             [made] = await orch.process_jobs([job.id], headless_override=not visible)  # um erro aqui não para a lista
             number = f"nº {made['guide_number']}" if made["guide_number"] else "ainda sem número"
+            guide = str(made.get("guide_number") or "")
             if made["status"] in finished:
-                print(f"  GUIA AUTORIZADA: {number} | senha {made['auth_password'] or '-'} | validade {made['validity_date'] or '-'}")
-                for item in made["metadata"].get("pendencias") or ["Tudo guardado: PDF no Drive e guia lançada no iGUT."]:
+                pending = (made.get("metadata") or {}).get("pendencias") or []
+                note(plan, "autorizada", f"GUIA AUTORIZADA: {number} | senha {made['auth_password'] or '-'} | validade {made['validity_date'] or '-'}", guide)
+                for item in pending or ["Tudo guardado: PDF no Drive e guia lançada no iGUT."]:
                     print(f"    {item}")
+                if pending:
+                    results[plan.chave]["pendencias"] = " ".join(pending)
             elif made["status"] == GuideJobStatus.IN_ANALYSIS:
-                print(f"  EM ANÁLISE no convênio: {number}. O programa só acompanha; não pede outra.")
+                note(plan, "em_analise", f"EM ANÁLISE no convênio: {number}. O programa só acompanha; não pede outra.", guide)
             elif made["status"] == GuideJobStatus.DENIED:
-                print(f"  NEGADA: {made['denial_reason']}")
+                note(plan, "negada", f"NEGADA: {made['denial_reason']}", guide)
             else:
-                print(f"  PRECISA DE ALGUÉM: {made['denial_reason'] or 'a guia não foi concluída.'}")
+                note(plan, "pessoa", f"PRECISA DE ALGUÉM: {made['denial_reason'] or 'a guia não foi concluída.'}", guide)
+    return results
 
 
 # ---------------------------------------------------------------------- simulação do dia

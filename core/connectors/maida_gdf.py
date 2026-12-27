@@ -1545,12 +1545,12 @@ class MaidaGdfConnector:
                 settled, shown = now == shown, now
                 if not good or not settled:  # a lista ainda está mudando
                     continue
-                if len(good) > 1:
+                if len({_norm(option) for option in good}) > 1:  # a mesma opção repetida na lista é uma só
                     raise MaidaLookupError(f"No campo '{label}' do GDF há {len(good)} opções iguais a {wanted}.")
                 # Pelo texto inteiro, nunca pela posição: a resposta da busca pode redesenhar a lista no meio do clique.
                 text = re.compile(r"^\s*" + r"\s+".join(map(re.escape, good[0].split())) + r"\s*$")
                 try:
-                    await self._p.locator(options).filter(has_text=text).click(timeout=2_000)
+                    await self._p.locator(options).filter(has_text=text).first.click(timeout=2_000)
                 except PlaywrightError:
                     continue
                 await asyncio.sleep(0.5)
@@ -1620,7 +1620,13 @@ class MaidaGdfConnector:
             await self._p.locator("label", has_text="Quantidade").locator("xpath=../button").last.click(timeout=10_000)
             await asyncio.sleep(0.4)
             await (await self._button("Adicionar")).click(timeout=10_000)
-            await asyncio.sleep(1)
+            # O GDF confere o item antes de pôr na lista; para alguns códigos isso demora.
+            for _ in range(30):
+                await asyncio.sleep(0.5)
+                if item in [code for code, _ in re.findall(r"^\s*(\d{8})\s+\S.*?\s(\d+)\s*$", await self._body_text(), re.M)]:
+                    break
+            else:
+                raise MaidaLookupError(f"O GDF não pôs o item {item} na guia depois de 15 segundos.")
         added = re.findall(r"^\s*(\d{8})\s+\S.*?\s(\d+)\s*$", await self._body_text(), re.M)
         if sorted(added) != sorted((item, "1") for item in request.codes):
             raise MaidaLookupError("Os códigos que ficaram na guia do GDF não são os do pedido.")
