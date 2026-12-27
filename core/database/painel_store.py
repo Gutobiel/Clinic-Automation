@@ -1,0 +1,251 @@
+"""O que o painel operacional guarda: a lista do dia, as execuções, os problemas e o registro do que aconteceu.
+
+Fica no mesmo arquivo SQLite da automação (guide_jobs), para o painel e o resumo verem sempre o mesmo estado.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+def agora() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+class PainelStore:
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS painel_itens (
+                    dia TEXT NOT NULL,
+                    chave TEXT NOT NULL,
+                    atendimento TEXT NOT NULL,
+                    horario TEXT NOT NULL DEFAULT '',
+                    paciente TEXT NOT NULL DEFAULT '',
+                    cpf TEXT NOT NULL DEFAULT '',
+                    tipo TEXT NOT NULL DEFAULT '',
+                    convenio TEXT NOT NULL DEFAULT '',
+                    profissional TEXT NOT NULL DEFAULT '',
+                    decisao TEXT NOT NULL DEFAULT '',
+                    resumo TEXT NOT NULL DEFAULT '',
+                    removido INTEGER NOT NULL DEFAULT 0,
+                    removido_por TEXT NOT NULL DEFAULT '',
+                    nova_guia INTEGER NOT NULL DEFAULT 0,
+                    etapa TEXT NOT NULL DEFAULT 'na_lista',
+                    situacao TEXT NOT NULL DEFAULT 'Aguardando',
+                    mensagem TEXT NOT NULL DEFAULT '',
+                    guia TEXT NOT NULL DEFAULT '',
+                    plano_json TEXT NOT NULL DEFAULT '{}',
+                    ordem INTEGER NOT NULL DEFAULT 0,
+                    atualizado_em TEXT NOT NULL,
+                    PRIMARY KEY (dia, chave)
+                );
+                CREATE TABLE IF NOT EXISTS painel_execucoes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dia TEXT NOT NULL,
+                    estado TEXT NOT NULL,
+                    iniciado_por TEXT NOT NULL DEFAULT '',
+                    iniciado_em TEXT NOT NULL,
+                    terminado_em TEXT NOT NULL DEFAULT '',
+                    resumo_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE TABLE IF NOT EXISTS painel_aprovacoes (
+                    dia TEXT PRIMARY KEY,
+                    por TEXT NOT NULL,
+                    em TEXT NOT NULL,
+                    pedidos_json TEXT NOT NULL,
+                    chaves_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS painel_problemas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dia TEXT NOT NULL,
+                    chave TEXT NOT NULL,
+                    mensagem TEXT NOT NULL,
+                    criado_em TEXT NOT NULL,
+                    resolvido_por TEXT NOT NULL DEFAULT '',
+                    resolvido_em TEXT NOT NULL DEFAULT '',
+                    nota TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS painel_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dia TEXT NOT NULL,
+                    execucao INTEGER NOT NULL DEFAULT 0,
+                    chave TEXT NOT NULL DEFAULT '',
+                    momento TEXT NOT NULL,
+                    nivel TEXT NOT NULL DEFAULT 'info',
+                    texto TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS painel_log_dia ON painel_log(dia, id);
+                """
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        return conn
+
+    # ------------------------------------------------------------------ lista do dia
+
+    def salvar_lista(self, dia: str, itens: list[dict[str, Any]]) -> None:
+        """Atualiza a lista com a agenda. O que já andou fica como está; o que saiu da agenda sai da lista."""
+        chaves = [i["chave"] for i in itens]
+        with self._connect() as conn:
+            for ordem, item in enumerate(itens):
+                conn.execute(
+                    """
+                    INSERT INTO painel_itens (dia, chave, atendimento, horario, paciente, cpf, tipo, convenio, profissional,
+                        decisao, resumo, situacao, mensagem, plano_json, ordem, atualizado_em)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(dia, chave) DO UPDATE SET
+                        horario = excluded.horario, paciente = excluded.paciente, cpf = excluded.cpf, tipo = excluded.tipo,
+                        convenio = excluded.convenio, profissional = excluded.profissional, decisao = excluded.decisao,
+                        resumo = excluded.resumo, plano_json = excluded.plano_json, ordem = excluded.ordem,
+                        situacao = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.situacao ELSE painel_itens.situacao END,
+                        mensagem = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.mensagem ELSE painel_itens.mensagem END,
+                        atualizado_em = excluded.atualizado_em
+                    """,
+                    (dia, item["chave"], item["atendimento"], item["horario"], item["paciente"], item["cpf"], item["tipo"],
+                     item["convenio"], item["profissional"], item["decisao"], item["resumo"], item["situacao"], item["mensagem"],
+                     json.dumps(item["plano"], ensure_ascii=False), ordem, agora()),
+                )
+            marks = ",".join("?" * len(chaves)) or "''"
+            conn.execute(f"DELETE FROM painel_itens WHERE dia = ? AND etapa = 'na_lista' AND chave NOT IN ({marks})", (dia, *chaves))
+
+    def itens(self, dia: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM painel_itens WHERE dia = ? ORDER BY ordem, horario, chave", (dia,)).fetchall()
+        return [{**dict(r), "removido": bool(r["removido"]), "nova_guia": bool(r["nova_guia"]), "plano": json.loads(r["plano_json"])} for r in rows]
+
+    def item(self, dia: str, chave: str) -> dict[str, Any] | None:
+        return next((i for i in self.itens(dia) if i["chave"] == chave), None)
+
+    def remover(self, dia: str, chave: str, por: str, removido: bool = True) -> bool:
+        with self._connect() as conn:
+            done = conn.execute(
+                "UPDATE painel_itens SET removido = ?, removido_por = ?, atualizado_em = ? WHERE dia = ? AND chave = ? AND etapa = 'na_lista'",
+                (int(removido), por if removido else "", agora(), dia, chave),
+            ).rowcount
+        return bool(done)
+
+    def pedir_nova_guia(self, dia: str, chave: str, sim: bool) -> bool:
+        with self._connect() as conn:
+            return bool(conn.execute(
+                "UPDATE painel_itens SET nova_guia = ?, atualizado_em = ? WHERE dia = ? AND chave = ?", (int(sim), agora(), dia, chave)
+            ).rowcount)
+
+    def atualizar_item(self, dia: str, chave: str, *, etapa: str | None = None, situacao: str | None = None,
+                       mensagem: str | None = None, guia: str | None = None) -> None:
+        fields = {k: v for k, v in (("etapa", etapa), ("situacao", situacao), ("mensagem", mensagem), ("guia", guia)) if v is not None}
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE painel_itens SET {sets}, atualizado_em = ? WHERE dia = ? AND chave = ?", (*fields.values(), agora(), dia, chave))
+
+    # ------------------------------------------------------------------ aprovação do médico
+
+    def aprovar(self, dia: str, por: str, em: str, pedidos: list[str], chaves: list[str]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO painel_aprovacoes (dia, por, em, pedidos_json, chaves_json) VALUES (?, ?, ?, ?, ?)",
+                (dia, por, em, json.dumps(pedidos), json.dumps(chaves)),
+            )
+
+    def aprovacao(self, dia: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM painel_aprovacoes WHERE dia = ?", (dia,)).fetchone()
+        if not row:
+            return None
+        return {"por": row["por"], "em": row["em"], "pedidos": json.loads(row["pedidos_json"]), "chaves": json.loads(row["chaves_json"])}
+
+    def desfazer_aprovacao(self, dia: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM painel_aprovacoes WHERE dia = ?", (dia,))
+
+    # ------------------------------------------------------------------ execuções
+
+    def nova_execucao(self, dia: str, por: str) -> int:
+        with self._connect() as conn:
+            return int(conn.execute(
+                "INSERT INTO painel_execucoes (dia, estado, iniciado_por, iniciado_em) VALUES (?, 'rodando', ?, ?)", (dia, por, agora())
+            ).lastrowid)
+
+    def fechar_execucao(self, execucao: int, estado: str, resumo: dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE painel_execucoes SET estado = ?, terminado_em = ?, resumo_json = ? WHERE id = ?",
+                (estado, agora(), json.dumps(resumo, ensure_ascii=False), execucao),
+            )
+
+    def estado_execucao(self, execucao: int, estado: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE painel_execucoes SET estado = ? WHERE id = ?", (estado, execucao))
+
+    def execucoes(self, limite: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM painel_execucoes ORDER BY id DESC LIMIT ?", (limite,)).fetchall()
+        return [{**dict(r), "resumo": json.loads(r["resumo_json"])} for r in rows]
+
+    def interromper_abertas(self) -> None:
+        """O programa fechou no meio: a execução que estava rodando fica como interrompida."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE painel_execucoes SET estado = 'interrompida', terminado_em = ? WHERE estado IN ('rodando', 'pausada', 'parando')",
+                (agora(),),
+            )
+            conn.execute("UPDATE painel_itens SET etapa = 'interrompido', situacao = 'Interrompido' WHERE etapa = 'processando'")
+
+    # ------------------------------------------------------------------ problemas
+
+    def problema(self, dia: str, chave: str, mensagem: str) -> None:
+        """Um problema aberto por atendimento e motivo: o mesmo motivo de novo não duplica."""
+        with self._connect() as conn:
+            aberto = conn.execute(
+                "SELECT 1 FROM painel_problemas WHERE dia = ? AND chave = ? AND mensagem = ? AND resolvido_em = ''", (dia, chave, mensagem)
+            ).fetchone()
+            if not aberto:
+                conn.execute("INSERT INTO painel_problemas (dia, chave, mensagem, criado_em) VALUES (?, ?, ?, ?)", (dia, chave, mensagem, agora()))
+
+    def problemas(self, dia: str | None = None, abertos: bool = False) -> list[dict[str, Any]]:
+        where, params = [], []
+        if dia:
+            where.append("p.dia = ?")
+            params.append(dia)
+        if abertos:
+            where.append("p.resolvido_em = ''")
+        sql = (
+            "SELECT p.*, i.paciente, i.tipo, i.convenio, i.horario FROM painel_problemas p "
+            "LEFT JOIN painel_itens i ON i.dia = p.dia AND i.chave = p.chave"
+            + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY p.resolvido_em != '', p.id DESC"
+        )
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def resolver(self, problema: int, por: str, nota: str) -> bool:
+        with self._connect() as conn:
+            return bool(conn.execute(
+                "UPDATE painel_problemas SET resolvido_por = ?, resolvido_em = ?, nota = ? WHERE id = ? AND resolvido_em = ''",
+                (por, agora(), nota, problema),
+            ).rowcount)
+
+    # ------------------------------------------------------------------ registro do que acontece
+
+    def log(self, dia: str, texto: str, *, execucao: int = 0, chave: str = "", nivel: str = "info") -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO painel_log (dia, execucao, chave, momento, nivel, texto) VALUES (?, ?, ?, ?, ?, ?)",
+                (dia, execucao, chave, agora(), nivel, texto),
+            )
+
+    def logs(self, dia: str, desde: int = 0, chave: str = "", limite: int = 300) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM painel_log WHERE dia = ? AND id > ?" + (" AND chave = ?" if chave else "") + " ORDER BY id DESC LIMIT ?"
+        params: list[Any] = [dia, desde, *([chave] if chave else []), limite]
+        with self._connect() as conn:
+            return [dict(r) for r in reversed(conn.execute(sql, params).fetchall())]

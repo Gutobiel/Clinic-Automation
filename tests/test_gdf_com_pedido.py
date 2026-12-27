@@ -181,6 +181,15 @@ async def test_item_que_demora_a_entrar_na_lista(conector, tmp_path) -> None:
     assert r["status"] == "AUTHORIZED" and [i[0] for i in portal.enviados[0]["itens"]] == ["40901300", "40901122"], r
 
 
+async def test_guia_pelo_numero_de_outro_procedimento_para(conector, tmp_path) -> None:
+    portal = Portal()
+    portal.guia("41401514", "EXECUTADA")
+    r = await procura(conector, portal, tmp_path, numero="13200001", codigos=("41301099",))
+    assert r["status"] == "NEEDS_PERSON" and "outro procedimento" in r["denial_reason"], r
+    certo = await procura(conector, portal, tmp_path, numero="13200001", codigos=("41401514",))
+    assert certo["status"] == "AUTHORIZED", certo
+
+
 async def test_guia_com_varios_itens_captura_todos(conector, tmp_path) -> None:
     portal = Portal()
     r = await pede(conector, portal, tmp_path, codes=("40901300", "40901122"))

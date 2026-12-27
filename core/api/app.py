@@ -11,6 +11,7 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from core.api.mock_portal import router as mock_portal_router
+from core.api.painel import Painel, criar_rotas
 from core.config.settings import AppSettings
 from core.domain.models import CrmWebhookPayload, GuideJob, GuideJobStatus
 from core.orchestrator.runner import GuideOrchestrator
@@ -57,6 +58,7 @@ class RetryDeferredRequest(BaseModel):
 def create_app(
     settings: AppSettings | None = None,
     orchestrator: GuideOrchestrator | None = None,
+    painel: Painel | None = None,
 ) -> FastAPI:
     app_settings = settings or AppSettings.load()
     orch = orchestrator or GuideOrchestrator(app_settings)
@@ -70,6 +72,11 @@ def create_app(
     app.state.orchestrator = orch
     app.state.recent_webhooks = []
     app.include_router(mock_portal_router)
+    # Painel operacional: a mesma automação e o mesmo banco (guide_jobs) que o resumo abaixo.
+    app.state.painel = painel or Painel(app_settings)
+    app.include_router(criar_rotas(
+        app.state.painel, lambda dia: orch.store.summary_counts(app_settings.tenant_slug, appointment_date=dia)
+    ))
 
     @app.get("/")
     async def root() -> dict[str, Any]:
@@ -78,6 +85,7 @@ def create_app(
             "status": "online",
             "tenant_slug": app_settings.tenant_slug,
             "webhook_endpoint": "/api/v1/webhooks/crm-event",
+            "painel": "/painel",
             "recent_webhooks_count": len(app.state.recent_webhooks),
             "recent_webhooks": app.state.recent_webhooks[:10],
         }

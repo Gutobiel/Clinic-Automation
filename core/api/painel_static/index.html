@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel de guias · Nova Gesta</title>
+<link rel="stylesheet" href="/painel/painel.css">
+</head>
+<body>
+<div id="entrada" class="entrada" hidden>
+  <form id="form-entrada" class="cartao-entrada">
+    <h1>Painel de guias</h1>
+    <p class="sub">Nova Gesta · automação do pedido médico e das autorizações</p>
+    <label>Quem está entrando
+      <select id="perfil" name="perfil">
+        <option value="equipe">Equipe</option>
+        <option value="medico">Médico (aprova a lista)</option>
+      </select>
+    </label>
+    <label id="campo-nome">Seu nome
+      <input id="nome" name="nome" autocomplete="name" placeholder="Ex.: Ana">
+    </label>
+    <label>Senha
+      <input id="senha" name="senha" type="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit" class="botao primario largo">Entrar</button>
+    <p id="erro-entrada" class="erro" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header class="topo">
+    <div class="marca">
+      <span class="logo">NG</span>
+      <div><strong>Painel de guias</strong><small>Nova Gesta</small></div>
+    </div>
+    <div class="estado-geral">
+      <span id="estado" class="selo">Parada</span>
+      <button id="ver-igut" class="selo selo-igut" title="Conferir se o iGUT está aberto e logado">iGUT: ?</button>
+    </div>
+    <div class="quem">
+      <span id="quem"></span>
+      <button id="sair" class="botao fantasma">Sair</button>
+    </div>
+  </header>
+
+  <section class="controles">
+    <div class="grupo">
+      <label class="data">Dia da agenda <input id="dia" type="date"></label>
+      <button id="carregar" class="botao">Carregar lista</button>
+      <button id="conferir" class="botao" title="Só lê: mostra o que a automação faria, sem gravar nada">Conferir sem gravar</button>
+      <button id="aprovar" class="botao aprovar" hidden>Aprovar pedidos</button>
+    </div>
+    <div class="grupo acoes">
+      <button id="iniciar" class="botao verde">Iniciar</button>
+      <button id="pausar" class="botao amarelo">Pausar</button>
+      <button id="retomar" class="botao azul">Retomar</button>
+      <button id="parar" class="botao vermelho">Parar</button>
+    </div>
+  </section>
+  <p id="aviso" class="aviso" role="status" hidden></p>
+
+  <section class="indicadores" aria-label="Indicadores">
+    <div class="ind"><span>Na lista</span><b id="i-total">0</b></div>
+    <div class="ind verde"><span>Autorizadas</span><b id="i-autorizadas">0</b></div>
+    <div class="ind azul"><span>Em análise</span><b id="i-analise">0</b></div>
+    <div class="ind vermelho"><span>Negadas</span><b id="i-negadas">0</b></div>
+    <div class="ind"><span>Pendentes</span><b id="i-pendentes">0</b></div>
+    <div class="ind laranja"><span>Problemas abertos</span><b id="i-problemas">0</b></div>
+    <div class="ind largo">
+      <span>Progresso</span>
+      <div class="barra"><div id="barra" style="width:0%"></div></div>
+      <small id="i-progresso">0 de 0 feitos</small>
+    </div>
+  </section>
+
+  <main class="corpo">
+    <section class="principal">
+      <nav class="abas" role="tablist">
+        <button class="aba ativa" data-aba="lista" role="tab">Lista do dia</button>
+        <button class="aba" data-aba="problemas" role="tab">Problemas <span id="n-problemas" class="contador">0</span></button>
+        <button class="aba" data-aba="historico" role="tab">Histórico</button>
+        <button class="aba" data-aba="guias" role="tab">Guias no sistema</button>
+      </nav>
+
+      <div id="aba-lista" class="painel-aba">
+        <div class="filtros">
+          <input id="busca" placeholder="Procurar paciente, convênio ou tipo">
+          <select id="filtro">
+            <option value="">Todas as situações</option>
+            <option value="Aguardando">Aguardando</option>
+            <option value="Em andamento">Em andamento</option>
+            <option value="Autorizada">Autorizada</option>
+            <option value="Em análise">Em análise</option>
+            <option value="Negada">Negada</option>
+            <option value="problema">Com problema</option>
+            <option value="removido">Tirados da lista</option>
+          </select>
+          <span id="aprovacao" class="aprovacao"></span>
+        </div>
+        <div class="tabela-rolagem">
+          <table id="tabela">
+            <thead><tr><th>Hora</th><th>Paciente</th><th>Atendimento</th><th>Convênio</th><th>O que faz</th><th>Situação</th><th>Guia</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p id="vazio" class="vazio">Nenhuma lista carregada para este dia. Escolha o dia e clique em <b>Carregar lista</b>.</p>
+        </div>
+      </div>
+
+      <div id="aba-problemas" class="painel-aba" hidden>
+        <ul id="lista-problemas" class="problemas"></ul>
+        <p id="sem-problemas" class="vazio">Nenhum problema neste dia.</p>
+      </div>
+
+      <div id="aba-historico" class="painel-aba" hidden>
+        <table id="tabela-historico">
+          <thead><tr><th>#</th><th>Dia</th><th>Quem iniciou</th><th>Início</th><th>Fim</th><th>Resultado</th><th>Autorizadas</th><th>Problemas</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p id="sem-historico" class="vazio">Nenhuma execução ainda.</p>
+      </div>
+
+      <div id="aba-guias" class="painel-aba" hidden>
+        <p class="nota">Contagem das guias deste dia no banco da automação (a mesma do resumo da API, <code>/api/v1/summary</code>).</p>
+        <div id="guias-sistema" class="guias-sistema"></div>
+      </div>
+    </section>
+
+    <aside class="lateral">
+      <div class="agora">
+        <h2>Agora</h2>
+        <p id="agora">Parada.</p>
+      </div>
+      <div class="registro">
+        <h2>O que a automação está fazendo</h2>
+        <ol id="registro" aria-live="polite"></ol>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<dialog id="detalhe">
+  <form method="dialog">
+    <header><h2 id="d-titulo">Paciente</h2><button class="botao fantasma" value="fechar" aria-label="Fechar">✕</button></header>
+    <dl id="d-dados"></dl>
+    <h3>Passo a passo deste atendimento</h3>
+    <ol id="d-registro" class="registro-detalhe"></ol>
+  </form>
+</dialog>
+
+<dialog id="resolver">
+  <form method="dialog" id="form-resolver">
+    <header><h2>Marcar como resolvido</h2></header>
+    <p id="r-texto"></p>
+    <label>O que foi feito (opcional)<textarea id="r-nota" rows="3"></textarea></label>
+    <menu><button value="cancelar" class="botao fantasma">Cancelar</button><button value="ok" class="botao primario">Resolvido</button></menu>
+  </form>
+</dialog>
+
+<script src="/painel/painel.js"></script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+# 08 — Painel de guias (manual da equipe)
+
+O painel é a tela onde a equipe carrega a agenda do dia, o médico aprova os pedidos e a automação faz os pedidos médicos e as guias, uma paciente por vez. Ele abre no navegador deste computador, em `http://127.0.0.1:8765/painel`, e não fica acessível pela internet.
+
+## Abrir
+
+1. Dois cliques no atalho **Painel de guias**, na área de trabalho. Se ainda não houver atalho, use `INICIAR_PAINEL.bat`, na pasta do sistema. Para criar o atalho, rode `CRIAR_ATALHO_PAINEL.bat` uma vez.
+2. Abre uma janela preta, que confere o sistema, e em seguida o navegador com o painel. **Deixe a janela preta aberta**, mesmo minimizada. Fechá-la fecha o painel.
+3. Na primeira vez, a janela preta pede duas senhas: a do **médico** e a da **equipe**. Anote-as em lugar seguro.
+
+## Entrar
+
+- **Equipe**: escolha "Equipe", escreva o seu nome e a senha da equipe. O nome aparece no histórico ("quem tirou da lista", "quem resolveu").
+- **Médico**: escolha "Médico" e a senha do médico. Só este perfil aprova a lista de pedidos médicos, porque aprovar autoriza o programa a assinar com o certificado dele.
+
+## Rotina do dia
+
+1. **Escolha o dia** (o painel já abre no dia seguinte) e clique em **Carregar lista**. O painel lê a agenda no iGUT e mostra, para cada atendimento de convênio:
+   - **Pedido médico + guia**: o exame precisa de pedido; o programa faz o pedido e depois pede a guia;
+   - **Só a guia**: consulta, sem pedido médico;
+   - **Uma pessoa confere**: a agenda não diz com clareza o que fazer. O programa não mexe nesse atendimento.
+2. Se quiser, clique em **Conferir sem gravar**. O painel diz, em cada linha, o que faria: se já existe guia, se falta código, se falta o login do portal… Nada é gravado nem enviado.
+3. **Tire da lista** quem não deve ser feito (botão *Tirar* na linha). Dá para devolver depois.
+4. O **médico** entra e clica em **Aprovar pedidos**. A aprovação vale só para aquele dia e para aqueles pedidos: se um pedido mudar depois, ele não é feito sem nova aprovação.
+5. Abra o iGUT: clique no selo **iGUT** no alto da tela. Se o Chrome do iGUT estiver fechado, o painel abre. Entre com o login do médico. O selo fica **iGUT: pronto**.
+6. Clique em **Iniciar**. A automação faz uma paciente por vez: pedido assinado no iGUT, PDF no Drive, guia no convênio, PDF da guia no Drive e número no iGUT.
+
+## Os botões
+
+| Botão | O que faz |
+| :--- | :--- |
+| **Iniciar** | Começa pelos atendimentos que ainda não foram feitos. |
+| **Pausar** | Termina a paciente atual e espera. Nunca para no meio de um salvamento no iGUT ou de um envio ao convênio. |
+| **Retomar** | Continua de onde parou, sem refazer quem já foi feito. Também serve depois de **Parar**. |
+| **Parar** | Termina a paciente atual e encerra a execução. Nada fica pela metade; o que faltou fica como *Aguardando*. |
+| **Pedir guia nova** | Aparece quando o iGUT tem uma guia vencida. Use só quando a equipe confirmar que precisa de outra. |
+| **Ver** | Mostra o atendimento e o passo a passo do que a automação fez com ele. |
+
+## Os números do alto
+
+- **Na lista**: atendimentos de convênio do dia, sem os que foram tirados.
+- **Autorizadas**, **Em análise** e **Negadas**: respostas dos convênios.
+- **Pendentes**: ainda não foram feitos.
+- **Problemas abertos**: precisam de uma pessoa; ficam até alguém marcar como resolvido.
+- **Progresso**: quantos já foram feitos.
+
+Os números vêm do banco da automação. Sem lista, tudo fica em zero. A aba **Guias no sistema** mostra a mesma contagem que o resumo da API (`/api/v1/summary`), porque os dois leem o mesmo banco.
+
+## Problemas
+
+Vão para a aba **Problemas**, com o motivo: guia negada, documento faltando, PDF de outra pessoa, nome ou CPF diferente, portal fora do ar, falta de código ou de login… Depois de resolver (por exemplo, a equipe autorizou à mão), clique em **Marcar como resolvido** e escreva o que foi feito. Fica registrado quem resolveu e quando.
+
+## O que o sistema nunca faz
+
+- Assinar pedido sem a aprovação do médico daquele dia.
+- Pedir guia de novo quando o iGUT ou o portal já têm uma (válida, em análise ou enviada). Se o envio foi interrompido, ele procura no portal antes de qualquer coisa.
+- Anexar pedido de outra paciente: o PDF é conferido (nome e CPF) antes de ir para o convênio.
+- Emitir atestado, liberação ou relatório de viagem ou trabalho.
+- Inventar código, CID ou exame: na dúvida, o atendimento vai para uma pessoa.
+
+## Como a lista é percorrida (processamento em massa)
+
+Avaliamos três formas:
+
+| Forma | Velocidade | Risco de misturar pacientes | Retomar depois de cair |
+| :--- | :--- | :--- | :--- |
+| Uma etapa para todas (todos os pedidos, depois todas as guias) | Boa | Médio: muita coisa aberta ao mesmo tempo | Difícil: cada paciente fica em uma etapa diferente |
+| Várias pacientes ao mesmo tempo | A maior | **Alto**: o iGUT é uma só janela, com um só login | Difícil |
+| **Uma paciente por vez, do começo ao fim** | Suficiente (2 a 4 min por paciente) | **Nenhum**: só existe uma paciente aberta | **Simples**: cada passo fica gravado |
+
+Escolhemos **uma paciente por vez, do começo ao fim**. A segurança entre pacientes vale mais que a velocidade, e a execução pode rodar sozinha, de madrugada ou durante o dia, com o painel mostrando tudo. Cada passo fica gravado (pedido assinado, PDF no Drive, envio ao convênio, número da guia), então rodar de novo nunca repete o que já foi feito. Se o programa fechar no meio, o atendimento aparece como *Interrompido* e entra de novo na próxima execução, conferindo o portal antes de qualquer reenvio.
+
+Regras das guias:
+- **Já autorizada** no iGUT: não pede outra e passa para a próxima.
+- **Em análise**: só acompanha pelo número; nunca cria outra.
+- **Envio interrompido**: procura a guia no histórico do portal antes de qualquer reenvio.
+- **Divergência** (nome, CPF, carteirinha, código, CID ou profissional): para aquele atendimento e abre um problema no painel.

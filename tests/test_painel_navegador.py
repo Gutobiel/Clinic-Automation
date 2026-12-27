@@ -1,0 +1,146 @@
+"""O painel aberto num navegador de verdade, clicando como uma pessoa. Pacientes fictícias; nada vai ao iGUT nem aos portais."""
+from __future__ import annotations
+
+import asyncio
+import socket
+import threading
+import time
+
+import pytest
+import uvicorn
+from test_painel import AMANHA, AutomacaoFalsa
+
+from core.api.app import create_app
+from core.api.painel import Painel
+from core.config.settings import AppSettings
+from core.orchestrator.runner import GuideOrchestrator
+
+
+@pytest.fixture
+def servidor(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAINEL_SENHA_MEDICO", "senha-do-medico")
+    monkeypatch.setenv("PAINEL_SENHA_EQUIPE", "senha-da-equipe")
+    settings = AppSettings(db_path=str(tmp_path / "jobs.db"), downloads_dir=str(tmp_path / "baixados"))
+    falsa = AutomacaoFalsa()
+    app = create_app(settings, GuideOrchestrator(settings), Painel(settings, falsa, medico="DR. FICTICIO"))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        porta = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=porta, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{porta}", falsa
+    server.should_exit = True
+    thread.join(5)
+
+
+async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
+    from playwright.async_api import async_playwright, expect
+
+    url, falsa = servidor
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        page = await browser.new_page(viewport={"width": 1400, "height": 900})
+        page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))  # as confirmações ("Iniciar?", "Aprovar?")
+        await page.goto(f"{url}/painel")
+
+        # Entrar: senha errada, depois a certa.
+        await expect(page.locator("#entrada")).to_be_visible()
+        await page.fill("#nome", "Ana da Recepção")
+        await page.fill("#senha", "errada")
+        await page.click("#form-entrada button[type=submit]")
+        await expect(page.locator("#erro-entrada")).to_have_text("Senha errada.")
+        await page.fill("#senha", "senha-da-equipe")
+        await page.click("#form-entrada button[type=submit]")
+        await expect(page.locator("#app")).to_be_visible()
+        await expect(page.locator("#quem")).to_contain_text("Ana da Recepção · Equipe")
+        await expect(page.locator("#aprovar")).to_be_hidden()  # só o médico aprova
+        await expect(page.locator("#ver-igut")).to_have_text("iGUT: pronto")
+
+        # Sem lista: indicadores zerados e mensagem de vazio, nada inventado.
+        await page.fill("#dia", AMANHA)
+        await page.dispatch_event("#dia", "change")
+        await expect(page.locator("#i-total")).to_have_text("0")
+        await expect(page.locator("#vazio")).to_be_visible()
+        await expect(page.locator("#iniciar")).to_be_disabled()
+
+        await page.click("#carregar")
+        await expect(page.locator("#aviso")).to_contain_text("Lista carregada: 7")
+        await expect(page.locator("#tabela tbody tr")).to_have_count(7)
+        await expect(page.locator("#i-total")).to_have_text("7")
+        await expect(page.locator("#aprovacao")).to_contain_text("aguardando a aprovação do médico")
+
+        # Tirar a Bia da lista e conferir sem gravar.
+        bia = page.locator("#tabela tbody tr", has_text="BIA FICTICIA")
+        await bia.get_by_role("button", name="Tirar").click()
+        await expect(bia).to_have_class("removido ")
+        await expect(page.locator("#i-total")).to_have_text("6")
+        await page.click("#conferir")
+        await expect(page.locator("#tabela tbody tr", has_text="ANA FICTICIA")).to_contain_text("Previsão")
+        assert falsa.feitos == []
+
+        # O médico entra e aprova.
+        await page.click("#sair")
+        await page.select_option("#perfil", "medico")
+        await page.fill("#senha", "senha-do-medico")
+        await page.click("#form-entrada button[type=submit]")
+        await expect(page.locator("#aprovar")).to_have_text("Aprovar 5 pedido(s)")  # a Bia tirada é consulta: não tem pedido médico
+        await page.click("#aprovar")
+        await expect(page.locator("#aprovacao")).to_contain_text("Aprovado por DR. FICTICIO")
+        await expect(page.locator("#aprovar")).to_have_text("Pedidos aprovados")
+        await expect(page.locator("#aprovar")).to_be_disabled()
+
+        # Iniciar, pausar no meio de uma paciente, retomar, parar e retomar de novo.
+        falsa.segurar.clear()
+        await page.click("#iniciar")
+        await expect(page.locator("#estado")).to_have_text("Rodando")
+        await expect(page.locator("#agora")).to_contain_text("ANA FICTICIA")
+        await expect(page.locator("#tabela tbody tr.atual")).to_contain_text("ANA FICTICIA")
+        await page.click("#pausar")
+        await expect(page.locator("#estado")).to_have_text("Pausando…")
+        falsa.segurar.set()
+        await expect(page.locator("#estado")).to_have_text("Pausada")
+        await expect(page.locator("#tabela tbody tr", has_text="ANA FICTICIA")).to_contain_text("Autorizada")
+        await expect(page.locator("#i-autorizadas")).to_have_text("1")
+        falsa.segurar.clear()
+        falsa.entrou.clear()
+        await page.click("#retomar")
+        await expect(page.locator("#estado")).to_have_text("Rodando")
+        await page.click("#parar")
+        await expect(page.locator("#estado")).to_have_text("Parando…")
+        falsa.segurar.set()
+        await expect(page.locator("#estado")).to_have_text("Parada")
+        await expect(page.locator("#retomar")).to_be_enabled()
+        await page.click("#retomar")
+        await expect(page.locator("#i-pendentes")).to_have_text("0", timeout=15000)
+        await expect(page.locator("#estado")).to_have_text("Parada")
+        await expect(page.locator("#i-progresso")).to_contain_text("(100%)")
+        await expect(page.locator("#i-analise")).to_have_text("1")
+        await expect(page.locator("#i-negadas")).to_have_text("1")
+        await expect(page.locator("#registro")).to_contain_text("Execução concluída.")
+        assert len(falsa.feitos) == len(set(falsa.feitos)) == 5  # a Bia foi tirada; ninguém duas vezes
+
+        # Detalhe de uma paciente, com o passo a passo dela.
+        await page.locator("#tabela tbody tr", has_text="DORA FICTICIA").get_by_role("button", name="Ver").click()
+        await expect(page.locator("#detalhe")).to_be_visible()
+        await expect(page.locator("#d-registro")).to_contain_text("NEGADA")
+        await page.click("#detalhe button[value=fechar]")
+
+        # Problemas: resolver um, com nota.
+        await page.click("button.aba[data-aba=problemas]")
+        primeiro = page.locator("#lista-problemas li", has_text="DORA FICTICIA")
+        await primeiro.get_by_role("button", name="Marcar como resolvido").click()
+        await page.fill("#r-nota", "convênio avisado")
+        await page.click("#form-resolver button[value=ok]")
+        await expect(primeiro).to_contain_text("Resolvido por DR. FICTICIO")
+
+        # Histórico com as execuções.
+        await page.click("button.aba[data-aba=historico]")
+        await expect(page.locator("#tabela-historico tbody tr")).to_have_count(2)
+        await expect(page.locator("#tabela-historico tbody")).to_contain_text("Parada")
+        await expect(page.locator("#tabela-historico tbody")).to_contain_text("Concluída")
+        await browser.close()

@@ -1600,10 +1600,15 @@ async def test_do_pedido_aprovado_ate_a_guia_num_comando_so(tela, drive, setting
     assert "o pedido médico ainda não está no Drive" in capsys.readouterr().out and fake.calls == []
 
     assert await programa.run_list(browser, settings, "Asa Norte", [plan]) == []
-    # Outra pessoa já lançou uma guia neste atendimento: não pede outra.
+    # Outra pessoa já lançou uma guia neste atendimento: só confere no portal, nunca pede outra.
     igut.guides["777"] = {"ConsultaGuiaOperadora": "555"}
+    asked = dict(fake.answer)
+    fake.answer = {"status": "NEEDS_PERSON", "guide_number": "", "denial_reason": "A guia 555 não está no histórico desta paciente no GDF."}
     await programa.authorize(browser, settings, "Asa Norte", [plan])
-    assert "já tem a guia nº 555" in capsys.readouterr().out and fake.calls == []
+    assert "não está no histórico desta paciente" in capsys.readouterr().out
+    assert [name for name, _, _ in fake.calls] == ["acompanha"]
+    fake.calls.clear()
+    fake.answer = asked
     # Só as datas, sem o número: foi assim que a equipe deixou uma guia de outubro numa paciente remarcada.
     igut.guides["777"] = {"ConsultaGuiaOperadora": "", "Consultadataautorizacao": "21/10/2026", "Consultavalidadedasenha": "20/12/2026"}
     await programa.authorize(browser, settings, "Asa Norte", [plan])
@@ -1614,10 +1619,14 @@ async def test_do_pedido_aprovado_ate_a_guia_num_comando_so(tela, drive, setting
     igut.guides["777"]["Consultavalidadedasenha"] = "20/12/2099"
     await programa.authorize(browser, settings, "Asa Norte", [plan], renew=True)
     assert "Não pedi outra" in capsys.readouterr().out and fake.calls == []
-    # Guia sem validade, como a de consulta: só a de mais de 60 dias conta como velha.
+    # Guia sem validade, como a de consulta: só a de mais de 60 dias conta como velha. A mais nova é da equipe: só confere.
     igut.guides["777"] = {"ConsultaGuiaOperadora": "777777", "Consultadataautorizacao": f"{date(2026, 12, 1):%d/%m/%Y}"}
-    await programa.authorize(browser, settings, "Asa Norte", [plan], renew=True)
-    assert "Não pedi outra" in capsys.readouterr().out and fake.calls == []
+    fake.answer = {"status": "NEEDS_PERSON", "guide_number": "", "denial_reason": "A guia 777777 é de outro procedimento."}
+    result = await programa.authorize(browser, settings, "Asa Norte", [plan], renew=True)
+    assert result["777"]["situacao"] == "pessoa" and [name for name, _, _ in fake.calls] == ["acompanha"]
+    capsys.readouterr()
+    fake.calls.clear()
+    fake.answer = asked
     igut.guides["777"] = {"ConsultaGuiaOperadora": "", "Consultadataautorizacao": "21/10/2026", "Consultavalidadedasenha": "20/12/2026"}
     renewed = True
 
@@ -1635,6 +1644,48 @@ async def test_do_pedido_aprovado_ate_a_guia_num_comando_so(tela, drive, setting
     # Rodar o comando inteiro de novo não faz outro pedido nem outra guia.
     await programa.authorize(browser, settings, "Asa Norte", [plan])
     assert "já está pronta" in capsys.readouterr().out and len(fake.calls) == len(closed) == 1
+
+
+async def test_guia_que_a_equipe_ja_pediu_e_conferida_e_guardada_sem_pedir_outra(tela, drive, settings, monkeypatch, igut, tmp_path, capsys) -> None:
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    fake, closed, pdf = FakeGdf(), [], tmp_path / "guia.pdf"
+    pdf.write_bytes(b"%PDF-guia da equipe")
+    fake.answer = {"status": "AUTHORIZED", "guide_number": "555", "auth_password": "555", "validity_date": "26/02/2027", "pdf_path": str(pdf)}
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+
+    async def close(self, job, result, **_) -> dict:
+        closed.append(job.igut_appointment_id)
+        return {"success": True, "errors": []}
+
+    monkeypatch.setattr(GuideOrchestrator, "igut_close_guide", close)
+    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv="GDF Saúde", esp="Ginecologista"))
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    valid = f"{HOJE + timedelta(days=50):%d/%m/%Y}"
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultasenha": "555", "Consultadataautorizacao": f"{HOJE:%d/%m/%Y}", "Consultavalidadedasenha": valid}
+    results = await programa.authorize(browser, settings, "Asa Norte", [plan])
+    assert results["777"]["situacao"] == "ja_tem_guia" and "conferida no GDF e guardada no Drive" in results["777"]["mensagem"]
+    assert [(name, number) for name, number, _ in fake.calls] == [("acompanha", "555")]  # só confere; nunca pede outra
+    assert closed == []  # o iGUT já tem a guia: nada é lançado de novo
+    [guide] = drive.inside(drive.inside(folder)["06_Guias_Autorizadas"]["id"]).values()
+    assert guide["data"] == b"%PDF-guia da equipe"
+    # Rodar de novo: já está registrada; nem confere de novo no portal.
+    fake.calls.clear()
+    assert (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]["situacao"] == "ja_tem_guia" and fake.calls == []
+
+
+async def test_guia_da_equipe_de_outra_paciente_ou_procedimento_vira_problema(tela, drive, settings, monkeypatch, igut) -> None:
+    drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    fake = FakeGdf()
+    fake.answer = {"status": "NEEDS_PERSON", "guide_number": "555", "denial_reason": "A guia 555 não está no histórico desta paciente no GDF."}
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv="GDF Saúde", esp="Ginecologista"))
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultadataautorizacao": f"{HOJE:%d/%m/%Y}"}
+    result = (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]
+    assert result["situacao"] == "pessoa" and "não está no histórico desta paciente" in result["mensagem"]
+    assert [name for name, _, _ in fake.calls] == ["acompanha"]
 
 
 async def test_guia_so_e_lancada_no_horario_da_mesma_paciente(tela, settings, igut, tmp_path) -> None:

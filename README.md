@@ -21,6 +21,18 @@ flowchart LR
 
 ---
 
+## ▶️ Começar pelo painel
+
+Para a equipe da clínica, o sistema se usa pelo **Painel de guias**, que abre no navegador deste computador:
+
+1. Na primeira vez, rode `0_INSTALAR_AMBIENTE.bat` e copie `tenants\nova-gesta\.env` para a pasta (veja o [guia de instalação](docs/09-instalacao-em-outro-computador.md)).
+2. Rode `CRIAR_ATALHO_PAINEL.bat` uma vez e abra o atalho **Painel de guias**, ou rode `INICIAR_PAINEL.bat`.
+3. Siga o [manual do painel](docs/08-painel-operacional.md): carregar a lista do dia, o médico aprova, iniciar, acompanhar, resolver problemas.
+
+O painel usa a mesma automação e o mesmo banco que a API (`/api/v1/jobs`, `/api/v1/summary`). Abre só em `127.0.0.1` e exige senha (perfis médico e equipe).
+
+---
+
 ## 📚 Mapa da Documentação Arquitetural
 
 | Documento | O que você encontra lá |
@@ -32,6 +44,8 @@ flowchart LR
 | **[05 — Estrutura do Repositório e Roadmap](docs/05-estrutura-repo-e-roadmap.md)** | Organização de código (`core/` + `tenants/`), stack tecnológica e plano de execução sprint a sprint (da integração Drive no AGS CRM até a operação autônoma). |
 | **[06 — Decupagem do Vídeo e Fluxo dos Portais](docs/06-decupsagem-video-e-portais.md)** | Linha do tempo do vídeo operacional, fluxo Saúde Caixa clique a clique, ritual de fechamento no iGUT, regra de pedido médico e lacunas para calibração dos seletores. |
 | **[07 — Pedido Médico no iGUT](docs/07-pedido-medico-no-igut.md)** | Como usar o preparo de pedidos, o que cada agendamento pede, quando o sistema para, como o PDF assinado chega à autorização e as perguntas em aberto para a clínica. |
+| **[08 — Painel de guias (manual da equipe)](docs/08-painel-operacional.md)** | Abrir, entrar, rotina do dia, botões (iniciar, pausar, retomar, parar), indicadores, problemas e como a lista é percorrida em massa. |
+| **[09 — Instalar em outro computador](docs/09-instalacao-em-outro-computador.md)** | Requisitos, download pelo GitHub, instalação, configuração sem expor senhas, atualização e solução de problemas. |
 
 ---
 

@@ -1878,6 +1878,12 @@ class MaidaGdfConnector:
             if guide_number:
                 mine = [g for g in guides if _digits(guide_number) in (_digits(g.get("numeroGuia")), _digits(g.get("numeroGuiaPrestador")))]
                 missing = f"A guia {guide_number} não está no histórico desta paciente no GDF"
+                # A guia é desta paciente (o histórico já é só dela); tem de ser também deste procedimento.
+                if len(mine) == 1 and codes and mine[0].get("tipoGuia") == "SP_SADT":
+                    if not await self._same_guides(mine, codes, valid=False):
+                        raise MaidaNeedsPersonError(
+                            f"A guia {guide_number} do GDF é de outro procedimento (não tem {', '.join(codes)}). Confira; o programa não pede outra."
+                        )
             else:
                 consults = [g for g in guides if g.get("tipoGuia") == "GUIA_DE_CONSULTA" and _norm(g.get("situacaoAtual")) not in ("CANCELADA", "NEGADA")]
                 mine = await self._same_guides(guides, codes) if codes else consults

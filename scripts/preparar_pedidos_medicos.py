@@ -86,14 +86,29 @@ def mark(chave: str, **info: Any) -> None:
     DONE_FILE.write_text(json.dumps(done, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def plan_from_dict(raw: dict[str, Any]) -> OrderPlan:
+    """O pedido guardado (asdict) de volta."""
+    raw = dict(raw)
+    raw["exames"] = [ExamItem(**e) for e in raw.get("exames") or []]
+    raw["relatorio"] = raw.get("relatorio") and ReportItem(**raw["relatorio"])
+    return OrderPlan(**raw)
+
+
 def waiting_pdf(done: dict[str, dict[str, Any]]) -> list[OrderPlan]:
     """Pedidos assinados sem PDF no Drive. Vêm do registro: o atendimento pode já ter saído da agenda."""
-    plans = []
-    for raw in (dict(info["pedido"]) for info in done.values() if "pedido" in info):
-        raw["exames"] = [ExamItem(**e) for e in raw["exames"]]
-        raw["relatorio"] = raw["relatorio"] and ReportItem(**raw["relatorio"])
-        plans.append(OrderPlan(**raw))
-    return plans
+    return [plan_from_dict(info["pedido"]) for info in done.values() if "pedido" in info]
+
+
+async def plans_of_day(settings: AppSettings, day: str, *, incluir_particular: bool = False) -> list[OrderPlan]:
+    """A agenda do dia, de todos os profissionais, com o que cada atendimento pede. Particular fica de fora."""
+    catalog = MedicalOrderCatalog.load(ROOT / "tenants" / settings.tenant_slug / "medical_orders.json")
+    api = IgutApiConnector(settings)
+    if not api.is_configured():
+        raise RuntimeError(f"Falta o acesso ao iGUT: copie o arquivo .env para a pasta tenants\\{settings.tenant_slug}.")
+    appts = await load_agenda(api, argparse.Namespace(data=day, medico_id=None, cpf=""))
+    await read_codes(catalog, appts)
+    plans = catalog.plan_agenda(appts, incluir_particular=incluir_particular)
+    return [p for p in plans if incluir_particular or "PARTICULAR" not in normalize_text(p.appointment["insurance"]["name"])]
 
 
 def show(plans: list[OrderPlan], done: dict[str, dict[str, Any]], router: PortalRouter) -> None:
@@ -653,7 +668,8 @@ async def authorize(
             note(plan, "sem_portal", "Não pedi a guia: este convênio não tem portal configurado.")
         for job in jobs:
             if job.status in finished and not job.metadata.get("pendencias"):
-                note(plan, "autorizada", f"A guia já está pronta: nº {job.guide_number}. Não pedi outra.", job.guide_number or "")
+                team = "ja_tem_guia" if job.metadata.get("guia_da_equipe") else "autorizada"
+                note(plan, team, f"A guia já está pronta: nº {job.guide_number}. Não pedi outra.", job.guide_number or "")
                 continue
             login = orch._portal_credentials(job.portal_key)["username"] or (
                 job.portal_key in ("saude_caixa", "benner_conecta_amhp") and orch._portal_credentials("amhp")["username"]
@@ -680,6 +696,22 @@ async def authorize(
                         if (day - datetime.strptime(known["autorizada_em"], "%d/%m/%Y").date()).days > 60:
                             late = " Ela foi autorizada há mais de 60 dias do atendimento: a equipe decide se pede outra."
                     confirmed = renew is True or (isinstance(renew, set) and plan.chave in renew)
+                    if known["numero"] and not late and job.portal_key == "gdf_saude":
+                        # Guia que a equipe já pediu: confere no portal se é desta paciente e deste procedimento e guarda no Drive.
+                        # Não pede outra e não lança de novo no iGUT, que já tem a guia.
+                        orch.store.update_job(job.id, metadata_patch={"existing_authorization": known["numero"], "guia_da_equipe": True})
+                        [made] = await orch.process_jobs([job.id], headless_override=not visible, skip_igut_close=True)
+                        if made["status"] in finished:
+                            note(plan, "ja_tem_guia", f"Guia da equipe nº {known['numero']} conferida no GDF e guardada no Drive. Não pedi outra.", known["numero"])
+                        elif made["status"] == GuideJobStatus.IN_ANALYSIS:
+                            note(plan, "em_analise", f"A guia da equipe nº {known['numero']} está em análise no GDF. O programa só acompanha.", known["numero"])
+                        elif made["status"] == GuideJobStatus.DENIED:
+                            note(plan, "negada", f"NEGADA: a guia da equipe nº {known['numero']} foi negada no GDF.", known["numero"])
+                        else:
+                            # Divergência: o número não fica no atendimento; quando a equipe corrigir o iGUT, lê de novo.
+                            orch.store.update_job(job.id, metadata_patch={"existing_authorization": "", "guia_da_equipe": False})
+                            note(plan, "pessoa", f"PRECISA DE ALGUÉM: {made['denial_reason'] or 'não deu para conferir a guia da equipe.'}", known["numero"])
+                        continue
                     if not (confirmed and late):
                         situacao = "guia_velha" if late else "ja_tem_guia"
                         note(plan, situacao, f"O iGUT já tem {what} neste atendimento{f' ({dates})' if dates else ''}. Não pedi outra.{late}", known["numero"])
@@ -707,8 +739,13 @@ async def authorize(
 # ---------------------------------------------------------------------- simulação do dia
 
 
-async def simulate(browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan]) -> dict[str, int]:
-    """O que o programa faria com cada atendimento do dia. Só lê: nada é salvo no iGUT nem enviado ao convênio."""
+async def simulate(
+    browser: Any, settings: AppSettings, unidade: str, plans: list[OrderPlan], *, out: dict[str, tuple[str, str]] | None = None
+) -> dict[str, int]:
+    """O que o programa faria com cada atendimento do dia. Só lê: nada é salvo no iGUT nem enviado ao convênio.
+
+    `out` recebe, por pedido, o grupo e a explicação.
+    """
     page = await igut_page(browser, settings, refuse)
     records = IgutRecords(page)
     router = PortalRouter(load_tenant_pack(settings.tenant_slug))
@@ -718,8 +755,10 @@ async def simulate(browser: Any, settings: AppSettings, unidade: str, plans: lis
         a = plan.appointment
         head = f"{a.get('time', '')} {a['patient']['name']} | {a['appointment_type']}{GUIAS[plan.guia]} | {a['insurance']['name']}"
 
-        def put(group: str, why_: str) -> None:
+        def put(group: str, why_: str, chave: str = plan.chave) -> None:
             groups.setdefault(group, []).append(f"{head}\n    {why_}")
+            if out is not None:
+                out[chave] = (group, why_)
 
         if plan.decisao == CONFERIR:
             put("PARA UMA PESSOA", plan.motivo)

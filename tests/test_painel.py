@@ -1,0 +1,257 @@
+"""Painel operacional, com pacientes fictícias e uma automação de mentira no lugar do iGUT e dos portais."""
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from datetime import date, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from test_medical_orders import EM_USO, appt
+
+from core.api.app import create_app
+from core.api.painel import Painel
+from core.config.settings import AppSettings
+from core.domain.models import GuideJob, GuideJobStatus
+from core.orchestrator.runner import GuideOrchestrator
+
+AMANHA = (date.today() + timedelta(days=1)).isoformat()
+# Paciente fictícia -> o que o convênio responde.
+PESSOAS = [
+    ("ANA FICTICIA", "Triagem", "autorizada"), ("BIA FICTICIA", "Consulta - 20 min", "autorizada"),
+    ("CARLA FICTICIA", "Triagem", "em_analise"), ("DORA FICTICIA", "US Transvaginal", "negada"),
+    ("EVA FICTICIA", "Triagem", "erro"), ("FLORA FICTICIA", "Triagem", "pessoa"), ("GABI FICTICIA", "Exame qualquer", ""),
+]
+
+
+def cpf(n: int) -> str:
+    base = [int(c) for c in f"{987654000 + n:09d}"]
+    for size in (9, 10):
+        total = sum(d * w for d, w in zip(base, range(size + 1, 1, -1)))
+        base.append(0 if total % 11 < 2 else 11 - total % 11)
+    return "".join(map(str, base))
+
+
+def agenda() -> list:
+    plans = []
+    for n, (nome, tipo, _) in enumerate(PESSOAS):
+        slot = {**appt(tipo, conv="INAS - GDF", aid=str(7000 + n)), "date": AMANHA, "time": f"08:{n:02d}"}
+        slot["patient"] = {"id": str(n), "name": nome, "cpf": cpf(n), "phone": ""}
+        plans += EM_USO.orders(slot)
+    return plans
+
+
+class AutomacaoFalsa:
+    def __init__(self) -> None:
+        self.feitos: list[str] = []  # chave de cada pedido processado, na ordem
+        self.aprovacoes: list = []
+        self.segurar = threading.Event()  # set = deixa passar
+        self.segurar.set()
+        self.entrou = threading.Event()
+
+    async def lista(self, dia: str) -> list:
+        return agenda()
+
+    async def igut(self) -> dict:
+        return {"aberto": True, "logado": True, "mensagem": "iGUT pronto."}
+
+    async def abrir_igut(self) -> None:
+        return None
+
+    async def conferir(self, plans: list) -> dict:
+        return {p.chave: ("O PROGRAMA FARIA", "pede a guia") for p in plans}
+
+    async def processar(self, plans: list, approval, renew: set) -> dict:
+        self.entrou.set()
+        while not self.segurar.is_set():
+            await asyncio.sleep(0.01)
+        resultado = {}
+        for plan in plans:
+            self.feitos.append(plan.chave)
+            self.aprovacoes.append(approval and approval.covers(plan, date.today()))
+            efeito = next(e for nome, _, e in PESSOAS if nome == plan.appointment["patient"]["name"])
+            print(f">>> GUIA: {plan.appointment['patient']['name']}")  # vai para o registro do painel
+            if efeito == "erro":
+                raise RuntimeError("o portal caiu no meio")
+            mensagem = {"autorizada": "GUIA AUTORIZADA: nº 1", "em_analise": "EM ANÁLISE no convênio: nº 2", "negada": "NEGADA: sem cobertura",
+                        "pessoa": "PRECISA DE ALGUÉM: nome diferente"}[efeito]
+            resultado[plan.chave] = {"situacao": efeito, "mensagem": mensagem, "guia": "13300001" if efeito == "autorizada" else ""}
+        return resultado
+
+
+@pytest.fixture
+def painel(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAINEL_SENHA_MEDICO", "senha-do-medico")
+    monkeypatch.setenv("PAINEL_SENHA_EQUIPE", "senha-da-equipe")
+    settings = AppSettings(db_path=str(tmp_path / "jobs.db"), downloads_dir=str(tmp_path / "baixados"))
+    falsa = AutomacaoFalsa()
+    orch = GuideOrchestrator(settings)
+    app = create_app(settings, orch, Painel(settings, falsa, medico="DR. FICTICIO"))
+    with TestClient(app) as cliente:
+        yield cliente, falsa, orch
+
+
+def entrar(cliente: TestClient, perfil: str = "equipe") -> None:
+    senha = {"medico": "senha-do-medico", "equipe": "senha-da-equipe"}[perfil]
+    assert cliente.post("/painel/api/entrar", json={"perfil": perfil, "senha": senha, "nome": "Ana da Recepção"}).status_code == 200
+
+
+def situacao(cliente: TestClient) -> dict:
+    return cliente.get(f"/painel/api/situacao?dia={AMANHA}").json()
+
+
+def esperar(cliente: TestClient, quando, segundos: float = 10) -> dict:
+    fim = time.time() + segundos
+    while time.time() < fim:
+        dados = situacao(cliente)
+        if quando(dados):
+            return dados
+        time.sleep(0.05)
+    raise AssertionError(f"Não chegou: {situacao(cliente)['estado']}")
+
+
+def test_sem_entrar_nada_abre_e_so_o_medico_aprova(painel) -> None:
+    cliente, _, _ = painel
+    assert cliente.get(f"/painel/api/situacao?dia={AMANHA}").status_code == 401
+    assert cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA}).status_code == 401
+    assert cliente.post("/painel/api/entrar", json={"perfil": "equipe", "senha": "errada"}).status_code == 401
+    entrar(cliente)
+    assert cliente.get("/painel/api/eu").json() == {"perfil": "equipe", "nome": "Ana da Recepção"}
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    negado = cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
+    assert negado.status_code == 403 and "Só o médico" in negado.json()["detail"]
+    entrar(cliente, "medico")
+    assert cliente.get("/painel/api/eu").json()["nome"] == "DR. FICTICIO"
+    assert cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA}).json()["aprovados"] == 5
+
+
+def test_sem_senhas_no_env_o_painel_nao_abre(painel, monkeypatch) -> None:
+    cliente, _, _ = painel
+    monkeypatch.setenv("PAINEL_SENHA_EQUIPE", "")
+    r = cliente.post("/painel/api/entrar", json={"perfil": "equipe", "senha": ""})
+    assert r.status_code == 503 and ".env" in r.json()["detail"]
+
+
+def test_lista_tirar_devolver_e_indicadores_reais(painel) -> None:
+    cliente, falsa, _ = painel
+    entrar(cliente)
+    vazio = situacao(cliente)
+    assert vazio["itens"] == [] and vazio["indicadores"]["total"] == 0 and vazio["indicadores"]["progresso"] == 0  # nada inventado
+    assert cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).json() == {"atendimentos": 7}
+    dados = situacao(cliente)
+    assert [i["paciente"] for i in dados["itens"]][:2] == ["ANA FICTICIA", "BIA FICTICIA"]
+    assert all("cpf" not in i and "plano" not in i for i in dados["itens"])  # a tela não recebe o CPF
+    gabi = next(i for i in dados["itens"] if i["paciente"] == "GABI FICTICIA")
+    assert gabi["decisao"] == "CONFERIR" and gabi["situacao"] == "Para uma pessoa"
+    ind = dados["indicadores"]
+    assert (ind["total"], ind["pendentes"], ind["autorizadas"], ind["problemas"]) == (7, 7, 0, 0)
+    bia = next(i["chave"] for i in dados["itens"] if i["paciente"] == "BIA FICTICIA")
+    assert cliente.post("/painel/api/lista/remover", json={"dia": AMANHA, "chave": bia}).status_code == 200
+    assert situacao(cliente)["indicadores"]["total"] == 6
+    assert cliente.post("/painel/api/lista/devolver", json={"dia": AMANHA, "chave": bia}).status_code == 200
+    assert cliente.post("/painel/api/lista/remover", json={"dia": AMANHA, "chave": bia}).status_code == 200
+    # Recarregar a agenda não devolve quem a equipe tirou.
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    assert next(i for i in situacao(cliente)["itens"] if i["chave"] == bia)["removido"]
+    assert cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA}).json() == {"conferidos": 6}
+    assert next(i for i in situacao(cliente)["itens"] if i["paciente"] == "ANA FICTICIA")["mensagem"].startswith("Previsão:")
+    assert falsa.feitos == []  # conferir só lê
+
+
+def test_execucao_completa_com_resultados_problemas_e_historico(painel) -> None:
+    cliente, falsa, orch = painel
+    entrar(cliente, "medico")
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
+    assert cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA}).status_code == 200
+    dados = esperar(cliente, lambda d: d["estado"] == "parada")
+    por_nome = {i["paciente"]: i for i in dados["itens"]}
+    assert por_nome["ANA FICTICIA"]["situacao"] == "Autorizada" and por_nome["ANA FICTICIA"]["guia"] == "13300001"
+    assert por_nome["CARLA FICTICIA"]["situacao"] == "Em análise"
+    assert por_nome["DORA FICTICIA"]["situacao"] == "Negada"
+    assert por_nome["EVA FICTICIA"]["situacao"] == "Precisa de alguém" and "o portal caiu no meio" in por_nome["EVA FICTICIA"]["mensagem"]
+    assert por_nome["FLORA FICTICIA"]["situacao"] == "Precisa de alguém"  # o erro da Eva não parou a Flora
+    assert por_nome["GABI FICTICIA"]["situacao"] == "Para uma pessoa"
+    ind = dados["indicadores"]
+    assert (ind["autorizadas"], ind["em_analise"], ind["negadas"], ind["pendentes"], ind["feitos"], ind["progresso"]) == (2, 1, 1, 0, 7, 100)
+    assert ind["problemas"] == 4  # negada, erro, pessoa e "para uma pessoa"
+    assert all(falsa.aprovacoes[n] for n, chave in enumerate(falsa.feitos) if chave.endswith(("7000", "7004", "7005")))  # aprovados pelo médico
+    assert len(falsa.feitos) == len(set(falsa.feitos)) == 6  # cada pedido uma vez só; a Gabi não vai para a automação
+    textos = [l["texto"] for l in dados["log"]]
+    assert ">>> GUIA: ANA FICTICIA" in textos and "Execução concluída." in textos
+    # Histórico e problema resolvido, com quem e quando.
+    [execucao] = cliente.get("/painel/api/historico").json()["execucoes"]
+    assert (execucao["estado"], execucao["iniciado_por"], execucao["resumo"]["autorizadas"]) == ("concluida", "DR. FICTICIO", 2)
+    problema = next(p for p in dados["problemas"] if "NEGADA" in p["mensagem"])
+    assert cliente.post(f"/painel/api/problemas/{problema['id']}/resolver", json={"nota": "liguei para o convênio"}).status_code == 200
+    resolvido = next(p for p in situacao(cliente)["problemas"] if p["id"] == problema["id"])
+    assert resolvido["resolvido_por"] == "DR. FICTICIO" and resolvido["nota"] == "liguei para o convênio" and resolvido["resolvido_em"]
+    assert situacao(cliente)["indicadores"]["problemas"] == 3
+    assert cliente.post(f"/painel/api/problemas/{problema['id']}/resolver", json={}).status_code == 409
+    # Iniciar de novo não refaz nada: tudo já foi feito.
+    assert cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA}).status_code == 200
+    esperar(cliente, lambda d: d["estado"] == "parada")
+    assert len(falsa.feitos) == 6
+
+
+def test_pausar_retomar_e_parar_entre_pacientes_sem_duplicar(painel) -> None:
+    cliente, falsa, _ = painel
+    entrar(cliente, "medico")
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
+    falsa.segurar.clear()
+    cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA})
+    assert falsa.entrou.wait(5)
+    assert situacao(cliente)["atual"]["paciente"] == "ANA FICTICIA"
+    assert cliente.post("/painel/api/execucao/pausar", json={}).json()["estado"] == "pausando"
+    assert cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).status_code == 409  # não mexe na lista rodando
+    falsa.segurar.set()  # a Ana termina: a pausa acontece depois dela, nunca no meio
+    dados = esperar(cliente, lambda d: d["estado"] == "pausada")
+    assert falsa.feitos == [next(i["chave"] for i in dados["itens"] if i["paciente"] == "ANA FICTICIA")]
+    time.sleep(0.3)
+    assert len(falsa.feitos) == 1  # pausada de verdade
+    falsa.segurar.clear()  # a próxima paciente fica presa no meio
+    falsa.entrou.clear()
+    assert cliente.post("/painel/api/execucao/retomar", json={"dia": AMANHA}).json()["execucao"] == dados["execucao"]
+    assert falsa.entrou.wait(5)
+    assert cliente.post("/painel/api/execucao/parar", json={}).json()["estado"] == "parando"
+    falsa.segurar.set()
+    dados = esperar(cliente, lambda d: d["estado"] == "parada")
+    feitos = len(falsa.feitos)
+    assert feitos == 2  # terminou a que estava no meio e parou
+    assert dados["indicadores"]["pendentes"] > 0  # parou antes do fim, sem nada pela metade
+    assert not [i for i in dados["itens"] if i["etapa"] == "processando"]
+    [ultima, *_] = cliente.get("/painel/api/historico").json()["execucoes"]
+    assert ultima["estado"] == "parada"
+    # Retomar depois de parar continua dos que faltam, sem repetir ninguém.
+    cliente.post("/painel/api/execucao/retomar", json={"dia": AMANHA})
+    esperar(cliente, lambda d: d["estado"] == "parada" and d["indicadores"]["pendentes"] == 0)
+    assert len(falsa.feitos) == len(set(falsa.feitos)) == 6 and len(falsa.feitos) > feitos
+
+
+def test_programa_fechado_no_meio_volta_como_interrompido(tmp_path, monkeypatch) -> None:
+    settings = AppSettings(db_path=str(tmp_path / "jobs.db"))
+    primeiro = Painel(settings, AutomacaoFalsa())
+    primeiro.store.salvar_lista(AMANHA, [{
+        "chave": "1", "atendimento": "1", "horario": "08:00", "paciente": "ANA FICTICIA", "cpf": "", "tipo": "Triagem", "convenio": "INAS - GDF",
+        "profissional": "", "decisao": "PULAR", "resumo": "", "situacao": "Aguardando", "mensagem": "", "plano": {},
+    }])
+    execucao = primeiro.store.nova_execucao(AMANHA, "Ana")
+    primeiro.store.atualizar_item(AMANHA, "1", etapa="processando", situacao="Em andamento")
+    segundo = Painel(settings, AutomacaoFalsa())  # o programa abriu de novo
+    [item] = segundo.store.itens(AMANHA)
+    assert (item["etapa"], item["situacao"]) == ("interrompido", "Interrompido")
+    assert next(e for e in segundo.store.execucoes() if e["id"] == execucao)["estado"] == "interrompida"
+    assert segundo.indicadores(AMANHA)["pendentes"] == 1  # entra de novo na próxima execução
+
+
+def test_o_resumo_antigo_e_o_painel_veem_o_mesmo_banco(painel) -> None:
+    cliente, _, orch = painel
+    entrar(cliente)
+    job = GuideJob(id="g1", tenant_slug="nova-gesta", igut_appointment_id="7000", patient_name="ANA FICTICIA", insurance_name="INAS - GDF",
+                   appointment_date=AMANHA, status=GuideJobStatus.AUTHORIZED)
+    orch.store.upsert_job(job)
+    assert cliente.get(f"/api/v1/summary?appointment_date={AMANHA}").json()["counts"] == {"AUTHORIZED": 1}
+    assert situacao(cliente)["guias_no_sistema"] == {"AUTHORIZED": 1}
+    assert cliente.get("/health").json()["status"] == "ok" and cliente.get("/").json()["painel"] == "/painel"
