@@ -129,6 +129,15 @@ class PainelStore:
             rows = conn.execute("SELECT * FROM painel_itens WHERE dia = ? ORDER BY ordem, horario, chave", (dia,)).fetchall()
         return [{**dict(r), "removido": bool(r["removido"]), "nova_guia": bool(r["nova_guia"]), "plano": json.loads(r["plano_json"])} for r in rows]
 
+    def dias(self, de: str, ate: str) -> dict[str, dict[str, int]]:
+        """Dias com lista carregada entre `de` e `ate`: quantos atendimentos e quantos já foram feitos."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT dia, COUNT(*) AS total, SUM(etapa = 'concluido') AS feitos FROM painel_itens "
+                "WHERE dia BETWEEN ? AND ? AND removido = 0 GROUP BY dia", (de, ate),
+            ).fetchall()
+        return {r["dia"]: {"total": int(r["total"]), "feitos": int(r["feitos"] or 0)} for r in rows}
+
     def item(self, dia: str, chave: str) -> dict[str, Any] | None:
         return next((i for i in self.itens(dia) if i["chave"] == chave), None)
 

@@ -282,3 +282,17 @@ def test_o_resumo_antigo_e_o_painel_veem_o_mesmo_banco(painel) -> None:
     assert cliente.get(f"/api/v1/summary?appointment_date={AMANHA}").json()["counts"] == {"AUTHORIZED": 1}
     assert situacao(cliente)["guias_no_sistema"] == {"AUTHORIZED": 1}
     assert cliente.get("/health").json()["status"] == "ok" and cliente.get("/").json()["painel"] == "/painel"
+
+
+def test_calendario_marca_so_os_dias_com_lista(painel) -> None:
+    """O calendário põe um ponto só nos dias que têm lista carregada, com quantos atendimentos e quantos já foram feitos."""
+    cliente, _, _ = painel
+    hoje = date.today().isoformat()
+    de, ate = hoje, (date.today() + timedelta(days=5)).isoformat()
+    assert cliente.get(f"/painel/api/dias?de={de}&ate={ate}").status_code == 401  # sem entrar, nada
+    entrar(cliente)
+    assert cliente.get(f"/painel/api/dias?de={de}&ate={ate}").json()["dias"] == {}
+    assert cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).status_code == 200
+    dias = cliente.get(f"/painel/api/dias?de={de}&ate={ate}").json()["dias"]
+    assert list(dias) == [AMANHA] and dias[AMANHA]["feitos"] == 0 and dias[AMANHA]["total"] > 0
+    assert cliente.get("/painel/api/dias?de=ontem&ate=hoje").status_code in (400, 422)

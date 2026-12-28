@@ -570,6 +570,11 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
         dados["guias_no_sistema"] = guide_summary(dia) if guide_summary else {}
         return dados
 
+    @rotas.get("/painel/api/dias")
+    async def dias(de: str, ate: str, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
+        """Para o calendário: os dias que têm lista carregada."""
+        return {"dias": painel.store.dias(dia_valido(de), dia_valido(ate))}
+
     @rotas.get("/painel/api/historico")
     async def historico(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
         return {"execucoes": painel.store.execucoes()}

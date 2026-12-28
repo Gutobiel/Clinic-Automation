@@ -2,7 +2,7 @@
 // Painel de guias: tudo o que aparece vem do servidor (/painel/api); nada é inventado na tela.
 
 const $ = (id) => document.getElementById(id);
-const estado = { eu: null, dia: "", ultimo: 0, dados: null, aba: "lista", timer: null, igut: null };
+const estado = { eu: null, dia: "", ultimo: 0, dados: null, aba: "lista", timer: null, igut: null, mes: null, voltas: 0 };
 
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
@@ -36,6 +36,7 @@ async function acao(botao, fazer, sucesso) {
     aviso(e.message, true);
   } finally {
     await atualizar();
+    desenharCalendario();
   }
 }
 
@@ -74,6 +75,8 @@ function abrir() {
   $("quem").textContent = `${estado.eu.nome} · ${estado.eu.perfil === "medico" ? "Médico" : "Equipe"}`;
   $("aprovar").hidden = estado.eu.perfil !== "medico";
   if (!estado.dia) { estado.dia = amanha(); $("dia").value = estado.dia; }
+  $("hoje").textContent = maiuscula(new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }));
+  estado.mes = null; desenharCalendario();
   estado.ultimo = 0; $("registro").innerHTML = "";
   clearInterval(estado.timer);
   estado.timer = setInterval(atualizar, 2000);
@@ -93,11 +96,14 @@ async function atualizar() {
   estado.dados = d;
   desenharEstado(d);
   desenharIndicadores(d.indicadores);
+  desenharRosca(d.indicadores);
   desenharLista(d);
   desenharProblemas(d.problemas);
   desenharRegistro(d.log);
   desenharGuias(d.guias_no_sistema || {});
+  desenharRoscaGuias(d.guias_no_sistema || {});
   if (estado.aba === "historico") desenharHistorico();
+  if (++estado.voltas % 15 === 0) desenharCalendario();  // a cada 30 s
 }
 
 function desenharEstado(d) {
@@ -277,7 +283,12 @@ async function desenharHistorico() {
 
 // ------------------------------------------------------------------ ações
 
-$("dia").addEventListener("change", () => { estado.dia = $("dia").value; estado.ultimo = 0; $("registro").innerHTML = ""; atualizar(); });
+function mudarDia(dia) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia || "")) return;
+  estado.dia = dia; $("dia").value = dia; estado.ultimo = 0; $("registro").innerHTML = "";
+  estado.mes = null; desenharCalendario(); atualizar();
+}
+$("dia").addEventListener("change", () => mudarDia($("dia").value));
 $("busca").addEventListener("input", () => estado.dados && desenharLista(estado.dados));
 $("filtro").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
 $("todos").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
@@ -371,6 +382,175 @@ $("ver-igut").addEventListener("click", async () => {
     aviso("Entre no iGUT com o login do médico, na janela do Chrome que o programa abriu, e clique de novo em iGUT.");
   }
 });
+
+// ------------------------------------------------------------------ calendário e gráficos
+
+const doisDig = (n) => String(n).padStart(2, "0");
+const isoDia = (d) => `${d.getFullYear()}-${doisDig(d.getMonth() + 1)}-${doisDig(d.getDate())}`;
+const maiuscula = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const deIso = (s) => { const [a, m, d] = s.split("-").map(Number); return new Date(a, m - 1, d); };
+
+async function desenharCalendario() {
+  if (!estado.dia) return;
+  if (!estado.mes) { const d = deIso(estado.dia); estado.mes = new Date(d.getFullYear(), d.getMonth(), 1); }
+  const primeiro = estado.mes, inicio = new Date(primeiro.getFullYear(), primeiro.getMonth(), 1 - primeiro.getDay());
+  const fim = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate() + 41);
+  $("cal-mes").textContent = maiuscula(primeiro.toLocaleDateString("pt-BR", { month: "long" })) + " " + primeiro.getFullYear();
+  let pontos = {};
+  try { pontos = (await api(`dias?de=${isoDia(inicio)}&ate=${isoDia(fim)}`)).dias || {}; } catch { /* sem pontos */ }
+  if (primeiro !== estado.mes) return;  // a pessoa já mudou de mês
+  const hoje = isoDia(new Date());
+  let html = ["D", "S", "T", "Q", "Q", "S", "S"].map((s) => `<span class="sem">${s}</span>`).join("");
+  for (let n = 0; n < 42; n++) {
+    const d = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate() + n), dia = isoDia(d), p = pontos[dia];
+    const classes = [d.getMonth() !== primeiro.getMonth() && "fora", dia === hoje && "hoje", dia === estado.dia && "escolhido"].filter(Boolean).join(" ");
+    const titulo = p ? `${p.total} atendimento(s) na lista, ${p.feitos} feito(s)` : "Sem lista carregada";
+    html += `<button type="button" data-dia="${dia}" class="${classes}" title="${titulo}">${d.getDate()}${p ? `<span class="ponto ${p.feitos >= p.total ? "cheio" : ""}"></span>` : ""}</button>`;
+  }
+  $("calendario").innerHTML = html;
+}
+$("calendario").addEventListener("click", (ev) => { const b = ev.target.closest("button[data-dia]"); if (b) mudarDia(b.dataset.dia); });
+$("cal-ant").addEventListener("click", () => { estado.mes = new Date(estado.mes.getFullYear(), estado.mes.getMonth() - 1, 1); desenharCalendario(); });
+$("cal-prox").addEventListener("click", () => { estado.mes = new Date(estado.mes.getFullYear(), estado.mes.getMonth() + 1, 1); desenharCalendario(); });
+
+// Rosca em vidro: cada fatia com degradê e ponta arredondada, número grande no centro e legenda com a porcentagem.
+// Cores conferidas para daltonismo (verde, azul, vermelho); laranja e cinza vêm sempre com o nome e o número ao lado.
+const CORES = {
+  autorizadas: ["#4f8f00", "#b8f000"], em_analise: ["#2f6fd6", "#86b6ff"], negadas: ["#d23a2a", "#ff9384"],
+  alguem: ["#e08a00", "#ffc75a"], pendentes: ["#aab6af", "#e4eae6"],
+};
+
+function desenharRoscaEm(alvo, fatias, centro, sub, rotulo) {
+  const total = fatias.reduce((t, f) => t + f[1], 0), ativas = fatias.filter((f) => f[1]).length;
+  const r = 50, sw = 15, volta = 2 * Math.PI * r;
+  let defs = "", arcos = "", feito = 0;
+  fatias.forEach(([nome, v, [cor, clara]], n) => {
+    if (!v) return;
+    const tam = (v / total) * volta, folga = ativas > 1 ? sw + 4 : 0;
+    defs += `<linearGradient id="${alvo}-g${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${clara}"/><stop offset="1" stop-color="${cor}"/></linearGradient>`;
+    arcos += `<circle class="fatia" cx="70" cy="70" r="${r}" fill="none" stroke="url(#${alvo}-g${n})" stroke-width="${sw}" stroke-linecap="round"
+      stroke-dasharray="${Math.max(0.01, tam - folga).toFixed(2)} ${volta.toFixed(2)}" stroke-dashoffset="${(-(feito + folga / 2)).toFixed(2)}" transform="rotate(-90 70 70)"><title>${nome}: ${v}</title></circle>`;
+    feito += tam;
+  });
+  defs += `<radialGradient id="${alvo}-c" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity=".45"/></radialGradient>`;
+  $(alvo).innerHTML = `<div class="rosca-desenho"><svg viewBox="0 0 140 140" role="img" aria-label="${rotulo}: ${fatias.map(([n, v]) => `${n} ${v}`).join(", ")}">
+      <defs>${defs}</defs>
+      <circle cx="70" cy="70" r="${r}" fill="none" class="trilho" stroke-width="${sw + 6}"/>${arcos}
+      <circle cx="70" cy="70" r="${r - sw / 2 - 6}" fill="url(#${alvo}-c)" class="miolo"/>
+      <text x="70" y="72" text-anchor="middle" class="centro">${centro}</text>
+      <text x="70" y="88" text-anchor="middle" class="centro-sub">${sub}</text></svg></div>
+    <ul class="legenda">${fatias.map(([n, v, [cor, clara]]) => `<li class="${v ? "" : "zero"}"><i style="background:linear-gradient(135deg, ${clara}, ${cor})"></i><span>${n}</span>
+      <b>${v}</b><small>${total ? Math.round((v / total) * 100) : 0}%</small></li>`).join("")}</ul>`;
+}
+
+function desenharRosca(i) {
+  const outras = Math.max(0, i.total - i.autorizadas - i.em_analise - i.negadas - i.pendentes);
+  const fatias = [["Autorizadas", i.autorizadas, CORES.autorizadas], ["Em análise", i.em_analise, CORES.em_analise], ["Negadas", i.negadas, CORES.negadas],
+    ["Precisam de alguém", outras, CORES.alguem], ["Pendentes", i.pendentes, CORES.pendentes]];
+  const pct = i.total ? `${Math.round((i.autorizadas / i.total) * 100)}%` : "—";
+  desenharRoscaEm("rosca", fatias, pct, i.total ? "autorizadas" : "sem lista", "Situação da lista");
+}
+
+function desenharRoscaGuias(conta) {
+  const soma = (...k) => k.reduce((t, s) => t + (conta[s] || 0), 0);
+  const conhecidos = ["AUTHORIZED", "COMPLETED", "IN_ANALYSIS", "DENIED", "AWAITING_HUMAN_2FA", "BLOCKED_MISSING_DOCS", "FAILED", "PORTAL_UNSTABLE_DEFERRED"];
+  const fila = Object.entries(conta).filter(([k]) => !conhecidos.includes(k)).reduce((t, [, v]) => t + v, 0);
+  const fatias = [["Autorizadas", soma("AUTHORIZED", "COMPLETED"), CORES.autorizadas], ["Em análise", soma("IN_ANALYSIS"), CORES.em_analise],
+    ["Negadas", soma("DENIED"), CORES.negadas], ["Precisam de alguém", soma("AWAITING_HUMAN_2FA", "BLOCKED_MISSING_DOCS", "FAILED", "PORTAL_UNSTABLE_DEFERRED"), CORES.alguem],
+    ["Na fila", fila, CORES.pendentes]];
+  const total = fatias.reduce((t, f) => t + f[1], 0);
+  desenharRoscaEm("rosca-guias", fatias, total || "—", total ? "guias no dia" : "nenhuma guia", "Guias da automação neste dia");
+}
+
+$("sobre-abrir").addEventListener("click", () => $("sobre").showModal());
+
+// Luz que acompanha o mouse nos cartões de vidro (só no cartão sob o mouse, uma vez por quadro).
+let luzPendente = null;
+document.addEventListener("pointermove", (ev) => {
+  if (document.body.classList.contains("leve")) return;
+  if (luzPendente) { luzPendente = ev; return; }
+  luzPendente = ev;
+  requestAnimationFrame(() => {
+    const e = luzPendente; luzPendente = null;
+    const cartao = e.target.closest && e.target.closest(".vidro");
+    if (!cartao) return;
+    const r = cartao.getBoundingClientRect();
+    cartao.style.setProperty("--mx", `${e.clientX - r.left}px`);
+    cartao.style.setProperty("--my", `${e.clientY - r.top}px`);
+  });
+}, { passive: true });
+document.addEventListener("pointerout", (ev) => {
+  const c = ev.target.closest && ev.target.closest(".vidro");
+  if (c && !c.contains(ev.relatedTarget)) { c.style.removeProperty("--mx"); c.style.removeProperty("--my"); }
+});
+
+// ------------------------------------------------------------------ partículas (seta da Vossi)
+// Leve de propósito: no máximo ~30 quadros por segundo, poucas partículas em computador fraco,
+// para quando a aba fica escondida e fica parada para quem pediu menos movimento no Windows.
+
+const Particulas = (() => {
+  const fraco = (navigator.hardwareConcurrency || 4) <= 2 || (navigator.deviceMemory || 4) <= 2;
+  if (fraco) document.body.classList.add("leve");
+  const parado = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const N = fraco ? 70 : 150, PASSO = fraco ? 50 : 33;
+  const aleatorio = (a, b) => a + Math.random() * (b - a);
+
+  function seta() {
+    const c = document.createElement("canvas"), g = c.getContext("2d");
+    c.width = c.height = 120;
+    const p = new Path2D("M57 32 Q54 30 56 34 Q66 47 66 60 Q66 73 56 86 Q54 90 57 88 L93 62 Q96 60 93 58 Z");
+    const pts = [];
+    for (let y = 28; y <= 92; y += 1.3) for (let x = 52; x <= 98; x += 1.3) if (g.isPointInPath(p, x, y)) pts.push([(x - 75) / 30, (y - 60) / 30]);
+    return Array.from({ length: N }, () => pts[Math.floor(Math.random() * pts.length)]);
+  }
+  const formas = [
+    seta(),
+    Array.from({ length: N }, () => { const a = aleatorio(0, 7), r = Math.sqrt(Math.random()) * 1.25; return [Math.cos(a) * r, Math.sin(a) * r]; }),
+    Array.from({ length: N }, (_, n) => { const a = (n / N) * Math.PI * 2, r = 0.95 + aleatorio(-0.05, 0.05); return [Math.cos(a) * r, Math.sin(a) * r]; }),
+  ];
+  const ordem = [0, 1, 0, 2];
+  const pontos = Array.from({ length: N }, (_, n) => ({
+    x: formas[0][n][0], y: formas[0][n][1], de: formas[0][n], semente: aleatorio(0, 6.28), atraso: aleatorio(0, 0.35),
+    tam: Math.random() < 0.15 ? 3.2 : aleatorio(1.4, 2.4), cor: `rgba(212,255,0,${aleatorio(0.45, 1).toFixed(2)})`,
+  }));
+  const telas = [...document.querySelectorAll("canvas.particulas")];
+  let fase = 0, inicioFase = performance.now(), ultimo = 0;
+  const DURA = 1600, FICA = 3200;
+
+  function ajustar(c) {
+    const r = c.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return dpr;
+  }
+
+  function quadro(agora) {
+    requestAnimationFrame(quadro);
+    if (agora - ultimo < PASSO) return;
+    ultimo = agora;
+    const visiveis = telas.filter((c) => c.offsetParent !== null);
+    if (!visiveis.length) return;
+    if (!parado && agora - inicioFase > DURA + FICA) {
+      for (const p of pontos) p.de = [p.x, p.y];
+      fase = (fase + 1) % ordem.length; inicioFase = agora;
+    }
+    const alvo = formas[ordem[fase]], t = (agora - inicioFase) / DURA;
+    pontos.forEach((p, n) => {
+      const k = parado ? 1 : Math.min(1, Math.max(0, (t - p.atraso) / (1 - 0.35)));
+      const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      const balanco = parado ? 0 : 0.018;
+      p.x = p.de[0] + (alvo[n][0] - p.de[0]) * e + Math.sin(agora / 900 + p.semente) * balanco;
+      p.y = p.de[1] + (alvo[n][1] - p.de[1]) * e + Math.cos(agora / 1100 + p.semente) * balanco;
+    });
+    for (const c of visiveis) {
+      const dpr = ajustar(c), g = c.getContext("2d"), esc = Math.min(c.width, c.height) * 0.4, cx = c.width / 2, cy = c.height / 2;
+      g.clearRect(0, 0, c.width, c.height);
+      for (const p of pontos) { g.fillStyle = p.cor; const s = p.tam * dpr; g.fillRect(cx + p.x * esc - s / 2, cy + p.y * esc - s / 2, s, s); }
+    }
+  }
+  if (telas.length) requestAnimationFrame(quadro);
+  return { telas };
+})();
 
 // Começo: já entrou antes? (o cookie dura 12 horas)
 api("eu").then((eu) => { estado.eu = eu; abrir(); }).catch(() => mostrarEntrada());

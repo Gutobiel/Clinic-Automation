@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Vossi IA">
+  <defs>
+    <path id="s" d="M0 -4 C0.6 -0.6 0.6 -0.6 4 0 C0.6 0.6 0.6 0.6 0 4 C-0.6 0.6 -0.6 0.6 -4 0 C-0.6 -0.6 -0.6 -0.6 0 -4 Z"/>
+  </defs>
+  <g fill="#D4FF00">
+    <use href="#s" x="44" y="12"/><use href="#s" x="62" y="12"/><use href="#s" x="76" y="12"/>
+    <use href="#s" x="34" y="22"/><use href="#s" x="86" y="20"/>
+    <use href="#s" x="22" y="36"/><use href="#s" x="34" y="36"/><use href="#s" x="45" y="36"/><use href="#s" x="98" y="32"/>
+    <use href="#s" x="10" y="60"/><use href="#s" x="22" y="60"/><use href="#s" x="34" y="60"/><use href="#s" x="45" y="60"/><use href="#s" x="110" y="60"/>
+    <use href="#s" x="22" y="84"/><use href="#s" x="34" y="84"/><use href="#s" x="45" y="84"/><use href="#s" x="98" y="88"/>
+    <use href="#s" x="34" y="98"/><use href="#s" x="86" y="100"/>
+    <use href="#s" x="44" y="108"/><use href="#s" x="62" y="108"/><use href="#s" x="76" y="108"/>
+    <path d="M57 32 Q54 30 56 34 Q66 47 66 60 Q66 73 56 86 Q54 90 57 88 L93 62 Q96 60 93 58 Z"/>
+  </g>
+</svg>

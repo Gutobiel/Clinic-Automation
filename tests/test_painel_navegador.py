@@ -78,6 +78,22 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator("#tabela tbody tr")).to_have_count(8)
         await expect(page.locator("#tabela tbody tr", has_text="HELO FICTICIA")).to_contain_text("Com a equipe")
         await page.uncheck("#todos")
+
+        # Calendário: o dia escolhido aparece marcado e ganha o ponto de "lista carregada"; a rosca mostra a lista.
+        dia_n = str(int(AMANHA[-2:]))
+        await expect(page.locator(f'#calendario button[data-dia="{AMANHA}"]')).to_have_class("escolhido")
+        await expect(page.locator(f'#calendario button[data-dia="{AMANHA}"] .ponto')).to_have_count(1)
+        await expect(page.locator(f'#calendario button[data-dia="{AMANHA}"]')).to_contain_text(dia_n)
+        await expect(page.locator("#rosca .legenda li", has_text="Pendentes")).to_contain_text("7")
+        await expect(page.locator("#rosca .legenda li", has_text="Pendentes")).to_contain_text("100%")
+        # Clicar em outro dia no calendário troca a lista (vazia) e volta.
+        await page.click("#cal-prox")
+        outro = page.locator("#calendario button:not(.fora)").first
+        await outro.click()
+        await expect(page.locator("#i-total")).to_have_text("0")
+        await page.fill("#dia", AMANHA)
+        await page.dispatch_event("#dia", "change")
+        await expect(page.locator("#tabela tbody tr")).to_have_count(7)
         await expect(page.locator("#i-total")).to_have_text("7")
         await expect(page.locator("#proximo")).to_contain_text("Clique em Conferir sem gravar")
 

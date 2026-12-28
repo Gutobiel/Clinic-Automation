@@ -3,13 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Painel de guias · Nova Gesta</title>
+<title>Painel de guias · Vossi IA · Nova Gesta</title>
+<link rel="icon" href="/painel/vossi.svg">
 <link rel="stylesheet" href="/painel/painel.css">
 </head>
 <body>
+<div class="fundo" aria-hidden="true"><span class="grade"></span><span class="grao"></span></div>
+
+<!-- Entrada -->
 <div id="entrada" class="entrada" hidden>
-  <form id="form-entrada" class="cartao-entrada">
-    <h1>Painel de guias</h1>
+  <section class="entrada-marca">
+    <canvas class="particulas" aria-hidden="true"></canvas>
+    <div class="entrada-texto">
+      <span class="selo-vossi"><img src="/painel/vossi.svg" alt=""> Agora com Vossi IA</span>
+      <h1>Guias autorizadas.<br><em>Sem trabalho manual.</em></h1>
+      <p>Pedido médico, autorização no convênio e guia guardada, com a equipe acompanhando cada passo.</p>
+    </div>
+  </section>
+  <form id="form-entrada" class="cartao-entrada vidro">
+    <div class="duas-marcas"><img src="/painel/vossi.svg" alt="Vossi IA" class="marca-vossi"><span>×</span><img src="/painel/ng.png" alt="Nova Gesta" class="marca-ng"></div>
+    <h2>Painel de guias</h2>
     <p class="sub">Nova Gesta · automação do pedido médico e das autorizações</p>
     <label>Quem está entrando
       <select id="perfil" name="perfil">
@@ -28,127 +41,159 @@
   </form>
 </div>
 
-<div id="app" hidden>
-  <header class="topo">
-    <div class="marca">
-      <span class="logo">NG</span>
-      <div><strong>Painel de guias</strong><small>Nova Gesta</small></div>
+<!-- Painel -->
+<div id="app" class="app" hidden>
+  <aside class="lado vidro">
+    <div class="lado-vossi" title="Vossi IA">
+      <img src="/painel/vossi.svg" alt="Vossi IA">
+      <b>voss<span>.ia</span></b>
     </div>
-    <div class="estado-geral">
-      <span id="estado" class="selo">Parada</span>
-      <button id="ver-igut" class="selo selo-igut" title="Conferir se o iGUT está aberto e logado">iGUT: ?</button>
-    </div>
-    <div class="quem">
-      <span id="quem"></span>
-      <button id="sair" class="botao fantasma">Sair</button>
-    </div>
-  </header>
+    <nav class="menu" role="tablist" aria-label="Seções">
+      <button class="aba ativa" data-aba="lista" role="tab" title="Lista do dia"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9h10M7 13h10M7 17h6"/></svg><small>Lista</small></button>
+      <button class="aba" data-aba="problemas" role="tab" title="Problemas"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 10v4M12 17.5v.01"/></svg><small>Problemas</small><span id="n-problemas" class="contador">0</span></button>
+      <button class="aba" data-aba="historico" role="tab" title="Histórico"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg><small>Histórico</small></button>
+      <button class="aba" data-aba="guias" role="tab" title="Guias no sistema"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-5 3 3 5-6"/></svg><small>Guias</small></button>
+    </nav>
+    <button id="sobre-abrir" class="ng-redondo" title="Sobre a Nova Gesta e a Vossi IA"><img src="/painel/ng.png" alt="Nova Gesta"></button>
+  </aside>
 
-  <section class="controles">
-    <div class="grupo">
-      <label class="data">Dia da agenda <input id="dia" type="date"></label>
-      <button id="carregar" class="botao">Carregar lista</button>
-      <button id="conferir" class="botao" title="Só lê: mostra o que a automação faria, sem gravar nada">Conferir sem gravar</button>
-      <button id="aprovar" class="botao aprovar" hidden>Aprovar pedidos</button>
-    </div>
-    <div class="grupo acoes">
-      <button id="iniciar" class="botao verde">Iniciar</button>
-      <button id="pausar" class="botao amarelo">Pausar</button>
-      <button id="retomar" class="botao azul">Retomar</button>
-      <button id="parar" class="botao vermelho">Parar</button>
-    </div>
-  </section>
-  <p id="aviso" class="aviso" role="status" hidden></p>
+  <div class="conteudo">
+    <header class="topo">
+      <div>
+        <h1>Painel de guias</h1>
+        <p class="subtitulo">Nova Gesta · <span id="hoje"></span></p>
+      </div>
+      <div class="estado-geral">
+        <span id="estado" class="selo">Parada</span>
+        <button id="ver-igut" class="selo selo-igut" title="Conferir se o iGUT está aberto e logado">iGUT: ?</button>
+        <span id="quem" class="quem-nome"></span>
+        <button id="sair" class="botao fantasma">Sair</button>
+      </div>
+    </header>
 
-  <section class="guia" aria-label="Passo a passo">
-    <ol id="passos">
-      <li data-passo="1"><b>Carregar a lista</b><span>do dia escolhido</span></li>
-      <li data-passo="2"><b>Conferir sem gravar</b><span>ver o que vai ser feito</span></li>
-      <li data-passo="3"><b>Aprovar</b><span>só o médico, só pedidos novos</span></li>
-      <li data-passo="4"><b>iGUT pronto</b><span>aberto com o login do médico</span></li>
-      <li data-passo="5"><b>Iniciar</b><span>e acompanhar</span></li>
-    </ol>
-    <p id="proximo" class="proximo"></p>
-  </section>
+    <section class="heroi">
+      <div class="heroi-texto">
+        <span class="selo-vossi"><img src="/painel/vossi.svg" alt=""> Automação Vossi IA</span>
+        <p id="proximo" class="proximo"></p>
+        <ol id="passos">
+          <li data-passo="1"><b>Carregar a lista</b><span>do dia escolhido</span></li>
+          <li data-passo="2"><b>Conferir</b><span>sem gravar nada</span></li>
+          <li data-passo="3"><b>Aprovar</b><span>só o médico</span></li>
+          <li data-passo="4"><b>iGUT pronto</b><span>login do médico</span></li>
+          <li data-passo="5"><b>Iniciar</b><span>e acompanhar</span></li>
+        </ol>
+      </div>
+      <canvas class="particulas" aria-hidden="true"></canvas>
+    </section>
 
-  <section class="indicadores" aria-label="Indicadores">
-    <div class="ind"><span>Na lista</span><b id="i-total">0</b></div>
-    <div class="ind verde"><span>Autorizadas</span><b id="i-autorizadas">0</b><small id="i-equipe" class="detalhe"></small></div>
-    <div class="ind azul"><span>Em análise</span><b id="i-analise">0</b></div>
-    <div class="ind vermelho"><span>Negadas</span><b id="i-negadas">0</b></div>
-    <div class="ind"><span>Pendentes</span><b id="i-pendentes">0</b></div>
-    <div class="ind laranja"><span>Problemas abertos</span><b id="i-problemas">0</b></div>
-    <div class="ind largo">
-      <span>Progresso</span>
-      <div class="barra"><div id="barra" style="width:0%"></div></div>
-      <small id="i-progresso">0 de 0 feitos</small>
-    </div>
-  </section>
+    <section class="controles vidro">
+      <div class="grupo">
+        <button id="carregar" class="botao">Carregar lista</button>
+        <button id="conferir" class="botao" title="Só lê: mostra o que a automação faria, sem gravar nada">Conferir sem gravar</button>
+        <button id="aprovar" class="botao aprovar" hidden>Aprovar pedidos</button>
+      </div>
+      <div class="grupo acoes">
+        <button id="iniciar" class="botao verde">Iniciar</button>
+        <button id="pausar" class="botao amarelo">Pausar</button>
+        <button id="retomar" class="botao azul">Retomar</button>
+        <button id="parar" class="botao vermelho">Parar</button>
+      </div>
+    </section>
+    <p id="aviso" class="aviso" role="status" hidden></p>
 
-  <main class="corpo">
-    <section class="principal">
-      <nav class="abas" role="tablist">
-        <button class="aba ativa" data-aba="lista" role="tab">Lista do dia</button>
-        <button class="aba" data-aba="problemas" role="tab">Problemas <span id="n-problemas" class="contador">0</span></button>
-        <button class="aba" data-aba="historico" role="tab">Histórico</button>
-        <button class="aba" data-aba="guias" role="tab">Guias no sistema</button>
-      </nav>
-
-      <div id="aba-lista" class="painel-aba">
-        <div class="filtros">
-          <input id="busca" placeholder="Procurar paciente, convênio ou tipo">
-          <select id="filtro">
-            <option value="">Todas as situações</option>
-            <option value="Aguardando">Aguardando</option>
-            <option value="Em andamento">Em andamento</option>
-            <option value="Autorizada">Autorizadas (sistema e equipe)</option>
-            <option value="Em análise">Em análise</option>
-            <option value="Negada">Negada</option>
-            <option value="problema">Com problema</option>
-            <option value="removido">Tirados da lista</option>
-          </select>
-          <label class="todos"><input type="checkbox" id="todos"> <span id="todos-texto">Mostrar também os convênios que o sistema ainda não faz</span></label>
-          <span id="aprovacao" class="aprovacao"></span>
+    <section class="grade-topo">
+      <div class="cartao vidro calendario-cartao">
+        <div class="cal-topo">
+          <button id="cal-ant" class="cal-seta" aria-label="Mês anterior">‹</button>
+          <b id="cal-mes"></b>
+          <button id="cal-prox" class="cal-seta" aria-label="Próximo mês">›</button>
         </div>
-        <div class="tabela-rolagem">
-          <table id="tabela">
-            <thead><tr><th>Hora</th><th>Paciente</th><th>Atendimento</th><th>Convênio</th><th>O que faz</th><th>Situação</th><th>Guia</th><th></th></tr></thead>
-            <tbody></tbody>
-          </table>
-          <p id="vazio" class="vazio">Nenhuma lista carregada para este dia. Escolha o dia e clique em <b>Carregar lista</b>.</p>
+        <div id="calendario" class="calendario" aria-label="Escolha o dia da agenda"></div>
+        <label class="cal-data">Dia escolhido <input id="dia" type="date"></label>
+      </div>
+
+      <div class="indicadores" aria-label="Indicadores">
+        <div class="ind vidro"><span>Na lista</span><b id="i-total">0</b><small class="detalhe">convênios automatizados</small></div>
+        <div class="ind vidro verde"><span>Autorizadas</span><b id="i-autorizadas">0</b><small id="i-equipe" class="detalhe"></small></div>
+        <div class="ind vidro azul"><span>Em análise</span><b id="i-analise">0</b></div>
+        <div class="ind vidro vermelho"><span>Negadas</span><b id="i-negadas">0</b></div>
+        <div class="ind vidro"><span>Pendentes</span><b id="i-pendentes">0</b></div>
+        <div class="ind vidro laranja"><span>Problemas abertos</span><b id="i-problemas">0</b></div>
+        <div class="ind vidro largo">
+          <span>Progresso</span>
+          <div class="barra"><div id="barra" style="width:0%"></div></div>
+          <small id="i-progresso">0 de 0 feitos</small>
         </div>
       </div>
 
-      <div id="aba-problemas" class="painel-aba" hidden>
-        <ul id="lista-problemas" class="problemas"></ul>
-        <p id="sem-problemas" class="vazio">Nenhum problema neste dia.</p>
-      </div>
-
-      <div id="aba-historico" class="painel-aba" hidden>
-        <table id="tabela-historico">
-          <thead><tr><th>#</th><th>Dia</th><th>Quem iniciou</th><th>Início</th><th>Fim</th><th>Resultado</th><th>Autorizadas</th><th>Problemas</th></tr></thead>
-          <tbody></tbody>
-        </table>
-        <p id="sem-historico" class="vazio">Nenhuma execução ainda.</p>
-      </div>
-
-      <div id="aba-guias" class="painel-aba" hidden>
-        <p class="nota">Contagem das guias deste dia no banco da automação (a mesma do resumo da API, <code>/api/v1/summary</code>).</p>
-        <div id="guias-sistema" class="guias-sistema"></div>
+      <div class="cartao vidro grafico-cartao">
+        <h2>Situação da lista</h2>
+        <div id="rosca" class="rosca"></div>
       </div>
     </section>
 
-    <aside class="lateral">
-      <div class="agora">
-        <h2>Agora</h2>
-        <p id="agora">Parada.</p>
-      </div>
-      <div class="registro">
-        <h2>O que a automação está fazendo</h2>
-        <ol id="registro" aria-live="polite"></ol>
-      </div>
-    </aside>
-  </main>
+    <main class="corpo">
+      <section class="principal vidro">
+        <div id="aba-lista" class="painel-aba">
+          <div class="filtros">
+            <input id="busca" placeholder="Procurar paciente, convênio ou tipo">
+            <select id="filtro">
+              <option value="">Todas as situações</option>
+              <option value="Aguardando">Aguardando</option>
+              <option value="Em andamento">Em andamento</option>
+              <option value="Autorizada">Autorizadas (sistema e equipe)</option>
+              <option value="Em análise">Em análise</option>
+              <option value="Negada">Negada</option>
+              <option value="problema">Com problema</option>
+              <option value="removido">Tirados da lista</option>
+            </select>
+            <label class="todos"><input type="checkbox" id="todos"> <span id="todos-texto">Mostrar também os convênios que o sistema ainda não faz</span></label>
+            <span id="aprovacao" class="aprovacao"></span>
+          </div>
+          <div class="tabela-rolagem">
+            <table id="tabela">
+              <thead><tr><th>Hora</th><th>Paciente</th><th>Atendimento</th><th>Convênio</th><th>O que faz</th><th>Situação</th><th>Guia</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <p id="vazio" class="vazio">Nenhuma lista carregada para este dia. Escolha o dia e clique em <b>Carregar lista</b>.</p>
+          </div>
+        </div>
+
+        <div id="aba-problemas" class="painel-aba" hidden>
+          <h2 class="titulo-aba">Problemas que precisam de uma pessoa</h2>
+          <ul id="lista-problemas" class="problemas"></ul>
+          <p id="sem-problemas" class="vazio">Nenhum problema neste dia.</p>
+        </div>
+
+        <div id="aba-historico" class="painel-aba" hidden>
+          <h2 class="titulo-aba">Histórico das execuções</h2>
+          <table id="tabela-historico">
+            <thead><tr><th>#</th><th>Dia</th><th>Quem iniciou</th><th>Início</th><th>Fim</th><th>Resultado</th><th>Autorizadas</th><th>Problemas</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p id="sem-historico" class="vazio">Nenhuma execução ainda.</p>
+        </div>
+
+        <div id="aba-guias" class="painel-aba" hidden>
+          <h2 class="titulo-aba">Guias no sistema</h2>
+          <p class="nota">Todas as guias que a automação já pediu para os atendimentos do dia escolhido, e como estão agora.</p>
+          <div id="rosca-guias" class="rosca grande"></div>
+          <div id="guias-sistema" class="guias-sistema"></div>
+        </div>
+      </section>
+
+      <aside class="lateral">
+        <div class="agora vidro">
+          <h2>Agora</h2>
+          <p id="agora">Parada.</p>
+        </div>
+        <div class="registro vidro">
+          <h2>O que a automação está fazendo</h2>
+          <ol id="registro" aria-live="polite"></ol>
+        </div>
+      </aside>
+    </main>
+  </div>
 </div>
 
 <dialog id="detalhe">
@@ -166,6 +211,25 @@
     <p id="r-texto"></p>
     <label>O que foi feito (opcional)<textarea id="r-nota" rows="3"></textarea></label>
     <menu><button value="cancelar" class="botao fantasma">Cancelar</button><button value="ok" class="botao primario">Resolvido</button></menu>
+  </form>
+</dialog>
+
+<dialog id="sobre" class="sobre">
+  <form method="dialog">
+    <header><h2>Sobre</h2><button class="botao fantasma" value="fechar" aria-label="Fechar">✕</button></header>
+    <div class="sobre-grade">
+      <div class="sobre-bloco">
+        <img src="/painel/ng.png" alt="Nova Gesta" class="sobre-ng">
+        <h3>Nova Gesta</h3>
+        <p>Clínica de ginecologia e obstetrícia em Brasília. Este painel cuida do pedido médico e das autorizações dos convênios da clínica.</p>
+      </div>
+      <div class="sobre-bloco escuro">
+        <img src="/painel/vossi.svg" alt="Vossi IA" class="sobre-vossi">
+        <h3>voss<span>.ia</span></h3>
+        <p>Sistema da Vossi IA: automação com inteligência artificial para clínicas. Pedido médico no iGUT, guia no convênio, PDF no Drive e tudo à vista da equipe.</p>
+        <a href="https://vossi-ia.com.br/" target="_blank" rel="noopener" class="botao primario">Conhecer a Vossi IA</a>
+      </div>
+    </div>
   </form>
 </dialog>
 
