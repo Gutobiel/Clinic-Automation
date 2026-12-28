@@ -331,7 +331,7 @@ class MedicalOrderCatalog:
         written = _any(context, _groups(self._rule("triagem"))[0])
         why = ""
         if triagem_em_outro_horario:
-            why = "A triagem já está em outro horário do mesmo dia."
+            why = "A triagem tem agendamento próprio no mesmo dia."
         elif not written and _any(self._words(insurance), self.data["consulta"]["sem_triagem"]):
             why = "A clínica não pede triagem neste convênio."
         elif not written and not self.data["consulta"]["acrescentar"]:
@@ -441,11 +441,27 @@ class MedicalOrderCatalog:
 
     def plan_agenda(self, appts: list[dict[str, Any]], *, incluir_particular: bool = False) -> list[OrderPlan]:
         """Os pedidos do dia, um por guia."""
+
+        def key_of(appt: dict[str, Any]) -> tuple[str, str]:
+            pat = appt.get("patient") or {}
+            return str(pat.get("id") or pat.get("name") or ""), str(appt.get("date") or "")
+
+        # A equipe marca a coleta e a triagem como agendamentos próprios da paciente, e o iGUT repete esses tipos
+        # como "secundários" da consulta. Esses já têm o seu agendamento (e a sua guia): não entram na consulta.
+        types: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for a in appts:
+            types.setdefault(key_of(a), []).append((str(a.get("appointment_id") or ""), " ".join(_text(str(a.get("appointment_type") or "")).split())))
+        appts = [
+            {**a, "tipos_secundarios": [
+                s for s in a["tipos_secundarios"]
+                if " ".join(_text(str(s)).split()) not in {t for i, t in types[key_of(a)] if i != str(a.get("appointment_id") or "")}
+            ]} if a.get("tipos_secundarios") else a
+            for a in appts
+        ]
         plans = [self.plan(a, incluir_particular=incluir_particular) for a in appts]
 
         def key(plan: OrderPlan) -> tuple[str, str]:
-            pat = plan.appointment.get("patient") or {}
-            return str(pat.get("id") or pat.get("name") or ""), str(plan.appointment.get("date") or "")
+            return key_of(plan.appointment)
 
         def own_slot(plan: OrderPlan) -> bool:
             return "CONSULTA" not in self._words(self._kind(plan.appointment))
@@ -455,7 +471,7 @@ class MedicalOrderCatalog:
         orders = [
             order for p in plans for order in self.orders(
                 p.appointment, incluir_particular=incluir_particular,
-                triagem_em_outro_horario="triagem" in p.regras and not own_slot(p) and key(p) in own,
+                triagem_em_outro_horario=not own_slot(p) and key(p) in own,
             )
         ]
         # Triagem junto com o exame da mesma paciente no mesmo dia leva o CID do exame (regra da equipe).

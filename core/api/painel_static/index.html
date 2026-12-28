@@ -99,6 +99,15 @@
         <button id="parar" class="botao vermelho">Parar</button>
       </div>
     </section>
+    <div id="carregando" class="carregando vidro" role="status" hidden>
+      <span class="giro" aria-hidden="true"></span>
+      <div class="carregando-texto">
+        <b id="carregando-texto">Lendo a agenda no iGUT…</b>
+        <small>Pode levar alguns minutos. Pode deixar o painel aberto; nada é gravado nesta etapa.</small>
+        <div class="faixa" aria-hidden="true"><i></i></div>
+      </div>
+      <span id="carregando-tempo" class="carregando-tempo">0:00</span>
+    </div>
     <p id="aviso" class="aviso" role="status" hidden></p>
 
     <section class="grade-topo">
@@ -147,6 +156,8 @@
               <option value="problema">Com problema</option>
               <option value="removido">Tirados da lista</option>
             </select>
+            <select id="f-especialidade" aria-label="Especialidade"><option value="">Todas as especialidades</option></select>
+            <select id="f-profissional" aria-label="Profissional"><option value="">Todos os profissionais</option></select>
             <label class="todos"><input type="checkbox" id="todos"> <span id="todos-texto">Mostrar também os convênios que o sistema ainda não faz</span></label>
             <span id="aprovacao" class="aprovacao"></span>
           </div>

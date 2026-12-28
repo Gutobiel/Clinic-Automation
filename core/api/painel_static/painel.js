@@ -131,9 +131,21 @@ function desenharEstado(d) {
   $("aprovacao").textContent = d.aprovacao ? `Aprovado por ${d.aprovacao.por} em ${dataHora(d.aprovacao.em)} (${d.aprovacao.chaves.length} pedido(s))`
     : semConferir ? "" : faltam.length ? `${faltam.length} pedido(s) novo(s) aguardando a aprovação do médico` : "";
   desenharPassos(d, { semConferir, faltam: faltam.length, livre });
+  desenharCarregando(d.ocupado);
   const a = d.atual || {};
   $("agora").textContent = d.estado === "parada" ? (d.ocupado ? (d.ocupado === "carregando" ? "Lendo a agenda no iGUT…" : "Conferindo, sem gravar…") : "Parada.")
     : a.paciente ? `${NOMES_ESTADO[d.estado]}: ${a.horario} ${a.paciente} — ${a.tipo}` : NOMES_ESTADO[d.estado];
+}
+
+// Enquanto lê a agenda ou confere: rodinha, o que está fazendo e há quanto tempo.
+function desenharCarregando(ocupado) {
+  const caixa = $("carregando");
+  if (!ocupado) { estado.desde = 0; caixa.hidden = true; document.body.classList.remove("ocupado"); return; }
+  if (!estado.desde) estado.desde = Date.now();
+  const s = Math.round((Date.now() - estado.desde) / 1000);
+  $("carregando-texto").textContent = ocupado === "carregando" ? "Lendo a agenda do dia no iGUT…" : "Conferindo no iGUT quem já tem guia, sem gravar nada…";
+  $("carregando-tempo").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  caixa.hidden = false; document.body.classList.add("ocupado");
 }
 
 function desenharPassos(d, { semConferir, faltam, livre }) {
@@ -148,7 +160,7 @@ function desenharPassos(d, { semConferir, faltam, livre }) {
   });
   const medico = estado.eu && estado.eu.perfil === "medico";
   const texto = {
-    1: "Escolha o dia no calendário e clique em Carregar lista. O painel lê a agenda no iGUT (leva cerca de 1 minuto).",
+    1: "Escolha o dia no calendário e clique em Carregar lista. O painel lê a agenda no iGUT e já confere quem tem guia, sem gravar nada (leva alguns minutos).",
     2: "Clique em Conferir sem gravar. Cada linha vai mostrar o que o sistema faria. Nada é salvo nem enviado.",
     3: medico ? `Confira a lista e clique em "Aprovar ${faltam} pedido(s) novo(s)". O sistema vai assiná-los com o seu certificado.`
       : `Há ${faltam} pedido(s) novo(s). O médico precisa entrar no painel (botão Sair > perfil Médico) e clicar em Aprovar.`,
@@ -196,7 +208,12 @@ function desenharLista(d) {
   const outros = d.todos.length - d.itens.length;
   $("todos-texto").textContent = `Mostrar também os convênios que o sistema ainda não faz (${outros})`;
   const base = $("todos").checked ? d.todos : d.itens;
+  opcoes("f-especialidade", base.map((i) => i.especialidade), "Todas as especialidades");
+  opcoes("f-profissional", base.filter((i) => !$("f-especialidade").value || i.especialidade === $("f-especialidade").value).map((i) => i.profissional), "Todos os profissionais");
+  const esp = $("f-especialidade").value, prof = $("f-profissional").value;
   const linhas = base.filter((i) => {
+    if (esp && i.especialidade !== esp) return false;
+    if (prof && i.profissional !== prof) return false;
     if (busca && !`${i.paciente} ${i.convenio} ${i.tipo}`.toLowerCase().includes(busca)) return false;
     if (filtro === "removido") return i.removido;
     if (filtro === "problema") return ["ruim", "atencao"].includes(classe(i.situacao));
@@ -227,6 +244,17 @@ function desenharLista(d) {
   $("vazio").hidden = base.length > 0;
   $("vazio").textContent = base.length ? "" : d.todos.length ? "Nenhum atendimento de convênio que o sistema já faz neste dia."
     : "Nenhuma lista carregada para este dia. Escolha o dia e clique em Carregar lista.";
+}
+
+// Preenche um filtro com os valores da lista do dia, mantendo o que a pessoa escolheu.
+function opcoes(id, valores, todos) {
+  const sel = $(id), atual = sel.value;
+  const lista = [...new Set(valores.filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const chave = lista.join("|");
+  if (sel.dataset.chave === chave) return;
+  sel.dataset.chave = chave;
+  sel.innerHTML = `<option value="">${todos}</option>` + lista.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  sel.value = lista.includes(atual) ? atual : "";
 }
 
 function tom(texto) {
@@ -292,8 +320,17 @@ $("dia").addEventListener("change", () => mudarDia($("dia").value));
 $("busca").addEventListener("input", () => estado.dados && desenharLista(estado.dados));
 $("filtro").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
 $("todos").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
+$("f-especialidade").addEventListener("change", () => { $("f-profissional").value = ""; estado.dados && desenharLista(estado.dados); });
+$("f-profissional").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
 
-$("carregar").addEventListener("click", (e) => acao(e.target, () => api("lista/carregar", { dia: estado.dia }), (r) => `Lista carregada: ${r.automatizados} atendimento(s) de convênios que o sistema faz` + (r.atendimentos > r.automatizados ? ` (e ${r.atendimentos - r.automatizados} de outros convênios, que ficam com a equipe).` : ".")));
+// Carregar já confere em seguida (só lendo): assim quem já tem guia aparece como autorizado na hora.
+$("carregar").addEventListener("click", (e) => acao(e.target, async () => {
+  const r = await api("lista/carregar", { dia: estado.dia });
+  await atualizar();
+  try { r.conferidos = (await api("lista/conferir", { dia: estado.dia })).conferidos; } catch (err) { r.erroConferir = err.message; }
+  return r;
+}, (r) => `Lista carregada: ${r.automatizados} atendimento(s) de convênios que o sistema faz` + (r.atendimentos > r.automatizados ? ` (e ${r.atendimentos - r.automatizados} de outros convênios, que ficam com a equipe).` : ".")
+  + (r.erroConferir ? ` Não consegui conferir agora (${r.erroConferir}); clique em Conferir sem gravar.` : " Já conferida no iGUT, sem gravar nada.")));
 $("conferir").addEventListener("click", (e) => acao(e.target, () => api("lista/conferir", { dia: estado.dia }), (r) => `Conferido sem gravar: ${r.conferidos} atendimento(s). Veja a previsão em cada linha.`));
 $("aprovar").addEventListener("click", (e) => {
   const jaAprovados = new Set(estado.dados.aprovacao ? estado.dados.aprovacao.chaves : []);

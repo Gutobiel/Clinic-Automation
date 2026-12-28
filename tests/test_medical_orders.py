@@ -569,3 +569,22 @@ def test_cid_da_triagem_sozinha_ou_junto_com_o_exame() -> None:
              "patient": {"id": "9", "name": "OUTRA PACIENTE", "cpf": "11144477735", "phone": ""}}
     slots = [{**appt("Triagem", conv="INAS - GDF", aid="100"), "date": "2026-12-28"}, outra]
     assert next(p for p in EM_USO.plan_agenda(slots) if "triagem" in p.regras).cids == ["R06.0"]  # exame de outra paciente não conta
+
+
+def test_coleta_e_triagem_com_agendamento_proprio_nao_entram_na_consulta() -> None:
+    """Como a equipe marca no GDF (28/12/2026): consulta, coleta e triagem em três agendamentos do mesmo horário.
+
+    O iGUT repete "Procedimento - Ambulatório" e "TRIAGEM" como tipos secundários da consulta; eles já têm o próprio
+    agendamento (e a própria guia), então a consulta é só a consulta, sem "Não reconheci" e sem o aviso de triagem.
+    """
+    consulta = {**appt("CONSULTA - 20 MIN", conv="INAS - GDF", aid="10"), "tipos_secundarios": ["Procedimento - Ambulatório", "TRIAGEM"]}
+    coleta = {**appt("Procedimento - Ambulatório", conv="INAS - GDF", aid="11"), "igut_codes": ["41301099"]}
+    triagem = appt("TRIAGEM", conv="INAS - GDF", aid="12")
+    planos = {p.chave: p for p in EM_USO.plan_agenda([consulta, coleta, triagem])}
+    assert planos["10"].decisao == PULAR and "agendamento próprio" in planos["10"].motivo
+    assert "Não reconheci" not in planos["10"].motivo and "não acrescenta" not in planos["10"].motivo
+    assert planos["11"].decisao == PREPARAR and planos["11"].exames[0].subgrupo == "COLETA DE PREVENTIVO"
+    assert planos["12"].decisao == PREPARAR and "triagem" in planos["12"].regras
+    # Sem os outros agendamentos, o tipo secundário continua valendo (e o que não se reconhece vai para uma pessoa).
+    sozinha = EM_USO.plan_agenda([consulta])
+    assert [p.decisao for p in sozinha] != [PULAR] or "agendamento próprio" not in sozinha[0].motivo

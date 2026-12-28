@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from core.config.settings import AppSettings
 from core.database.painel_store import PainelStore
 from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, OrderPlan
+from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 
 STATIC = Path(__file__).with_name("painel_static")
@@ -76,6 +77,9 @@ class AutomacaoReal:
         return programa
 
     async def lista(self, dia: str) -> list[OrderPlan]:
+        # Sem o iGUT logado, o programa não vê os códigos nem os tipos extras de cada agendamento e a lista sai errada.
+        if not (await self.igut())["logado"]:
+            raise RuntimeError("entre no iGUT com o login do médico (selo iGUT, lá em cima) e carregue de novo.")
         return await self._programa().plans_of_day(self.settings, dia)
 
     async def _browser(self, pw: Any) -> Any:
@@ -272,6 +276,10 @@ class Painel:
                 motivo = plan.motivo if plan.decisao != PREPARAR else ""
                 if plan.decisao == CONFERIR and a.get("anotacao"):
                     motivo = f"{motivo} Anotação da agenda: \"{a['anotacao']}\"."
+                # O "Autorizado" que a equipe marca na agenda do iGUT já aparece ao carregar; a conferência confirma a guia.
+                autorizado = normalize_text(a.get("status_avulso")) == "AUTORIZADO"
+                if autorizado:
+                    motivo = "No iGUT, este atendimento já está como Autorizado."
                 rota = router.resolve(a["insurance"]["name"], (a.get("professional") or {}).get("specialty") or "",
                                       a.get("appointment_type") or "", a.get("explicit_tuss_codes"))
                 itens.append({
@@ -281,7 +289,8 @@ class Painel:
                     "tipo": str(a.get("appointment_type") or ""), "convenio": str(a["insurance"]["name"]),
                     "profissional": str((a.get("professional") or {}).get("name") or ""), "decisao": plan.decisao,
                     "resumo": plan.resumo() if plan.decisao == PREPARAR else "",
-                    "situacao": "Para uma pessoa" if plan.decisao == CONFERIR else "Aguardando", "mensagem": motivo,
+                    "situacao": SITUACOES["ja_tem_guia"][0] if autorizado else "Para uma pessoa" if plan.decisao == CONFERIR else "Aguardando",
+                    "mensagem": motivo,
                     "plano": asdict(plan),
                 })
             self.store.salvar_lista(dia, itens)
@@ -446,8 +455,9 @@ class Painel:
         todos = self.store.itens(dia)
         itens = [i for i in todos if not i["removido"] and i.get("portal") in self.portais]
         conta = {rotulo: sum(i["situacao"] == rotulo for i in itens) for rotulo, _ in SITUACOES.values()}
-        feitos = sum(i["etapa"] == "concluido" for i in itens)
         equipe = conta[SITUACOES["ja_tem_guia"][0]]
+        com_equipe = [i for i in itens if i["etapa"] == "na_lista" and i["situacao"] == SITUACOES["ja_tem_guia"][0]]
+        feitos = sum(i["etapa"] == "concluido" for i in itens) + len(com_equipe)  # já autorizado pela equipe: nada a fazer
         return {
             "total": len(itens),
             "removidos": sum(i["removido"] for i in todos),
@@ -456,7 +466,7 @@ class Painel:
             "ja_tinham_guia": equipe,
             "em_analise": conta["Em análise"],
             "negadas": conta["Negada"],
-            "pendentes": sum(i["etapa"] in ("na_lista", "interrompido", "processando") for i in itens),
+            "pendentes": sum(i["etapa"] in ("na_lista", "interrompido", "processando") for i in itens) - len(com_equipe),
             "problemas": len(self.store.problemas(dia, abertos=True)),
             "feitos": feitos,
             "progresso": round(100 * feitos / len(itens)) if itens else 0,
@@ -473,7 +483,8 @@ class Painel:
             "execucao": self.execucao,
             "aprovacao": aprovacao and {k: aprovacao[k] for k in ("por", "em", "chaves")},
             "indicadores": self.indicadores(dia),
-            "itens": [{**{k: v for k, v in i.items() if k not in ("plano", "plano_json", "cpf")}, "automatizado": i.get("portal") in self.portais}
+            "itens": [{**{k: v for k, v in i.items() if k not in ("plano", "plano_json", "cpf")}, "automatizado": i.get("portal") in self.portais,
+                       "especialidade": str(((i["plano"].get("appointment") or {}).get("professional") or {}).get("specialty") or "")}
                       for i in self.store.itens(dia)],
             "portais_ativos": self.portais,
             "problemas": self.store.problemas(dia),

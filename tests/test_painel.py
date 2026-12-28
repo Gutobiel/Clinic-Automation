@@ -296,3 +296,26 @@ def test_calendario_marca_so_os_dias_com_lista(painel) -> None:
     dias = cliente.get(f"/painel/api/dias?de={de}&ate={ate}").json()["dias"]
     assert list(dias) == [AMANHA] and dias[AMANHA]["feitos"] == 0 and dias[AMANHA]["total"] > 0
     assert cliente.get("/painel/api/dias?de=ontem&ate=hoje").status_code in (400, 422)
+
+
+def test_autorizado_na_agenda_aparece_ja_ao_carregar(painel) -> None:
+    """O "Autorizado" que a equipe marca no iGUT aparece ao carregar, e não conta como pendente."""
+    cliente, falsa, _ = painel
+    original = agenda()
+    for plan in original:
+        if plan.appointment["patient"]["name"] == "ANA FICTICIA":
+            plan.appointment["status_avulso"] = "Autorizado"
+
+    async def lista(dia: str) -> list:
+        return original
+
+    falsa.lista = lista
+    entrar(cliente)
+    assert cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).status_code == 200
+    d = situacao(cliente)
+    ana = [i for i in d["itens"] if i["paciente"] == "ANA FICTICIA"]
+    assert ana and all(i["situacao"] == "Autorizada (equipe)" and "já está como Autorizado" in i["mensagem"] for i in ana)
+    outras = [i for i in d["itens"] if i["paciente"] != "ANA FICTICIA" and i["automatizado"]]
+    assert all(i["situacao"] != "Autorizada (equipe)" for i in outras)
+    assert d["indicadores"]["autorizadas"] == len(ana) and d["indicadores"]["pendentes"] == len(outras)
+    assert all(i["especialidade"] for i in d["itens"])

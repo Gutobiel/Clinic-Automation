@@ -72,6 +72,9 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
 
         await page.click("#carregar")
         await expect(page.locator("#aviso")).to_contain_text("Lista carregada: 7 atendimento(s) de convênios que o sistema faz (e 1 de outros")
+        await expect(page.locator("#aviso")).to_contain_text("Já conferida no iGUT, sem gravar nada.")  # carregar já confere
+        await expect(page.locator("#carregando")).to_be_hidden()
+        await expect(page.locator("#tabela tbody tr", has_text="BIA FICTICIA")).to_contain_text("Autorizada (equipe)")
         await expect(page.locator("#tabela tbody tr")).to_have_count(7)  # só GDF; a Helo (Saúde Caixa) fica escondida
         await expect(page.locator("#todos-texto")).to_contain_text("(1)")
         await page.check("#todos")
@@ -84,8 +87,14 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator(f'#calendario button[data-dia="{AMANHA}"]')).to_have_class("escolhido")
         await expect(page.locator(f'#calendario button[data-dia="{AMANHA}"] .ponto')).to_have_count(1)
         await expect(page.locator(f'#calendario button[data-dia="{AMANHA}"]')).to_contain_text(dia_n)
-        await expect(page.locator("#rosca .legenda li", has_text="Pendentes")).to_contain_text("7")
-        await expect(page.locator("#rosca .legenda li", has_text="Pendentes")).to_contain_text("100%")
+        await expect(page.locator("#rosca .legenda li", has_text="Pendentes")).to_contain_text("6")  # a Bia já tem guia da equipe
+        await expect(page.locator("#rosca .legenda li", has_text="Autorizadas")).to_contain_text("1")
+        await expect(page.locator("#i-pendentes")).to_have_text("6")
+        # Filtros por especialidade e profissional.
+        await expect(page.locator("#f-profissional option")).to_have_count(2)
+        await page.select_option("#f-profissional", index=1)
+        await expect(page.locator("#tabela tbody tr")).to_have_count(7)
+        await page.select_option("#f-profissional", "")
         # Clicar em outro dia no calendário troca a lista (vazia) e volta.
         await page.click("#cal-prox")
         outro = page.locator("#calendario button:not(.fora)").first
@@ -95,7 +104,7 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await page.dispatch_event("#dia", "change")
         await expect(page.locator("#tabela tbody tr")).to_have_count(7)
         await expect(page.locator("#i-total")).to_have_text("7")
-        await expect(page.locator("#proximo")).to_contain_text("Clique em Conferir sem gravar")
+        await expect(page.locator("#proximo")).to_contain_text("O médico precisa entrar no painel")  # já conferida: falta aprovar
 
         # Tirar a Bia da lista e conferir sem gravar.
         bia = page.locator("#tabela tbody tr", has_text="BIA FICTICIA")
