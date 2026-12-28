@@ -450,6 +450,13 @@ class MedicalOrderCatalog:
             pat = appt.get("patient") or {}
             return str(pat.get("id") or pat.get("name") or ""), str(appt.get("date") or "")
 
+        # Profissional sem especialidade no cadastro do iGUT: vale a que a clínica informou (o resto segue igual).
+        informadas = {k: v for k, v in (self.data.get("especialidade_do_profissional") or {}).items() if k != "_"}
+        appts = [
+            {**a, "professional": {**a["professional"], "specialty": informadas[str(a["professional"].get("id"))]}}
+            if not (a.get("professional") or {}).get("specialty") and str((a.get("professional") or {}).get("id")) in informadas else a
+            for a in appts
+        ]
         # A equipe marca a coleta e a triagem como agendamentos próprios da paciente, e o iGUT repete esses tipos
         # como "secundários" da consulta. Esses já têm o seu agendamento (e a sua guia): não entram na consulta.
         types: dict[tuple[str, str], list[tuple[str, str]]] = {}

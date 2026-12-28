@@ -601,3 +601,16 @@ def test_estado_da_agenda_que_pede_uma_pessoa(estado: str, trecho: str) -> None:
     # "Autorizado" e vazio seguem como sempre.
     assert EM_USO.plan({**appt("TRIAGEM", conv="INAS - GDF"), "status_avulso": "Autorizado"}).decisao == PREPARAR
     assert EM_USO.plan({**appt("TRIAGEM", conv="INAS - GDF"), "status_avulso": ""}).decisao == PREPARAR
+
+
+def test_especialidade_informada_quando_o_cadastro_vem_vazio() -> None:
+    """Caso real (29/12/2026): a Dra. Manuela (184185) vem sem especialidade no iGUT; a clínica informou que é ginecologista."""
+    vazio = {**appt("CONSULTA - 20 MIN", conv="INAS - GDF", aid="20"), "professional": {"id": "184185", "name": "MANUELA LAGO MIRANDA", "specialty": ""}}
+    assert "especialidade" in EM_USO.plan(vazio).motivo  # sozinho, sem a informação: para
+    [plano] = EM_USO.plan_agenda([vazio])
+    assert plano.decisao == PULAR and plano.appointment["professional"]["specialty"] == "Ginecologista", plano.motivo
+    # Quem já tem especialidade no iGUT não muda; e outro profissional sem especialidade continua parando.
+    proprio = {**vazio, "appointment_id": "21", "professional": {**vazio["professional"], "specialty": "Obstetra"}}
+    assert EM_USO.plan_agenda([proprio])[0].appointment["professional"]["specialty"] == "Obstetra"
+    outro = {**vazio, "appointment_id": "22", "professional": {"id": "999", "name": "OUTRA", "specialty": ""}}
+    assert EM_USO.plan_agenda([outro])[0].decisao == CONFERIR
