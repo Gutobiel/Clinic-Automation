@@ -659,3 +659,33 @@ def test_tipo_que_diz_o_exame_nao_e_generico() -> None:
     com = EM_USO.plan({**appt("Procedimento - Implante subdérmico hormonal", conv="INAS - GDF"), "igut_codes": ["99999999"]})
     assert (sem.decisao, sem.motivo) == (com.decisao, com.motivo)
     assert not EM_USO.generic(appt("Procedimento - Implante subdérmico hormonal"))
+
+
+@pytest.mark.parametrize(("codigos", "qtd", "decisao", "trecho"), [
+    # 15/01/2027: tireoide (40901203) e transvaginal, cada uma com o seu Doppler (Doppler x2), e abdome total.
+    (["40901203", "40901122", "40901300", "40901386"], {"40901386": 2}, PREPARAR, "TIREÓIDE COM DOPPLER"),
+    # Axilas: 40901211 com quantidade 2, como em todos os COMBOs do GDF.
+    (["40901203", "40901114", "40901211", "40901300", "40901386"], {"40901211": 2, "40901386": 2}, PREPARAR, "AXILAR BILATERAL"),
+    # Um Doppler só para dois exames: de qual? Uma pessoa.
+    (["40901203", "40901300", "40901386"], {"40901386": 1}, CONFERIR, "(40901203)"),
+    # 40901211 com quantidade 1: uma estrutura superficial só, não se sabe qual.
+    (["40901211"], {"40901211": 1}, CONFERIR, "(40901211)"),
+])
+def test_codigos_do_igut_com_quantidade(codigos: list[str], qtd: dict, decisao: str, trecho: str) -> None:
+    plan = EM_USO.plan({**appt("ECOGRAFIA AMBULATORIAL - 30 MIN", esp="Ultrassonografia Obstétrica e Ginecológica", conv="INAS - GDF"),
+                        "igut_codes": codigos, "igut_qtd": qtd})
+    assert plan.decisao == decisao, plan.motivo
+    assert trecho in (plan.motivo if decisao == CONFERIR else plan.resumo()), (plan.motivo, plan.resumo())
+    if decisao == PREPARAR:
+        assert plan.cids == ["Z01.4"]
+
+
+def test_tipo_desconhecido_usa_os_codigos_do_igut() -> None:
+    """Um nome de agendamento que o catálogo não conhece não pode virar 'não reconheci' se o exame está em Códigos e Guia."""
+    sem = EM_USO.plan(appt("Exame da Dra. Fulana", conv="INAS - GDF"))
+    assert sem.decisao == CONFERIR
+    com = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["40901300", "40901386"]})
+    assert com.decisao == PREPARAR and "TRANSVAGINAL COM DOPPLER" in com.resumo()
+    assert any("valem os códigos lançados em Códigos e Guia" in a for a in com.avisos)
+    estranho = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["41301544"], "igut_nomes": {"41301544": "Colposcopia por vídeo"}})
+    assert estranho.decisao == CONFERIR and "Colposcopia por vídeo (41301544)" in estranho.motivo

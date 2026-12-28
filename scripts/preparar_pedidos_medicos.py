@@ -1024,10 +1024,13 @@ async def read_codes(catalog: MedicalOrderCatalog, appts: list[dict[str, Any]]) 
                 if extra:
                     appt["tipos_secundarios"] = [t.strip() for t in extra[0].split("|") if t.strip()]
                     appt["anotacao"] = " ".join(extra[1].split())
-                if catalog.generic(appt) and not catalog._extras(appt):
+                # Tipo genérico, ou tipo que o catálogo não reconhece: os códigos em Códigos e Guia dizem o exame.
+                if (catalog.generic(appt) and not catalog._extras(appt)) or catalog.plan(appt).decisao == CONFERIR:
                     rows = await IgutRecords(page).codes(appointment_id)
                     appt["igut_codes"] = [code for code, _ in rows]
                     appt["igut_nomes"] = {code: name for code, name in rows}
+                    if rows:
+                        appt["igut_qtd"] = await IgutRecords(page).quantities(appointment_id)
             except (OrderPreparationError, PlaywrightError, ValueError):
                 continue
 

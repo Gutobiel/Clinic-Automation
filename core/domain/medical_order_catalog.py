@@ -188,14 +188,24 @@ class MedicalOrderCatalog:
         """O exame pelos códigos lançados em Códigos e Guia; devolve também os códigos que o catálogo não sabe ler."""
         by_code = self.data.get("pelo_codigo") or {}
         codes = list(dict.fromkeys(c for c in (re.sub(r"\D", "", str(x)) for x in appt.get("igut_codes") or []) if c))
+        given = appt.get("igut_qtd") or {}
+        left = {c: int(given.get(c) or 1) for c in codes}  # quantidade em Códigos e Guia; sem ela, 1
         names: list[str] = []
         for pair, name in (by_code.get("pares") or {}).items():
             both = pair.split("+")
-            if all(c in codes for c in both):
+            if all(left.get(c, 0) >= 1 for c in both):
                 names.append(name)
-                codes = [c for c in codes if c not in both]
-        unknown = [c for c in codes if c not in by_code.get("codigos", {})]
-        names += [by_code["codigos"][c] for c in codes if c in by_code.get("codigos", {})]
+                for c in both:
+                    left[c] -= 1
+        unknown: list[str] = []
+        for c in codes:
+            if left[c] <= 0:
+                continue
+            key = f"{c}x{left[c]}" if left[c] > 1 else c
+            if key in by_code.get("codigos", {}):
+                names.append(by_code["codigos"][key])
+            else:
+                unknown.append(c)
         return " + ".join(names), unknown
 
     @staticmethod
@@ -347,6 +357,17 @@ class MedicalOrderCatalog:
         only_gyn = _any(source, ["GINECO"]) and not _any(source, obstetric)
 
         found, unknown = self._read(text, specialty, area)
+        # O tipo não diz o exame, mas a equipe já lançou os códigos em Códigos e Guia: valem os códigos.
+        if (unknown or not found) and appt.get("igut_codes") and not self.generic(appt):
+            named, missing = self._by_codes(appt)
+            if named and not missing:
+                found, unknown = self._read(named, specialty, area)
+                text = named
+                avisos.append(f"O tipo do agendamento ({kind}) não diz o exame: valem os códigos lançados em Códigos e Guia, no iGUT.")
+            else:
+                nomes = appt.get("igut_nomes") or {}
+                lidos = "; ".join(f"{nomes.get(c) or 'sem nome'} ({c})" for c in missing)
+                return result(CONFERIR, f"Não reconheci o tipo do agendamento ({kind}), e em Códigos e Guia há código que o sistema ainda não sabe ler: {lidos}.")
         extra = [
             str(p.get("name")) for p in appt.get("procedures") or []
             if p.get("name") and normalize_text(p["name"]) not in normalize_text(kind)

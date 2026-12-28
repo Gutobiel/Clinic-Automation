@@ -21,9 +21,10 @@
     "_": "Marcações de nome genérico: o que é feito está no código lançado em Códigos, no iGUT. Só vale se for exatamente este código (visto em 46 de 46 coletas autorizadas).",
     "_tipos": "O tipo inteiro, sem a duração (30 min). Um tipo que diz o exame ('Procedimento - Implante...') não entra. ECOGRAFIA AMBULATORIAL só quando não há tipo secundário (que diz o exame).",
     "tipos": ["PROCEDIMENTO", "PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO", "ECOGRAFIA AMBULATORIAL"],
-    "_codigos": "Só códigos cujo nome na tabela TUSS diz um exame só, sem dúvida. Se algum código lançado não estiver aqui, uma pessoa confere. 40901211 (órgãos superficiais: tireoide ou axilas?), 40901203 e o Doppler 40901386 sozinho ficam de fora até a equipe dizer. Lucas, 28/12/2026.",
-    "codigos": {"41301099": "COLETA DE PREVENTIVO", "40901300": "TRANSVAGINAL", "40901122": "ABDOME TOTAL", "40901114": "ECOGRAFIA MAMARIA"},
-    "pares": {"40901300+40901386": "TRANSVAGINAL DOPPLER"}
+    "_codigos": "Só códigos cujo nome na tabela TUSS diz um exame só, sem dúvida (nomes vistos em Códigos e Guia, no iGUT, em 28/12/2026). 40901203 é 'Órgãos superficiais (tireóide...)'; 40901211 é 'Estruturas superficiais (cervical ou axila...)': com quantidade 2, as duas axilas, como em todos os COMBOs do GDF. 'x2' quer dizer quantidade 2. Código fora daqui, ou Doppler que sobra: uma pessoa confere.",
+    "codigos": {"41301099": "COLETA DE PREVENTIVO", "40901300": "TRANSVAGINAL", "40901122": "ABDOME TOTAL", "40901114": "ECOGRAFIA MAMARIA", "40901211x2": "ECOGRAFIA AXILAR BILATERAL"},
+    "_pares": "Cada Doppler (40901386) vai com um exame: um com a transvaginal, outro com a tireoide. Quantidade 2 de Doppler cobre os dois.",
+    "pares": {"40901300+40901386": "TRANSVAGINAL DOPPLER", "40901203+40901386": "ECOGRAFIA TIREOIDE DOPPLER"}
   },
   "triagem_junto": {
     "_": "Regra da equipe (27/12/2026): triagem sozinha é R06.0; junto com transvaginal + doppler da mesma paciente no mesmo dia, o CID da triagem é o do exame, Z01.4.",
