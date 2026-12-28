@@ -33,6 +33,58 @@ O painel usa a mesma automação e o mesmo banco que a API (`/api/v1/jobs`, `/ap
 
 ---
 
+## 👩‍💻 Para quem desenvolve: pedido médico + painel (dez/2026)
+
+**O que entrou.** O pedido médico no iGUT agora segue o passo a passo oficial da equipe, com a aba **Exames** e também a aba **Relatório** (nutrição, fono, fisio e psicologia), que a versão anterior não fazia. Ele está ligado ao resto do fluxo:
+
+agenda no iGUT → pedido médico assinado → PDF conferido → Drive (`03_Pedidos_Medicos`) → guia no GDF → PDF da guia no Drive → número, status e PDF no iGUT.
+
+Também há um **painel no navegador** para a equipe operar tudo sem terminal.
+
+**O que já foi provado no sistema real (GDF + iGUT):**
+- Uma consulta foi autorizada de ponta a ponta: guia autorizada, PDF no Drive, número, status e PDF anexados no atendimento do iGUT.
+- Uma paciente com triagem, consulta e coleta recebeu 3 guias, como a equipe faz.
+- Testes reais na aba Relatório acharam 2 erros de tela e 1 risco de pedido repetido, todos corrigidos e cobertos por teste.
+- **Ainda não provado no real:** um pedido **novo** assinado seguido da guia. Não havia caso do GDF disponível. É o próximo teste.
+
+**Onde mexer:**
+
+| Arquivo | Papel |
+| :--- | :--- |
+| `tenants/nova-gesta/medical_orders.json` | Regras: o que cada agendamento pede, grupos, exames, CIDs, modelos de relatório |
+| `core/domain/medical_order_catalog.py` | Decide o que pedir (ou manda para uma pessoa) |
+| `core/connectors/igut_orders.py` | Preenche o pedido no iGUT (Exames e Relatório) |
+| `core/connectors/igut_order_pdf.py` | Confere o PDF assinado (paciente, CPF, exame, CID, assinatura) |
+| `core/connectors/maida_gdf.py` | Guia no portal do GDF (consulta e SP/SADT com pedido) |
+| `core/connectors/igut_web.py` / `igut_records.py` | Fechamento no iGUT e leitura de códigos e guias |
+| `scripts/preparar_pedidos_medicos.py` | Comando único: lista do dia → pedido → guia |
+| `core/api/painel.py` + `core/api/painel_static/` | Painel (FastAPI + HTML/JS/CSS sem framework) |
+| `core/database/painel_store.py` | Lista do dia, aprovações, problemas e respostas da equipe (SQLite) |
+| `tenants/nova-gesta/perguntas_equipe.json` | Perguntas em aberto para a clínica, mostradas na aba **Perguntas** |
+
+**Rodar e testar:**
+
+```powershell
+0_INSTALAR_AMBIENTE.bat                         # cria o .venv (só na primeira vez)
+.\.venv\Scripts\python.exe -m pytest -q        # suíte completa (cerca de 400 testes; usa uma réplica das telas do iGUT e um portal fictício)
+INICIAR_PAINEL.bat                              # painel em http://127.0.0.1:8765/painel
+.\.venv\Scripts\python.exe scripts\preparar_pedidos_medicos.py --data 05/01/2027   # só lista, não grava nada
+```
+
+O passo a passo de uso do painel está em [docs/08](docs/08-painel-operacional.md), e o do pedido médico em [docs/07](docs/07-pedido-medico-no-igut.md).
+
+**Regras que o código protege (não afrouxar):**
+1. O programa só salva o pedido (que assina com o certificado do médico) se o médico aprovou a lista do dia no painel ou na linha de comando.
+2. Nome, CPF, convênio, carteirinha, código, CID ou profissional diferentes fazem o programa parar e abrir um problema. Ele nunca escolhe uma opção "parecida".
+3. Não pede guia de novo se já existe uma válida, em análise ou enviada. Envio interrompido: procura no portal antes de reenviar.
+4. Nunca inventa CID, exame ou código: na dúvida, o caso vai para uma pessoa ou vira pergunta para a equipe.
+5. Nunca emite atestado, liberação ou relatório de viagem ou trabalho.
+6. Nada de `.env`, senhas, PDFs, prints ou dados de pacientes no Git. O repositório é público.
+
+**Pendências conhecidas:** o teste real de um pedido novo com guia; as respostas da equipe na aba Perguntas (que viram regra); triagem e preventivo automáticos; guias com mais de 4 códigos (COMBO, limite do GDF); outros portais além do GDF; e execução em horário automático.
+
+---
+
 ## 📚 Mapa da Documentação Arquitetural
 
 | Documento | O que você encontra lá |

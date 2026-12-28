@@ -25,6 +25,20 @@ O painel é a tela onde a equipe carrega a agenda do dia, o médico aprova os pe
 5. Abra o iGUT: clique no selo **iGUT** no alto da tela. Se o Chrome do iGUT estiver fechado, o painel abre. Entre com o login do médico. O selo fica **iGUT: pronto**.
 6. Clique em **Iniciar**. A automação faz uma paciente por vez: pedido assinado no iGUT, PDF no Drive, guia no convênio, PDF da guia no Drive e número no iGUT.
 
+## Filtros da lista
+
+Acima da tabela dá para procurar por paciente, convênio ou tipo, e filtrar por **situação**, **especialidade** e **profissional**. A caixa *Mostrar também os convênios que o sistema ainda não faz* traz de volta os atendimentos de convênios sem automação, só para consulta.
+
+## As abas
+
+| Aba | Para que serve |
+| :--- | :--- |
+| **Lista do dia** | Os atendimentos do dia, o que o sistema fará em cada um e a situação de cada guia. |
+| **Problemas** | O que precisa de uma pessoa, com o motivo. |
+| **Histórico** | Cada execução: quem iniciou, quando, quantas autorizadas e quantos problemas. |
+| **Perguntas** | O que o sistema ainda precisa saber da equipe (códigos, CIDs, cadastros, guias em análise...). Cada pessoa responde do seu jeito; a resposta fica com o nome e a data e só vira regra depois de conferida por quem cuida do sistema. |
+| **Guias no sistema** | Todas as guias que a automação já pediu para o dia escolhido e como estão agora. |
+
 ## Os botões
 
 | Botão | O que faz |
