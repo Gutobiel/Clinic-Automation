@@ -266,6 +266,14 @@ async def saved_pdf(page: Any, plan: OrderPlan, signed_on: date, folder: Path) -
     return None
 
 
+def useful_codes(rows: list[tuple[str, str]], router: PortalRouter, plan: OrderPlan) -> list[tuple[str, str]]:
+    """Os códigos de "Códigos e Guia" que servem ao pedido: o da consulta não serve para exame nem para terapia."""
+    return [
+        (code, name) for code, name in rows
+        if code not in router.consult_codes | router.separate_codes and (plan.relatorio or not name.upper().startswith("CONSULTA"))
+    ]
+
+
 async def order_codes(page: Any, router: PortalRouter, plan: OrderPlan) -> list[str]:
     """Códigos do pedido: o que a regra já traz ou os de "Códigos e Guia". O da consulta não serve para exame nem para terapia."""
     if plan.codigos:
@@ -275,10 +283,7 @@ async def order_codes(page: Any, router: PortalRouter, plan: OrderPlan) -> list[
     except (OrderPreparationError, PlaywrightError) as exc:
         print(f"  Não consegui ler os códigos no iGUT ({str(exc).splitlines()[0]}).")
         return []
-    useful = [
-        (code, name) for code, name in rows
-        if code not in router.consult_codes | router.separate_codes and (plan.relatorio or not name.upper().startswith("CONSULTA"))
-    ]
+    useful = useful_codes(rows, router, plan)
     if useful:
         print("  Códigos no iGUT: " + "; ".join(f"{code} {name}" for code, name in useful))
     else:
@@ -699,7 +704,8 @@ async def authorize(
                 except (OrderPreparationError, PlaywrightError) as exc:
                     note(plan, "pessoa", f"Não pedi a guia: {why(exc)}")
                     continue
-                if any(known.values()):  # a equipe às vezes lança só as datas: também é guia que já existe
+                # A equipe às vezes lança só as datas: também é guia que já existe. A carteirinha sozinha não é guia.
+                if any(known.get(k) for k in ("numero", "senha", "autorizada_em", "validade")):
                     what = f"a guia nº {known['numero']}" if known["numero"] else "uma guia sem número"
                     dates = ", ".join(f"{label} {known[k]}" for k, label in (("autorizada_em", "autorizada em"), ("validade", "validade")) if known[k])
                     late = ""
@@ -795,14 +801,25 @@ async def simulate(
                     continue
             todo: list[str] = []
             if plan.decisao == PREPARAR:
-                codes = plan.codigos or [code for code, _ in await records.codes(str(a["appointment_id"]))]
+                # A mesma escolha da autorização (order_codes): o código da consulta não serve para exame nem terapia.
+                rows = [] if plan.codigos else await records.codes(str(a["appointment_id"]), linked=plan.guia == "exame")
+                codes = plan.codigos or list(dict.fromkeys(code for code, _ in useful_codes(rows, router, plan)))
                 if not codes:
-                    put("PARA UMA PESSOA", f"{plan.resumo()}: sem o código do exame em Códigos, no iGUT.")
+                    so_consulta = [f"{code} ({name})" for code, name in rows]
+                    put("PARA UMA PESSOA", f"{plan.resumo()}: sem o código do exame em Códigos, no iGUT."
+                        + (f" Lá só está {', '.join(so_consulta)}, que é de consulta e não serve para esta guia." if so_consulta else ""))
                     continue
                 if len(codes) > route.max_items_per_guide:
                     put("PARA UMA PESSOA", f"São {len(codes)} códigos, e {route.display_name} aceita até {route.max_items_per_guide} por guia.")
                     continue
-                made = await records.orders(plan, date.today() - timedelta(days=ORDER_MAX_AGE_DAYS))
+                # A mesma checagem da lista aprovada (use_existing, sozinho): o PDF assinado tem de ser deste pedido,
+                # sem dúvida. Ter um relatório qualquer no prontuário não basta (caso real: 04/01/2027, nutrição).
+                made = {"pdf", "pedido"} & load_done().get(plan.chave, {}).keys()
+                if not made:
+                    async for _order, check, _pdf in signed_orders(page, settings, plan):
+                        if not check.duvidas:
+                            made = True
+                            break
                 todo.append("usa o pedido que já existe" if made else f"faz o pedido ({plan.resumo()}, CID {', '.join(plan.cids)})")
                 todo.append(f"pede a guia com o código {', '.join(codes)}")
             else:
