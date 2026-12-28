@@ -100,3 +100,45 @@ def test_runner_enrich_doctor_uses_default_cbo_when_missing() -> None:
     crm2, cbo2, spec2 = orch._enrich_doctor("DR DESCONHECIDO")
     assert cbo2 == "225250"
     assert crm2 == ""
+
+
+@pytest.mark.asyncio
+async def test_pdf_da_guia_conferido_no_atendimento_e_sem_repetir(tmp_path) -> None:
+    """Caso real (28/12/2026): o iGUT responde "1" ao envio, mas só a lista do atendimento prova que o PDF ficou lá.
+    Se o PDF desta guia já está no atendimento (outra tentativa), não envia de novo."""
+    from types import SimpleNamespace
+
+    from core.connectors import igut_web
+
+    pdf = tmp_path / "guia.pdf"
+    pdf.write_bytes(b"%PDF-1.4 guia")
+    for files_before, keeps, sends, conferido, erro in (
+        ([], True, 1, True, False),                                   # envia e aparece
+        (["AUT CONSULTA DOCUMENTOS Guia 55 autorizada automaticamente"], True, 0, True, False),  # já estava: não repete
+        ([], False, 1, False, True),                                  # o iGUT diz "1", mas não aparece
+        (["AUT CONSULTA DOCUMENTOS Guia 555 autorizada automaticamente"], True, 1, True, False),  # 555 não é a guia 55
+    ):
+        files, posts = list(files_before), []
+
+        class Page:
+            async def evaluate(self, script, *_):
+                assert script is igut_web._PDF_ROWS
+                return list(files)
+
+        class Request:
+            async def post(self, url, *, multipart, timeout):
+                posts.append(multipart["prontuariopdfObs"])
+                if keeps:
+                    files.append(f"{multipart['prontuariopdfNome']} {multipart['prontuariopdfObs']}")
+
+                async def text() -> str:
+                    return "1"
+                return SimpleNamespace(ok=True, status=200, text=text)
+
+        s = IgutWebScraper(base_url="https://igut.exemplo", dry_run=False)
+        s._page, s._context = Page(), SimpleNamespace(request=Request())
+        result = {"pdf_uploaded": False, "errors": []}
+        await s._send_pdf(result, patient_id="2", appt_id_str="777", guide_number="55", pdf_local_path=str(pdf),
+                          doctor_name="DRA TESTE", appointment_type="Consulta", appointment_date_ddmm="04/01")
+        assert len(posts) == sends and result["pdf_uploaded"], (files_before, posts, result)
+        assert result.get("pdf_conferido") is conferido and bool(result["errors"]) is erro, result

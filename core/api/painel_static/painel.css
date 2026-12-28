@@ -21,14 +21,17 @@ input, select, textarea { font: inherit; border: 1px solid rgba(255, 255, 255, .
 input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--lima-2); outline-offset: 1px; }
 
 /* Fundo: degradê verde e limão e um quadriculado bem leve. Tudo parado: o vidro desfoca uma imagem fixa. */
+/* Manchas de cor bem marcadas atrás dos blocos: é o que o vidro transparente deixa ver, desfocado. */
 .fundo { position: fixed; inset: 0; z-index: -1; overflow: hidden;
   background:
-    radial-gradient(60% 55% at 8% 0%, #e6ff6a 0%, transparent 60%),
-    radial-gradient(50% 50% at 100% 18%, #7fe0a6 0%, transparent 62%),
-    radial-gradient(55% 60% at 70% 100%, #c9f27a 0%, transparent 60%),
-    radial-gradient(45% 50% at 0% 85%, #8fd9c9 0%, transparent 60%),
-    radial-gradient(35% 35% at 45% 45%, #ffffff 0%, transparent 70%),
-    linear-gradient(160deg, #eef6e6 0%, #dcebdc 55%, #e8f2dc 100%); }
+    radial-gradient(26% 34% at 10% 6%, rgba(214, 255, 31, .42) 0%, rgba(214, 255, 31, 0) 72%),
+    radial-gradient(24% 32% at 90% 10%, rgba(52, 208, 127, .32) 0%, rgba(52, 208, 127, 0) 72%),
+    radial-gradient(22% 30% at 52% 30%, rgba(242, 255, 138, .4) 0%, rgba(242, 255, 138, 0) 72%),
+    radial-gradient(28% 36% at 76% 64%, rgba(168, 238, 42, .3) 0%, rgba(168, 238, 42, 0) 72%),
+    radial-gradient(26% 34% at 20% 70%, rgba(79, 214, 182, .3) 0%, rgba(79, 214, 182, 0) 72%),
+    radial-gradient(22% 28% at 48% 96%, rgba(196, 247, 74, .28) 0%, rgba(196, 247, 74, 0) 72%),
+    radial-gradient(24% 30% at 98% 94%, rgba(34, 184, 102, .26) 0%, rgba(34, 184, 102, 0) 72%),
+    linear-gradient(160deg, #f3f6ef 0%, #eaf0e7 55%, #f1f4ea 100%); }
 .fundo .grade { position: absolute; inset: 0;
   background-image: linear-gradient(rgba(20, 60, 30, .032) 1px, transparent 1px), linear-gradient(90deg, rgba(20, 60, 30, .032) 1px, transparent 1px);
   background-size: 64px 64px;
@@ -40,16 +43,16 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
    faixa de brilho no alto e um risco de luz na diagonal, borda de luz (branca no alto à esquerda, limão embaixo
    à direita), reflexo que segue o mouse e desfoque com saturação. Só degradês: não pesa no computador. */
 .vidro {
-  --vidro-fundo: linear-gradient(160deg, rgba(255, 255, 255, .8), rgba(255, 255, 255, .46) 55%, rgba(237, 255, 140, .38));
-  --vidro-lustro: linear-gradient(180deg, rgba(255, 255, 255, .95), rgba(255, 255, 255, .28) 55%, rgba(255, 255, 255, 0));
-  --vidro-risco: linear-gradient(112deg, transparent 22%, rgba(255, 255, 255, .5) 30%, rgba(255, 255, 255, .12) 36%, transparent 44%);
-  --vidro-borda: linear-gradient(140deg, #fff, rgba(255, 255, 255, .75) 28%, rgba(255, 255, 255, .25) 58%, rgba(195, 240, 0, .95));
-  --vidro-brilho: rgba(255, 255, 255, .95);
-  --vidro-sombra: inset 0 1px 0 #fff, inset 0 -1px 0 rgba(255, 255, 255, .7), inset 0 0 22px rgba(255, 255, 255, .35),
-    0 26px 60px -26px rgba(40, 60, 0, .34), 0 2px 6px rgba(0, 0, 0, .05);
+  --vidro-fundo: linear-gradient(155deg, rgba(255, 255, 255, .46) 0%, rgba(255, 255, 255, .18) 48%, rgba(255, 255, 255, .1) 100%);
+  --vidro-lustro: linear-gradient(180deg, rgba(255, 255, 255, .6), rgba(255, 255, 255, 0));
+  --vidro-risco: linear-gradient(112deg, transparent 18%, rgba(255, 255, 255, .42) 27%, rgba(255, 255, 255, .08) 33%, transparent 41%);
+  --vidro-borda: linear-gradient(140deg, #fff, rgba(255, 255, 255, .8) 22%, rgba(255, 255, 255, .18) 55%, rgba(255, 255, 255, .5) 80%, rgba(205, 255, 0, .95));
+  --vidro-brilho: rgba(255, 255, 255, .75);
+  --vidro-sombra: inset 0 1px 0 rgba(255, 255, 255, .95), inset 1px 0 0 rgba(255, 255, 255, .5), inset 0 -1px 0 rgba(255, 255, 255, .35),
+    inset 0 0 30px rgba(255, 255, 255, .22), 0 24px 50px -24px rgba(30, 70, 10, .35), 0 2px 6px rgba(0, 0, 0, .04);
   position: relative; isolation: isolate; border-radius: var(--raio);
-  background: var(--vidro-lustro) top / 100% 64px no-repeat, var(--vidro-risco), var(--vidro-fundo); box-shadow: var(--vidro-sombra);
-  -webkit-backdrop-filter: blur(24px) saturate(1.9) brightness(1.08); backdrop-filter: blur(24px) saturate(1.9) brightness(1.08);
+  background: var(--vidro-lustro) top / 100% 44px no-repeat, var(--vidro-risco), var(--vidro-fundo); box-shadow: var(--vidro-sombra);
+  -webkit-backdrop-filter: blur(16px) saturate(1.8); backdrop-filter: blur(16px) saturate(1.8);
 }
 .vidro::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit; padding: 1.75px;
   background: var(--vidro-borda);

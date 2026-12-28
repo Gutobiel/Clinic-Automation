@@ -836,11 +836,16 @@ async def simulate(
                 # A mesma checagem da lista aprovada (use_existing, sozinho): o PDF assinado tem de ser deste pedido,
                 # sem dúvida. Ter um relatório qualquer no prontuário não basta (caso real: 04/01/2027, nutrição).
                 made = {"pdf", "pedido"} & load_done().get(plan.chave, {}).keys()
+                unsure = ""
                 if not made:
-                    async for _order, check, _pdf in signed_orders(page, settings, plan):
+                    async for order, check, _pdf in signed_orders(page, settings, plan):
                         if not check.duvidas:
                             made = True
                             break
+                        unsure = unsure or f"Já há um pedido de {order.data:%d/%m/%Y} parecido, mas com dúvida: {' '.join(check.duvidas)}"
+                if not made and unsure:  # a lista aprovada também para aqui: nem usa nem faz outro por cima
+                    put("PARA UMA PESSOA", unsure)
+                    continue
                 todo.append("usa o pedido que já existe" if made else f"faz o pedido ({plan.resumo()}, CID {', '.join(plan.cids)})")
                 todo.append(f"pede a guia com o código {', '.join(codes)}")
             else:

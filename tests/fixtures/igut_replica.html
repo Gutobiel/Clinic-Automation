@@ -44,7 +44,7 @@ i{display:inline-block;width:12px;height:12px;background:#aaa} .colunas{display:
 <div id="rel" class="colunas" hidden><div><button>Visualizar todos</button><p>Relatório Médico</p><div id="hrel"></div></div>
 <div><iframe class="cke_wysiwyg_frame" srcdoc="<body contenteditable><p><br></p></body>"></iframe>
 <br><input id="novomodelo" placeholder="Dê um nome e torne este relatório um novo modelo"><p><b>Modelo Escolhido: <span id="escolhido"></span></b></p><label>Impressão Horizontal? <input type="checkbox"></label></div>
-<div><select><option>Selecione a Categoria</option></select><br><input placeholder="Filtre e escolha um modelo" oninput="setTimeout(() => modelos(this.value), 200)"><ul id="m"></ul></div></div></div>
+<div><select placeholder="Filtre e escolha uma categoria"><option>Selecione a Categoria</option></select><br><input placeholder="Filtre e escolha um modelo" oninput="setTimeout(() => modelos(this.value), 200)"><ul id="m"></ul></div></div></div>
 
 <script>
 const Q = new URLSearchParams(location.search), liga = k => Q.has(k), el = id => document.getElementById(id);
@@ -96,8 +96,9 @@ function enviar() { if (uni.selectedOptions[0].text !== 'Unidade Asa Norte') win
 function consulta() { sessionStorage.aberta = 1; const p = liga('outra') ? PACIENTES[0] : atual; cnome.textContent = p[0]; cpront.textContent = p[2]; ccpf.textContent = p[1];
  cconv.textContent = Q.get('convconsulta') || CONV; novo(econv, 'option', Q.get('convexame') || CONV);
  dt.textContent = liga('antiga') ? '1/1/2020' : `${hoje.getDate()}/${hoje.getMonth()+1}/${hoje.getFullYear()}`;
- historico(hex, ['07/08/2020'].concat(liga('jatem') ? [HOJE] : [])); historico(hrel, ['13/08/2020']); tela('cons'); aba('pront'); }
-const historico = (pai, datas) => datas.forEach(d => { const x = novo(pai, 'div', ''); novo(x, 'a', d); novo(x, 'button', '▾'); });
+ historico(hex, ['07/08/2020'].concat(liga('jatem') ? [HOJE] : [])); historico(hrel, ['13/08/2020'], 'Pedido nutri'); tela('cons'); aba('pront'); }
+// Como no iGUT: o histórico do relatório mostra o nome do modelo salvo antes, igual ao nome na lista de modelos.
+const historico = (pai, datas, modelo) => datas.forEach(d => { const x = novo(pai, 'div', ''); if (modelo) novo(x, 'div', modelo); novo(x, 'a', d); novo(x, 'button', '▾'); });
 function aba(id) { ['pront','ex','rel'].forEach(x => el(x).hidden = x !== id); el('salvar').textContent = {pront:'Salvo automaticamente',ex:'Salvar Exames',rel:'Salvar Relatorio Medico'}[id]; }
 // Salvar e finalizar fazem o que o código da tela do iGUT faz, lido em 24/12/2026. Fora de um servidor, só o histórico muda.
 const manda = (url, corpo) => location.protocol === 'http:' ? fetch(url, {method: 'POST', body: new URLSearchParams(corpo)}) : new Promise(() => {});

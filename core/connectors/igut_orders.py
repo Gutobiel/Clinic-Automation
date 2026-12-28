@@ -699,6 +699,18 @@ class IgutOrderAssistant:
         chosen = re.search(r"Modelo Escolhido:[^\S\n]*(.*)", await self._text())
         return (await self._editor().inner_text()).replace("\u200b", "").strip(), chosen.group(1).strip() if chosen else ""
 
+    async def _models_near(self, search: Any, name: str) -> Any:
+        """O menor bloco em volta do filtro de modelos que já mostra o modelo `name`; None se ainda não mostra."""
+        handle = await search.evaluate_handle(
+            "(input, name) => {" + _JS + """
+                for (let n = input.parentElement; n && n !== document.body; n = n.parentElement)
+                    if ([...n.querySelectorAll('a, li, span, td, div')].some(e => norm(e.textContent) === name && seen(e))) return n;
+                return null;
+            }""",
+            _alnum(name),
+        )
+        return handle.as_element()
+
     async def _fill_report(self, plan: OrderPlan) -> dict[str, Any]:
         page, item = self.page, plan.relatorio
         assert item is not None
@@ -716,11 +728,17 @@ class IgutOrderAssistant:
             raise OrderPreparationError("Já existe um relatório começado nesta consulta. Confira antes.")
         before = await self.orders_today()
 
-        search = await self._visible(page.get_by_placeholder(re.compile("Filtre e escolha", re.I)), "filtro de modelos")
+        # No iGUT real há também "Filtre e escolha uma categoria" (uma lista), logo antes: o filtro é o do modelo.
+        search = await self._visible(page.get_by_placeholder(re.compile(r"Filtre e escolha um modelo", re.I)), "filtro de modelos")
         await search.fill("")
         await search.press_sequentially(item.filtro, delay=30)
         await asyncio.sleep(0.6)  # a lista filtra enquanto digita
-        model = await self._find_text(item.modelo, f"modelo {item.modelo}", first=item.repetido_igual)
+        # Só na lista de modelos, junto do filtro: o histórico à esquerda mostra o nome do relatório salvo antes
+        # ("Pedido nutri"), e clicar nele não carrega modelo nenhum (caso real, 28/12/2026).
+        models = await self._poll(lambda: self._models_near(search, item.modelo))
+        if not models:
+            raise OrderPreparationError(f"Não encontrei o modelo '{item.modelo}' na lista de modelos.")
+        model = await self._find_text(item.modelo, f"modelo {item.modelo}", inside=models, first=item.repetido_igual)
         await self._click(model, f"modelo {item.modelo}")
         await self._poll(written)
         await self._loaded()

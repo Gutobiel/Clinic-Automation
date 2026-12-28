@@ -92,6 +92,15 @@ DEFAULT_CBO = "225250"
 SEPARATE_GUIDE_NOTE = "Falta lançar no iGUT: em Códigos e Guia, na aba da guia de {guia}, o número {numero}. O sistema ainda não faz isso sozinho."
 
 
+# Linhas da lista "Arquivos e Imagens" de um atendimento, como o próprio iGUT pede (por XHR). null se caiu no login.
+_PDF_ROWS = r"""async path => {
+    const answer = await fetch(path, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+    const html = await answer.text();
+    if (!answer.ok || answer.url.includes('/usuarios/login') || html.includes('Entrar no Sistema')) return null;
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    return [...page.querySelectorAll('tr')].map(r => r.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}"""
+
 class IgutWebScraper:
     """Integração Playwright com o iGUT Web para leitura e fechamento de guias."""
 
@@ -514,12 +523,36 @@ class IgutWebScraper:
             raise RuntimeError(f"Aviso do iGUT que o programa não sabe responder: {odd[0]}")
         return bool(answered)
 
+    async def _guide_pdf_in_appointment(self, appt_id_str: str, guide_number: str) -> bool | None:
+        """O atendimento já tem o PDF desta guia em "Arquivos e Imagens"? None quando o iGUT não mostrou a lista.
+
+        Procura pela observação que o próprio sistema escreve ("Guia N autorizada automaticamente").
+        """
+        if not guide_number:
+            return None
+        try:
+            rows = await self._page.evaluate(_PDF_ROWS, f"/consultas/dadosconsulta/{appt_id_str}/PRONTUARIOPDF")
+        except Exception as exc:
+            logger.warning("iGUT: não consegui ler os arquivos do atendimento %s: %s", appt_id_str, exc)
+            return None
+        if not isinstance(rows, list):
+            return None
+        wanted = re.compile(rf"\bGUIA {re.escape(str(guide_number).strip())}\b", re.I)
+        return any(wanted.search(str(row)) for row in rows)
+
     async def _send_pdf(
         self, result: dict[str, Any], *, patient_id: str, appt_id_str: str, guide_number: str, pdf_local_path: str | None,
         doctor_name: str, appointment_type: str, appointment_date_ddmm: str, procedure_codes: list[str] | None = None,
     ) -> None:
-        """Envia o PDF autorizado para "Arquivos e Imagens" da paciente."""
+        """Envia o PDF autorizado para "Arquivos e Imagens" da paciente e confere que ele apareceu no atendimento.
+
+        Se o PDF desta guia já está lá (outra tentativa), não envia de novo.
+        """
         if pdf_local_path and Path(pdf_local_path).exists():
+            if await self._guide_pdf_in_appointment(appt_id_str, guide_number):
+                result["pdf_uploaded"] = result["pdf_conferido"] = True
+                logger.info("iGUT: o PDF da guia %s já estava no atendimento %s; não enviei de novo.", guide_number, appt_id_str)
+                return
             if not patient_id:
                 msg = f"paciente_id não encontrado para enviar PDF (appt {appt_id_str})."
                 logger.warning(msg)
@@ -560,6 +593,16 @@ class IgutWebScraper:
                             patient_id,
                             appt_id_str,
                         )
+                        # O "1" é só a resposta do envio: confere que o arquivo aparece no atendimento.
+                        seen = await self._guide_pdf_in_appointment(appt_id_str, guide_number)
+                        result["pdf_conferido"] = seen
+                        if seen is False:
+                            result["errors"].append(
+                                f"O iGUT disse que guardou o PDF da guia {guide_number}, mas ele não aparece em "
+                                f"'Arquivos e Imagens' do atendimento {appt_id_str}. Confira antes de enviar de novo."
+                            )
+                        elif seen is None:
+                            logger.warning("iGUT: não consegui conferir o PDF da guia %s no atendimento %s.", guide_number, appt_id_str)
                     else:
                         msg = f"Upload PDF iGUT retornou status={resp.status} body={body_text[:120]!r}"
                         logger.warning(msg)

@@ -39,6 +39,7 @@ from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_order_pdf import check_order_pdf, newest_pdf
 from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, OrderSavedError, same_doctor
 from core.connectors.igut_records import IgutRecords
+from core.connectors import igut_web
 from core.connectors.igut_web import IgutWebScraper
 from core.domain.medical_order_catalog import PREPARAR, PULAR, MedicalOrderCatalog, order_file_name, order_file_owner
 from core.domain.medical_order_policy import normalize_text
@@ -865,10 +866,14 @@ async def test_fechar_a_guia_separada_nao_mexe_na_da_consulta(settings, tmp_path
     pdf, scripts, sent = tmp_path / "guia.pdf", [], []
     pdf.write_bytes(order_pdf())
 
+    files: list[str] = []  # "Arquivos e Imagens" do atendimento
+
     class Page:
         url = "https://igut.exemplo/"
 
         async def evaluate(self, script, *_):
+            if script is igut_web._PDF_ROWS:
+                return list(files)
             scripts.append(script)
             return {"ok": True, "pid": "2"}
 
@@ -878,6 +883,7 @@ async def test_fechar_a_guia_separada_nao_mexe_na_da_consulta(settings, tmp_path
                 return "1"
 
             sent.append((url.rsplit("/", 1)[1], multipart["prontuariopdfNome"].split(" DR")[0][:11], multipart["prontuariopdfConsultaid"]))
+            files.append(f"{multipart['prontuariopdfNome']} DOCUMENTOS {multipart['prontuariopdfObs']}")
             return SimpleNamespace(ok=True, status=200, text=text)
 
     class Scraper(IgutWebScraper):
@@ -895,7 +901,7 @@ async def test_fechar_a_guia_separada_nao_mexe_na_da_consulta(settings, tmp_path
     )
     authorized = PortalExecutionResult(final_status="AUTHORIZED", guide_number="55", pdf_local_path=str(pdf))
     result = await orch.igut_close_guide(guide, authorized, dry_run=False)
-    assert sent == [("2", "AUT TRIAGEM", "777")] and result["pdf_uploaded"]
+    assert sent == [("2", "AUT TRIAGEM", "777")] and result["pdf_uploaded"] and result["pdf_conferido"]
     # Só abriu o agendamento para achar a paciente: nem o status nem os códigos da consulta mudaram.
     assert len(scripts) == 2 and not result["status_changed"] and not result["codigos_guia_filled"] and result["success"] is False
     assert "na aba da guia de triagem, o número 55" in result["errors"][0]
@@ -2155,3 +2161,45 @@ async def test_bateria_de_24_atendimentos_seguidos_sem_misturar(drive, settings,
     again = [call["cpf"] for name, call in asked if name in ("com pedido", "consulta")]
     assert again == [people[23]["cpf"]]  # só a que nunca chegou ao convênio
     assert {"13300020", "13300021"} <= {call["number"] for name, call in asked if name == "acompanha"}
+
+
+def test_pedido_da_mesma_terapia_com_outro_cid_nao_vira_um_segundo_pedido(tmp_path) -> None:
+    """Caso real (28/12/2026): a paciente da nutrição de 05/01 já tinha um pedido de 22/12, de outra médica, com
+    CID Z01.4, bioimpedância e antropometria. Antes, por não ter o CID E63.9, o programa o ignorava sem avisar
+    e fazia outro pedido por cima. Agora ele é "parecido", com dúvida: na lista aprovada, vai para uma pessoa."""
+    plan = pedido("Consulta", professional={"name": MARCONDES, "specialty": "Nutrição"})
+    assert plan.relatorio and plan.cids == ["E63.9"]
+    pdf = tmp_path / "pedido.pdf"
+    linhas = [
+        "Pedido Médico", "PACIENTE: Paciente Teste Silva", "CPF: 529.982.247-25", "SOLICITO:",
+        "- Acompanhamento Nutricional", "- Avaliação da Composição Corporal por Bioimpedância", "CID: 10-Z014",
+        f"Brasília, {HOJE:%d/%m/%Y}",
+    ]
+    pdf.write_bytes(order_pdf(linhas, signer="MANUELLA ARAUJO COUTO"))
+    check = check_order_pdf(pdf, plan, HOJE, other_doctor="OUTRA PROFISSIONAL")
+    assert not check.recusado and check.parecido and check.assinado
+    assert any("E63.9" in d for d in check.duvidas) and any("MANUELLA" in d for d in check.duvidas)
+    # Outra terapia (fono) ou um relatório que só cita nutrição, sem pedir nada, não contam.
+    for outras in (["Pedido Médico", *linhas[1:4], "- Sessão de fonoaudiologia", *linhas[6:]],
+                   ["Relatório Médico", *linhas[1:3], "Orientação nutricional dada na consulta.", *linhas[6:]]):
+        pdf.write_bytes(order_pdf(outras, signer="MANUELLA ARAUJO COUTO"))
+        assert not check_order_pdf(pdf, plan, HOJE).parecido, outras
+
+
+async def test_simulacao_para_quando_ja_ha_pedido_da_mesma_terapia_com_duvida(tela, settings, igut, monkeypatch) -> None:
+    """Caso real (28/12/2026): nutrição de 05/01 com pedido de 22/12 de outra médica e outro CID. A lista aprovada
+    para ("parecido, mas com dúvida"); a conferência dizia "faz o pedido". Agora diz o mesmo que a lista aprovada."""
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    person = {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}
+    [plan] = EM_USO.orders(horario("Consulta 30 MIN", aid="796", conv="GDF Saúde", esp="Nutricionista"))
+    assert plan.relatorio
+    igut.slots["796"] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+    igut.codes["796"] = [("50000560", "CONSULTA AMBULATORIAL POR NUTRICIONISTA")]
+    antes = HOJE - timedelta(days=6)
+    linhas = [LINHAS[0], LINHAS[1], "SOLICITO:", "- Acompanhamento Nutricional", "CID: 10-Z014", f"Brasília, {antes:%d/%m/%Y}"]
+    igut.save("41", order_pdf(linhas, signer="CAMILA LOPES GUERRA DE OLIVEIRA"), antes, kind="RELATORIOS")
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    out: dict = {}
+    await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
+    assert out[plan.chave][0] == "PARA UMA PESSOA" and "parecido, mas com dúvida" in out[plan.chave][1], out
+    assert igut.sent == [] and igut.finished == 0 and igut.uploads == []

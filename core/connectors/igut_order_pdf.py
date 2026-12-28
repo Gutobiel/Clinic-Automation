@@ -59,6 +59,18 @@ def newest_pdf(folder: Path) -> Path | None:
     return max(found, key=lambda f: f.stat().st_mtime, default=None)
 
 
+# Terapias pedidas pela aba Relatório. Um pedido da mesma terapia que já está no Prontuário, mesmo com outro CID
+# ou de outro médico, conta como parecido: vai para uma pessoa em vez de virar um segundo pedido.
+# Caso real (28/12/2026): pedido de nutrição de 22/12, de outra médica, com CID Z01.4 e bioimpedância.
+_THERAPY_ROOTS = {"NUTRI": "NUTRI", "FONO": "FONO", "FISIO": "FISIOTERAP", "PSICO": "PSICOLOG"}
+_ASKS_FOR = re.compile(r"SOLICIT|PEDIDO|ENCAMINH|INDICAC")
+
+
+def _same_therapy(model: str, body: str) -> bool:
+    roots = [root for key, root in _THERAPY_ROOTS.items() if key in _flat(model)]
+    return bool(roots) and any(root in body for root in roots) and bool(_ASKS_FOR.search(body))
+
+
 def _words(value: str) -> str:
     return " ".join(re.findall(r"[A-Z0-9]+", normalize_text(value)))
 
@@ -163,7 +175,10 @@ def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_docto
         cids = [_flat(c) in body for c in plan.cids]
         if not (any(cids) if plan.relatorio and plan.relatorio.cids_modo == "qualquer" else all(cids)):
             result.duvidas.append(f"Não achei no PDF o CID {', '.join(plan.cids)}.")
-        result.parecido = any(cids) if plan.relatorio else any(_flat(e) in flat for e in exams)
+        if plan.relatorio:
+            result.parecido = any(cids) or _same_therapy(f"{plan.relatorio.modelo} {plan.relatorio.filtro}", body)
+        else:
+            result.parecido = any(_flat(e) in flat for e in exams)
         result.sessoes = find_sessions(" ".join(text.split())) if plan.relatorio else ""
 
     if b"/ByteRange" not in data:
