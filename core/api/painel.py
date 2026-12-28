@@ -153,7 +153,8 @@ class AutomacaoReal:
                         known = await IgutRecords(page).guide(str(plan.appointment["appointment_id"])) if not plan.guia else {}
                     except Exception:
                         known = {}
-                    if not (known or {}).get("numero"):
+                    # já autorizado na agenda (mesmo sem número no iGUT): não faz pedido novo
+                    if not (known or {}).get("numero") and not programa.autorizado_na_agenda(plan.appointment):
                         keep.append(plan)
                 orders = keep + [p for p in plans if p.decisao == PREPARAR and p.chave in renew and "pdf" not in done.get(p.chave, {})]
             if orders and approval:
@@ -515,6 +516,11 @@ class Item(BaseModel):
     chave: str
 
 
+class Resposta(BaseModel):
+    pergunta: str
+    texto: str
+
+
 class Resolucao(BaseModel):
     nota: str = ""
 
@@ -585,6 +591,33 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
     async def dias(de: str, ate: str, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
         """Para o calendário: os dias que têm lista carregada."""
         return {"dias": painel.store.dias(dia_valido(de), dia_valido(ate))}
+
+    def perguntas_da_clinica() -> dict[str, Any]:
+        arquivo = Path(__file__).resolve().parents[2] / "tenants" / painel.settings.tenant_slug / "perguntas_equipe.json"
+        return json.loads(arquivo.read_text(encoding="utf-8")) if arquivo.exists() else {"perguntas": []}
+
+    @rotas.get("/painel/api/perguntas")
+    async def perguntas(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
+        """O que o sistema ainda precisa saber da equipe, com as respostas já dadas (no banco, fora do GitHub)."""
+        dados, respostas = perguntas_da_clinica(), painel.store.respostas()
+        lista = [{**p, "respostas": respostas.get(p["id"], [])} for p in dados.get("perguntas", [])]
+        outros = [{"id": "outro", "tema": "Outros assuntos", "pergunta": "Algo que o sistema precisa saber e não está nesta lista?",
+                   "por_que": "Escreva aqui qualquer regra, exceção ou cuidado que a equipe conhece.", "respostas": respostas.get("outro", [])}]
+        return {"perguntas": lista + outros, "abertas": sum(not p["respostas"] for p in lista)}
+
+    @rotas.post("/painel/api/perguntas/responder")
+    async def responder(dados: Resposta, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
+        texto = " ".join(dados.texto.split())
+        if not texto:
+            raise HTTPException(400, "Escreva a resposta.")
+        if len(texto) > 4000:
+            raise HTTPException(400, "Resposta muito longa: até 4000 letras.")
+        ids = {p["id"] for p in perguntas_da_clinica().get("perguntas", [])} | {"outro"}
+        if dados.pergunta not in ids:
+            raise HTTPException(404, "Pergunta não encontrada.")
+        numero = painel.store.responder(dados.pergunta, texto, quem["nome"], quem["perfil"])
+        painel.store.log(date.today().isoformat(), f"Resposta da equipe ({quem['nome']}) à pergunta {dados.pergunta}.")
+        return {"resposta": numero}
 
     @rotas.get("/painel/api/historico")
     async def historico(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:

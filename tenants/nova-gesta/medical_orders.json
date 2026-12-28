@@ -35,7 +35,9 @@
     "_": "Estado que a equipe marca no agendamento do iGUT (status avulso). Estes vão para uma pessoa: o programa não pede pedido nem guia.",
     "RETORNO": "A agenda marca este atendimento como Retorno: a equipe confirma se precisa de guia nova.",
     "EM ANALISE": "A agenda marca este atendimento como Em Análise: a equipe já pediu a guia ao convênio. Não peço outra.",
-    "CARTEIRINHA VENCIDA": "A agenda marca a carteirinha como vencida: a equipe atualiza a carteirinha antes da guia."
+    "CARTEIRINHA VENCIDA": "A agenda marca a carteirinha como vencida: a equipe atualiza a carteirinha antes da guia.",
+    "AUTORIZACAO NEGADA": "A agenda marca a autorização como negada: a equipe decide o que fazer. Não peço de novo.",
+    "CORTESIA": "A agenda marca este atendimento como cortesia: não há guia de convênio."
   },
   "secundarios": {
     "_": "O iGUT guarda, além do tipo, os tipos secundários do agendamento (ex.: 'Us obstétrica simples | Us Transvaginal'). Eles dizem o exame quando o tipo é genérico. Os genéricos abaixo não dizem nada e são ignorados.",

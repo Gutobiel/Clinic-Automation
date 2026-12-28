@@ -266,6 +266,20 @@ async def saved_pdf(page: Any, plan: OrderPlan, signed_on: date, folder: Path) -
     return None
 
 
+SEM_GUIA_NO_IGUT = ("A agenda diz Autorizado, mas não há guia em Códigos e Guia no iGUT. Não pedi outra nem fiz pedido: "
+                    "a equipe confere se já autorizou por outro caminho.")
+
+
+def autorizado_na_agenda(appt: dict[str, Any]) -> bool:
+    """A equipe marcou o atendimento como Autorizado na agenda (status avulso do iGUT)."""
+    return " ".join(normalize_text(appt.get("status_avulso")).split()) == "AUTORIZADO"
+
+
+def tem_guia(known: dict[str, Any]) -> bool:
+    """Há guia em Códigos e Guia: número, senha ou datas. A carteirinha sozinha não é guia."""
+    return any(known.get(k) for k in ("numero", "senha", "autorizada_em", "validade"))
+
+
 def useful_codes(rows: list[tuple[str, str]], router: PortalRouter, plan: OrderPlan) -> list[tuple[str, str]]:
     """Os códigos de "Códigos e Guia" que servem ao pedido: o da consulta não serve para exame nem para terapia."""
     return [
@@ -705,7 +719,7 @@ async def authorize(
                     note(plan, "pessoa", f"Não pedi a guia: {why(exc)}")
                     continue
                 # A equipe às vezes lança só as datas: também é guia que já existe. A carteirinha sozinha não é guia.
-                if any(known.get(k) for k in ("numero", "senha", "autorizada_em", "validade")):
+                if tem_guia(known):
                     what = f"a guia nº {known['numero']}" if known["numero"] else "uma guia sem número"
                     dates = ", ".join(f"{label} {known[k]}" for k, label in (("autorizada_em", "autorizada em"), ("validade", "validade")) if known[k])
                     late = ""
@@ -739,6 +753,10 @@ async def authorize(
                         note(plan, situacao, f"O iGUT já tem {what} neste atendimento{f' ({dates})' if dates else ''}. Não pedi outra.{late}", known["numero"])
                         continue
                     print(f"  A guia que estava no iGUT é velha ({dates}). Como foi confirmado, peço uma nova.")
+                elif autorizado_na_agenda(a):
+                    # Caso real (auditoria de 28/12/2026): "Autorizado" na agenda sem número no iGUT. Pedir de novo duplicaria.
+                    note(plan, "pessoa", SEM_GUIA_NO_IGUT)
+                    continue
             [made] = await orch.process_jobs([job.id], headless_override=not visible)  # um erro aqui não para a lista
             number = f"nº {made['guide_number']}" if made["guide_number"] else "ainda sem número"
             guide = str(made.get("guide_number") or "")
@@ -792,7 +810,10 @@ async def simulate(
         try:
             if not plan.guia:
                 known = await records.guide(str(a["appointment_id"]))
-                if known["numero"] or known["autorizada_em"]:
+                if not tem_guia(known) and autorizado_na_agenda(a):
+                    put("PARA UMA PESSOA", SEM_GUIA_NO_IGUT)
+                    continue
+                if tem_guia(known):
                     day = date.fromisoformat(a["date"][:10])
                     valid = known["validade"]
                     old = bool(re.fullmatch(r"\d{2}/\d{2}/\d{4}", valid) and datetime.strptime(valid, "%d/%m/%Y").date() < day)
@@ -1006,7 +1027,7 @@ async def main() -> None:
     maybe = catalog.possible_coletas(appts, incluir_particular=args.incluir_particular) if args.aprovar_lista else []
     todo = waiting + [
         p for p in plans + maybe
-        if p.decisao == PREPARAR and not {"pdf", "pedido"} & done.get(p.chave, {}).keys()
+        if p.decisao == PREPARAR and not {"pdf", "pedido"} & done.get(p.chave, {}).keys() and not autorizado_na_agenda(p.appointment)
     ]
     start = args.preparar or args.aprovar_lista
     if start and todo:

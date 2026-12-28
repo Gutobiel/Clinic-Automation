@@ -319,3 +319,35 @@ def test_autorizado_na_agenda_aparece_ja_ao_carregar(painel) -> None:
     assert all(i["situacao"] != "Autorizada (equipe)" for i in outras)
     assert d["indicadores"]["autorizadas"] == len(ana) and d["indicadores"]["pendentes"] == len(outras)
     assert all(i["especialidade"] for i in d["itens"])
+
+
+def test_perguntas_para_a_equipe(painel) -> None:
+    """A equipe responde no painel; a resposta fica com nome e data, e a pergunta sai das abertas."""
+    cliente, _, _ = painel
+    assert cliente.get("/painel/api/perguntas").status_code == 401
+    entrar(cliente)
+    d = cliente.get("/painel/api/perguntas").json()
+    ids = [p["id"] for p in d["perguntas"]]
+    assert "nutricao-bioimpedancia" in ids and "retorno" in ids and ids[-1] == "outro"
+    assert d["abertas"] == len(ids) - 1
+    assert all(p["pergunta"] and p["por_que"] and p["tema"] for p in d["perguntas"])
+    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "retorno", "texto": "   "}).status_code == 400
+    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "nao-existe", "texto": "x"}).status_code == 404
+    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "retorno", "texto": "Não precisa  de guia."}).status_code == 200
+    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "outro", "texto": "Cuidado com o PROASA."}).status_code == 200
+    d = cliente.get("/painel/api/perguntas").json()
+    retorno = next(p for p in d["perguntas"] if p["id"] == "retorno")
+    assert [(r["texto"], r["por"]) for r in retorno["respostas"]] == [("Não precisa de guia.", "Ana da Recepção")]
+    assert d["abertas"] == len(ids) - 2  # "outro" não conta como pergunta aberta
+
+
+def test_perguntas_nao_tem_dado_de_paciente() -> None:
+    """O arquivo das perguntas vai para o GitHub: só dia, horário, convênio e profissional, nunca paciente."""
+    import json
+    import re
+    from pathlib import Path
+    texto = (Path(__file__).resolve().parents[1] / "tenants" / "nova-gesta" / "perguntas_equipe.json").read_text(encoding="utf-8")
+    json.loads(texto)
+    assert not re.search(r"\d{3}\.?\d{3}\.?\d{3}-?\d{2}", texto)  # CPF
+    assert not re.search(r"\b\d{6}\b", texto)  # número de atendimento do iGUT (os códigos TUSS têm 8 dígitos)
+    assert not re.search(r"\b\d{9,}\b", texto)  # carteirinha ou CPF sem pontos

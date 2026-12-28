@@ -166,17 +166,44 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator("#d-registro")).to_contain_text("NEGADA")
         await page.click("#detalhe button[value=fechar]")
 
+        # O menu fica escondido: aparece pelo botão do topo (ou pela borda esquerda) e some ao escolher.
+        await expect(page.locator("#lado")).to_be_hidden()
+        await page.click("#menu-abrir")
+        await expect(page.locator("#lado")).to_be_visible()
+        await expect(page.locator("#menu-abrir")).to_have_attribute("aria-expanded", "true")
         # Problemas: resolver um, com nota.
         await page.click("button.aba[data-aba=problemas]")
+        await expect(page.locator("#lado")).to_be_hidden()
         primeiro = page.locator("#lista-problemas li", has_text="DORA FICTICIA")
         await primeiro.get_by_role("button", name="Marcar como resolvido").click()
         await page.fill("#r-nota", "convênio avisado")
         await page.click("#form-resolver button[value=ok]")
         await expect(primeiro).to_contain_text("Resolvido por DR. FICTICIO")
 
-        # Histórico com as execuções.
+        # Histórico com as execuções (pela borda esquerda, como quem usa o mouse).
+        await page.mouse.move(2, 400)
+        await expect(page.locator("#lado")).to_be_visible()
         await page.click("button.aba[data-aba=historico]")
         await expect(page.locator("#tabela-historico tbody tr")).to_have_count(2)
         await expect(page.locator("#tabela-historico tbody")).to_contain_text("Parada")
         await expect(page.locator("#tabela-historico tbody")).to_contain_text("Concluída")
+
+        # Perguntas para a equipe: responder uma; ela sai de "Sem resposta" e mostra quem respondeu.
+        await page.click("#menu-abrir")
+        await page.click("button.aba[data-aba=perguntas]")
+        await expect(page.locator("#n-perguntas")).to_be_visible()
+        abertas = int(await page.locator("#q-abertas").inner_text())
+        assert abertas >= 10
+        cartao = page.locator("#lista-perguntas article[data-id=retorno]")
+        await cartao.get_by_role("button", name="Enviar resposta").click()  # vazio: não envia
+        await expect(page.locator("#q-abertas")).to_have_text(str(abertas))
+        await cartao.locator("textarea").fill("Retorno até 30 dias não tem guia nova no GDF.")
+        await cartao.get_by_role("button", name="Enviar resposta").click()
+        await expect(page.locator("#aviso")).to_contain_text("Resposta guardada")
+        await expect(page.locator("#q-abertas")).to_have_text(str(abertas - 1))
+        await expect(page.locator("#lista-perguntas article[data-id=retorno]")).to_have_count(0)  # saiu das abertas
+        await page.click(".filtros-perguntas .chip[data-filtro=respondidas]")
+        respondida = page.locator("#lista-perguntas article[data-id=retorno]")
+        await expect(respondida).to_contain_text("Retorno até 30 dias não tem guia nova no GDF.")
+        await expect(respondida).to_contain_text("DR. FICTICIO")
         await browser.close()

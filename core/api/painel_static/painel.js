@@ -27,14 +27,24 @@ function aviso(texto, erro = false) {
   if (texto) aviso.t = setTimeout(() => (a.hidden = true), erro ? 12000 : 6000);
 }
 
+// Botão: gira enquanto trabalha, pisca verde quando dá certo e treme quando dá erro.
+function marcar(botao, classe, ms) {
+  botao.classList.add(classe);
+  setTimeout(() => botao.classList.remove(classe), ms);
+}
+
 async function acao(botao, fazer, sucesso) {
   botao.disabled = true;
+  botao.classList.add("girando");
   try {
     const r = await fazer();
     if (sucesso) aviso(typeof sucesso === "function" ? sucesso(r) : sucesso);
+    marcar(botao, "deu-certo", 1200);
   } catch (e) {
     aviso(e.message, true);
+    marcar(botao, "tremer", 600);
   } finally {
+    botao.classList.remove("girando");
     await atualizar();
     desenharCalendario();
   }
@@ -82,6 +92,9 @@ function abrir() {
   estado.timer = setInterval(atualizar, 2000);
   atualizar();
   verIgut();
+  carregarPerguntas();
+  clearInterval(estado.timerPerguntas);
+  estado.timerPerguntas = setInterval(carregarPerguntas, 60000);
 }
 
 // ------------------------------------------------------------------ atualização
@@ -177,6 +190,10 @@ function desenharPassos(d, { semConferir, faltam, livre }) {
 }
 
 function desenharIndicadores(i) {
+  // número que mudou dá um pulinho
+  for (const [id, v] of [["i-total", i.total], ["i-autorizadas", i.autorizadas], ["i-analise", i.em_analise], ["i-negadas", i.negadas], ["i-pendentes", i.pendentes], ["i-problemas", i.problemas]]) {
+    if ($(id).textContent !== String(v) && $(id).textContent !== "") marcar($(id).closest(".ind"), "mudou", 700);
+  }
   $("i-total").textContent = i.total; $("i-autorizadas").textContent = i.autorizadas;
   $("i-analise").textContent = i.em_analise; $("i-negadas").textContent = i.negadas;
   $("i-pendentes").textContent = i.pendentes; $("i-problemas").textContent = i.problemas;
@@ -394,9 +411,100 @@ $("form-resolver").addEventListener("submit", (ev) => {
 document.querySelectorAll(".aba").forEach((aba) => aba.addEventListener("click", () => {
   document.querySelectorAll(".aba").forEach((a) => a.classList.toggle("ativa", a === aba));
   estado.aba = aba.dataset.aba;
-  for (const nome of ["lista", "problemas", "historico", "guias"]) $(`aba-${nome}`).hidden = nome !== estado.aba;
+  for (const nome of ["lista", "problemas", "historico", "guias", "perguntas"]) $(`aba-${nome}`).hidden = nome !== estado.aba;
   if (estado.aba === "historico") desenharHistorico();
+  if (estado.aba === "perguntas") carregarPerguntas();
+  menu(false);
 }));
+
+// ------------------------------------------------------------------ menu escondido
+// Fica fora da tela; aparece ao chegar com o mouse na borda esquerda, ao clicar no botão do topo ou com o teclado.
+const lado = $("lado"), videoMarca = $("video-marca");
+function menu(abrir) {
+  if (!abrir && lado.contains(document.activeElement)) document.activeElement.blur();  // senão o foco o mantém aberto
+  document.body.classList.toggle("menu-aberto", abrir);
+  $("menu-abrir").setAttribute("aria-expanded", String(abrir));
+  if (!videoMarca || document.body.classList.contains("leve")) return;
+  if (abrir) videoMarca.play().catch(() => {}); else videoMarca.pause();
+}
+$("menu-abrir").addEventListener("click", (ev) => { ev.stopPropagation(); menu(!document.body.classList.contains("menu-aberto")); });
+document.querySelector(".lado-gatilho").addEventListener("mouseenter", () => menu(true));
+lado.addEventListener("mouseleave", () => { if (!lado.matches(":focus-within")) menu(false); });
+lado.addEventListener("focusin", () => menu(true));
+document.addEventListener("click", (ev) => { if (document.body.classList.contains("menu-aberto") && !lado.contains(ev.target)) menu(false); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") menu(false); });
+
+// ------------------------------------------------------------------ perguntas para a equipe
+
+async function carregarPerguntas() {
+  if ($("app").hidden) return;
+  try { estado.perguntas = await api("perguntas"); } catch { return; }
+  desenharPerguntas();
+}
+
+function desenharPerguntas() {
+  const d = estado.perguntas;
+  if (!d) return;
+  const lista = d.perguntas, respondidas = lista.filter((p) => p.respostas.length && p.id !== "outro").length;
+  $("n-perguntas").textContent = d.abertas;
+  $("n-perguntas").hidden = !d.abertas;
+  $("q-abertas").textContent = d.abertas;
+  $("q-respondidas").textContent = respondidas;
+  const filtro = estado.filtroPerguntas || "abertas";
+  const vistas = lista.filter((p) => filtro === "todas" || p.id === "outro" || (filtro === "abertas" ? !p.respostas.length : p.respostas.length));
+  // não apaga o que a pessoa está escrevendo
+  const rascunhos = Object.fromEntries([...document.querySelectorAll("#lista-perguntas textarea")].map((t) => [t.closest("[data-id]").dataset.id, t.value]));
+  $("lista-perguntas").innerHTML = vistas.map((p) => `
+    <article class="pergunta vidro ${p.respostas.length ? "respondida" : ""}" data-id="${esc(p.id)}">
+      <header><span class="tema">${esc(p.tema)}</span>
+        ${p.id === "outro" ? "" : p.respostas.length ? '<span class="etiqueta ok">Respondida</span>' : '<span class="etiqueta atencao">Esperando resposta</span>'}</header>
+      <h3>${esc(p.pergunta)}</h3>
+      <p class="porque"><b>Por que importa:</b> ${esc(p.por_que)}</p>
+      ${p.exemplos && p.exemplos.length ? `<details><summary>Onde vimos isso na agenda</summary><ul>${p.exemplos.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></details>` : ""}
+      ${p.respostas.map((r) => `<blockquote><p>${esc(r.texto)}</p><footer>${esc(r.por)} · ${dataHora(r.em)}</footer></blockquote>`).join("")}
+      <form class="responder">
+        <textarea rows="2" maxlength="4000" placeholder="${p.respostas.length ? "Acrescentar ou corrigir a resposta…" : "Escreva a resposta da equipe…"}" aria-label="Resposta">${esc(rascunhos[p.id] || "")}</textarea>
+        <button class="botao primario pequeno" type="submit">Enviar resposta</button>
+      </form>
+    </article>`).join("");
+  $("sem-perguntas").hidden = vistas.length > 0;
+}
+
+document.querySelectorAll(".filtros-perguntas .chip").forEach((chip) => chip.addEventListener("click", () => {
+  document.querySelectorAll(".filtros-perguntas .chip").forEach((c) => c.classList.toggle("ativo", c === chip));
+  estado.filtroPerguntas = chip.dataset.filtro;
+  desenharPerguntas();
+}));
+
+$("lista-perguntas").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = ev.target, id = form.closest("[data-id]").dataset.id, campo = form.querySelector("textarea"), botao = form.querySelector("button");
+  if (!campo.value.trim()) { campo.focus(); marcar(campo, "tremer", 600); return; }
+  botao.disabled = true; botao.classList.add("girando");
+  try {
+    await api("perguntas/responder", { pergunta: id, texto: campo.value });
+    campo.value = "";
+    aviso("Resposta guardada. Obrigado!");
+    await carregarPerguntas();
+  } catch (e) {
+    aviso(e.message, true);
+    marcar(botao, "tremer", 600);
+  } finally {
+    botao.disabled = false; botao.classList.remove("girando");
+  }
+});
+
+// ------------------------------------------------------------------ microinterações
+// Onda que nasce de onde a pessoa clicou (botões, abas, dias do calendário).
+document.addEventListener("pointerdown", (ev) => {
+  const alvo = ev.target.closest(".botao, .aba, .chip, .cal-seta, .calendario button, .menu-botao, .ng-redondo");
+  if (!alvo || alvo.disabled || document.body.classList.contains("leve")) return;
+  const r = alvo.getBoundingClientRect(), onda = document.createElement("span"), d = Math.max(r.width, r.height) * 2;
+  onda.className = "onda";
+  Object.assign(onda.style, { width: `${d}px`, height: `${d}px`, left: `${ev.clientX - r.left - d / 2}px`, top: `${ev.clientY - r.top - d / 2}px` });
+  alvo.appendChild(onda);
+  setTimeout(() => onda.remove(), 650);
+});
 
 async function verIgut() {
   const b = $("ver-igut");
@@ -521,72 +629,175 @@ document.addEventListener("pointerout", (ev) => {
   if (c && !c.contains(ev.relatedTarget)) { c.style.removeProperty("--mx"); c.style.removeProperty("--my"); }
 });
 
-// ------------------------------------------------------------------ partículas (seta da Vossi)
-// Leve de propósito: no máximo ~30 quadros por segundo, poucas partículas em computador fraco,
-// para quando a aba fica escondida e fica parada para quem pediu menos movimento no Windows.
+// ------------------------------------------------------------------ partículas: o símbolo da Vossi
+// O desenho é o do site da Vossi (a seta e as 30 estrelas). Os milhares de pontinhos são desenhados UMA vez e
+// guardados como imagem; a cada quadro (até ~30 por segundo) só se desenha essa imagem, as estrelas girando
+// devagar e alguns pontos piscando. Na entrada as partículas voam e montam o símbolo. Em computador fraco ou
+// para quem pediu menos movimento, o símbolo fica parado. Com a aba escondida, nada é desenhado.
 
 const Particulas = (() => {
   const fraco = (navigator.hardwareConcurrency || 4) <= 2 || (navigator.deviceMemory || 4) <= 2;
   if (fraco) document.body.classList.add("leve");
-  const parado = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const N = fraco ? 70 : 150, PASSO = fraco ? 50 : 33;
+  const parado = fraco || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const telas = [...document.querySelectorAll("canvas.particulas")].map((c) => ({ c, w: 0, h: 0, visivel: false, inicio: 0 }));
+  let simbolo = null, mouseX = 0, mouseY = 0, ultimo = 0;
   const aleatorio = (a, b) => a + Math.random() * (b - a);
 
-  function seta() {
-    const c = document.createElement("canvas"), g = c.getContext("2d");
-    c.width = c.height = 120;
-    const p = new Path2D("M57 32 Q54 30 56 34 Q66 47 66 60 Q66 73 56 86 Q54 90 57 88 L93 62 Q96 60 93 58 Z");
-    const pts = [];
-    for (let y = 28; y <= 92; y += 1.3) for (let x = 52; x <= 98; x += 1.3) if (g.isPointInPath(p, x, y)) pts.push([(x - 75) / 30, (y - 60) / 30]);
-    return Array.from({ length: N }, () => pts[Math.floor(Math.random() * pts.length)]);
+  function caixa(d) {
+    const n = (d.match(/-?\d+(\.\d+)?/g) || []).map(Number);
+    const xs = n.filter((_, i) => i % 2 === 0), ys = n.filter((_, i) => i % 2 === 1);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   }
-  const formas = [
-    seta(),
-    Array.from({ length: N }, () => { const a = aleatorio(0, 7), r = Math.sqrt(Math.random()) * 1.25; return [Math.cos(a) * r, Math.sin(a) * r]; }),
-    Array.from({ length: N }, (_, n) => { const a = (n / N) * Math.PI * 2, r = 0.95 + aleatorio(-0.05, 0.05); return [Math.cos(a) * r, Math.sin(a) * r]; }),
-  ];
-  const ordem = [0, 1, 0, 2];
-  const pontos = Array.from({ length: N }, (_, n) => ({
-    x: formas[0][n][0], y: formas[0][n][1], de: formas[0][n], semente: aleatorio(0, 6.28), atraso: aleatorio(0, 0.35),
-    tam: Math.random() < 0.15 ? 3.2 : aleatorio(1.4, 2.4), cor: `rgba(212,255,0,${aleatorio(0.45, 1).toFixed(2)})`,
-  }));
-  const telas = [...document.querySelectorAll("canvas.particulas")];
-  let fase = 0, inicioFase = performance.now(), ultimo = 0;
-  const DURA = 1600, FICA = 3200;
 
-  function ajustar(c) {
-    const r = c.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
-    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    return dpr;
+  // Pontos em coordenadas do símbolo: [x, y, brilho 0..1]. A borda da seta fica mais densa e mais clara.
+  function amostrar(s) {
+    const g = document.createElement("canvas").getContext("2d");
+    const seta = new Path2D(s.seta), [x0, y0, x1, y1] = caixa(s.seta);
+    const alvoSeta = fraco ? 2600 : 6500, e = (y1 - y0) * 0.012;
+    const pontos = [], bordas = [];
+    for (let tent = 0; pontos.length < alvoSeta && tent < alvoSeta * 12; tent++) {
+      const x = aleatorio(x0, x1), y = aleatorio(y0, y1);
+      if (!g.isPointInPath(seta, x, y)) continue;
+      const borda = [[e, 0], [-e, 0], [0, e], [0, -e], [e, e], [-e, -e], [e, -e], [-e, e]].some(([dx, dy]) => !g.isPointInPath(seta, x + dx, y + dy));
+      if (!borda && Math.random() > 0.42) continue;
+      const p = [x, y, borda ? aleatorio(0.85, 1) : aleatorio(0.28, 0.7)];
+      pontos.push(p);
+      if (borda) bordas.push(p);
+    }
+    // cada estrela é o mesmo desenho (de -1 a 1), posto em x, y com raio r, como no site
+    const estrela = new Path2D(s.estrela), estrelas = [];
+    for (const { x: cx, y: cy, r } of s.estrelas) {
+      for (let n = 0, tent = 0; n < (fraco ? 70 : 170) && tent < 5000; tent++) {
+        const u = aleatorio(-1, 1), v = aleatorio(-1, 1);
+        if (!g.isPointInPath(estrela, u, v)) continue;
+        estrelas.push([cx + u * r, cy + v * r, Math.min(1, 0.45 + (1 - Math.hypot(u, v)) * 0.9)]);
+        n++;
+      }
+    }
+    return { box: s.box, centro: [(x0 + x1) / 2, (y0 + y1) / 2], pontos, bordas, estrelas };
+  }
+
+  function pintar(ctx, lista, k, ox, oy, tam) {
+    for (const [x, y, b] of lista) {
+      ctx.globalAlpha = b;
+      const t = tam * (0.75 + b * 0.55);
+      ctx.fillRect(ox + x * k - t / 2, oy + y * k - t / 2, t, t);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Uma camada com brilho: os pontos desfocados por baixo e os pontos nítidos por cima (feito uma vez).
+  function camada(w, h, desenhar) {
+    const nitido = document.createElement("canvas"), final = document.createElement("canvas");
+    nitido.width = final.width = w; nitido.height = final.height = h;
+    const a = nitido.getContext("2d"), b = final.getContext("2d");
+    desenhar(a);
+    b.filter = `blur(${Math.max(3, Math.round(w / 140))}px)`;
+    b.globalAlpha = 0.7;
+    b.drawImage(nitido, 0, 0);
+    b.filter = "none";
+    b.globalAlpha = 1;
+    b.drawImage(nitido, 0, 0);
+    return final;
+  }
+
+  function ajustar(t) {
+    const r = t.c.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+    if (t.w === w && t.h === h && t.seta) return;
+    t.c.width = t.w = w; t.c.height = t.h = h;
+    if (!simbolo) return;
+    const [, , bw, bh] = simbolo.box, k = Math.min(w / bw, h / bh) * 0.92;
+    const [bx, by] = simbolo.box, ox = (w - bw * k) / 2 - bx * k, oy = (h - bh * k) / 2 - by * k;
+    const tam = Math.max(1, Math.min(2.4, k * 4.2)) * dpr;
+    Object.assign(t, { k, ox, oy, tam, dpr });
+    t.seta = camada(w, h, (ctx) => { ctx.fillStyle = "#d4ff00"; pintar(ctx, simbolo.pontos, k, ox, oy, tam); });
+    t.estrelas = camada(w, h, (ctx) => { ctx.fillStyle = "#e4ff5a"; pintar(ctx, simbolo.estrelas, k, ox, oy, Math.max(1, tam * 0.7)); });
+    t.centro = [ox + simbolo.centro[0] * k, oy + simbolo.centro[1] * k];
+    const todos = [...simbolo.pontos.filter(() => Math.random() < 0.18), ...simbolo.estrelas.filter(() => Math.random() < 0.5)];
+    t.voo = parado ? [] : todos.slice(0, 900).map(([x, y]) => {
+      const a = aleatorio(0, Math.PI * 2), d = aleatorio(0.5, 1.1) * Math.max(w, h);
+      return { x0: w / 2 + Math.cos(a) * d, y0: h / 2 + Math.sin(a) * d, x1: ox + x * k, y1: oy + y * k, atraso: aleatorio(0, 0.45) };
+    });
+    t.piscam = [...simbolo.bordas].sort(() => Math.random() - 0.5).slice(0, fraco ? 0 : 120)
+      .map(([x, y]) => ({ x: ox + x * k, y: oy + y * k, fase: aleatorio(0, 6.28), vel: aleatorio(1.2, 3) }));
+  }
+
+  function desenhar(t, agora) {
+    const ctx = t.c.getContext("2d");
+    ctx.clearRect(0, 0, t.w, t.h);
+    if (!t.seta) return;
+    const s = (agora - t.inicio) / 1000;
+    const surgir = parado ? 1 : Math.min(1, Math.max(0, (s - 1.0) / 0.9));
+    const px = mouseX * 8 * t.dpr, py = mouseY * 8 * t.dpr;
+    if (surgir > 0) {
+      // estrelas girando devagar em volta da seta (uma volta a cada 3 minutos), com leve paralaxe
+      ctx.save();
+      ctx.globalAlpha = surgir;
+      ctx.translate(t.centro[0] + px * 1.6, t.centro[1] + py * 1.6);
+      ctx.rotate(parado ? 0 : (s * Math.PI * 2) / 180);
+      ctx.translate(-t.centro[0], -t.centro[1]);
+      ctx.drawImage(t.estrelas, 0, 0);
+      ctx.restore();
+      ctx.globalAlpha = surgir * (parado ? 1 : 0.92 + 0.08 * Math.sin(s * 1.4));
+      ctx.drawImage(t.seta, px, py);
+      ctx.globalAlpha = 1;
+    }
+    if (!parado && s < 2.3) {
+      // a montagem: os pontos voam até o lugar e somem quando a imagem aparece
+      ctx.fillStyle = "#d4ff00";
+      const some = Math.min(1, Math.max(0, (s - 1.6) / 0.7));
+      for (const p of t.voo) {
+        const k = Math.min(1, Math.max(0, (s - p.atraso) / 1.25)), e = 1 - Math.pow(1 - k, 3);
+        ctx.globalAlpha = (1 - some) * (0.35 + 0.65 * k);
+        ctx.fillRect(p.x0 + (p.x1 - p.x0) * e, p.y0 + (p.y1 - p.y0) * e, t.tam, t.tam);
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (!parado && surgir > 0) {
+      ctx.fillStyle = "#f4ffc2";
+      for (const p of t.piscam) {
+        const a = Math.max(0, Math.sin(s * p.vel + p.fase));
+        if (a < 0.55) continue;
+        ctx.globalAlpha = (a - 0.55) * 2.2 * surgir;
+        ctx.fillRect(p.x + px - t.tam, p.y + py - t.tam, t.tam * 2, t.tam * 2);
+      }
+      ctx.globalAlpha = 1;
+    }
   }
 
   function quadro(agora) {
     requestAnimationFrame(quadro);
-    if (agora - ultimo < PASSO) return;
+    if (agora - ultimo < (parado ? 500 : 33)) return;
     ultimo = agora;
-    const visiveis = telas.filter((c) => c.offsetParent !== null);
-    if (!visiveis.length) return;
-    if (!parado && agora - inicioFase > DURA + FICA) {
-      for (const p of pontos) p.de = [p.x, p.y];
-      fase = (fase + 1) % ordem.length; inicioFase = agora;
-    }
-    const alvo = formas[ordem[fase]], t = (agora - inicioFase) / DURA;
-    pontos.forEach((p, n) => {
-      const k = parado ? 1 : Math.min(1, Math.max(0, (t - p.atraso) / (1 - 0.35)));
-      const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-      const balanco = parado ? 0 : 0.018;
-      p.x = p.de[0] + (alvo[n][0] - p.de[0]) * e + Math.sin(agora / 900 + p.semente) * balanco;
-      p.y = p.de[1] + (alvo[n][1] - p.de[1]) * e + Math.cos(agora / 1100 + p.semente) * balanco;
-    });
-    for (const c of visiveis) {
-      const dpr = ajustar(c), g = c.getContext("2d"), esc = Math.min(c.width, c.height) * 0.4, cx = c.width / 2, cy = c.height / 2;
-      g.clearRect(0, 0, c.width, c.height);
-      for (const p of pontos) { g.fillStyle = p.cor; const s = p.tam * dpr; g.fillRect(cx + p.x * esc - s / 2, cy + p.y * esc - s / 2, s, s); }
+    for (const t of telas) {
+      const visivel = t.c.offsetParent !== null;
+      if (visivel && !t.visivel) { t.inicio = agora; t.w = 0; }  // apareceu: monta de novo
+      t.visivel = visivel;
+      if (!visivel) continue;
+      ajustar(t);
+      desenhar(t, agora);
     }
   }
+
+  fetch("/painel/vossi-simbolo.json").then((r) => r.json()).then((s) => {
+    simbolo = amostrar(s);
+    const agora = performance.now();
+    telas.forEach((t) => { t.w = 0; t.inicio = agora; });
+  }).catch(() => {});
+  window.addEventListener("pointermove", (e) => { mouseX = e.clientX / innerWidth - 0.5; mouseY = e.clientY / innerHeight - 0.5; }, { passive: true });
+  window.addEventListener("resize", () => telas.forEach((t) => (t.w = 0)));
   if (telas.length) requestAnimationFrame(quadro);
-  return { telas };
+  return { reiniciar: () => telas.forEach((t) => (t.visivel = false)) };
+})();
+
+// Abertura: o logo da Vossi aparece e se desfaz (uma vez por sessão); depois a seta se monta em partículas.
+(function abertura() {
+  const h = document.documentElement;
+  if (h.classList.contains("sem-abertura")) return;
+  sessionStorage.setItem("vossi-abertura", "1");
+  setTimeout(() => { h.classList.add("abertura-sai"); Particulas.reiniciar(); }, document.body.classList.contains("leve") ? 500 : 1100);
+  setTimeout(() => h.classList.add("sem-abertura"), 2000);
 })();
 
 // Começo: já entrou antes? (o cookie dura 12 horas)

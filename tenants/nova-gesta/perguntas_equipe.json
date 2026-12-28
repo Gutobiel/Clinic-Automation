@@ -1,0 +1,188 @@
+{
+  "_": "Perguntas que o sistema precisa que a equipe responda. Aparecem na aba Perguntas do painel; as respostas ficam no banco (fora do GitHub). Sem nome de paciente aqui: o arquivo vai para o GitHub.",
+  "perguntas": [
+    {
+      "id": "triagem-coleta-consulta",
+      "tema": "Consulta de ginecologia e obstetrícia",
+      "pergunta": "Na consulta de ginecologia ou obstetrícia, vocês sempre marcam também a triagem (oximetria) e a coleta do preventivo como agendamentos separados antes de autorizar? Em todos os convênios ou só em alguns? Tem caso em que não marcam?",
+      "por_que": "Em 28/12 várias consultas do GDF tinham consulta + coleta + oximetria, mas nem todas. Hoje o sistema não acrescenta triagem nem coleta sozinho: só faz o que está marcado na agenda.",
+      "exemplos": [
+        "28/12 08:20, 09:40 e 10:00 (Dra. Márcia, GDF): consulta + coleta + triagem",
+        "04/01 (GDF): consultas ainda só com a consulta marcada"
+      ]
+    },
+    {
+      "id": "nutricao-bioimpedancia",
+      "tema": "Nutrição",
+      "pergunta": "Na guia de nutrição, vocês sempre colocam junto a antropometria (20101090) e a bioimpedância (20101104 e 41301048)? Em toda consulta, só na primeira, ou depende do convênio?",
+      "por_que": "Nas 19 nutrições autorizadas de 20/10 a 24/12, quase todas tinham esses códigos junto com a consulta. Se não souber, o sistema pede só a consulta e a clínica recebe menos.",
+      "exemplos": [
+        "Nutrição do GDF de 05/11, autorizada: 50000560 + 20101090 + 20101104 + 41301048",
+        "04/01 14:30 (GDF): em Códigos só está 50000560"
+      ]
+    },
+    {
+      "id": "codigo-10101012-terapia",
+      "tema": "Códigos",
+      "pergunta": "O código 10101012 (consulta médica) que aparece em algumas consultas de nutrição e psicologia: é o iGUT que coloca sozinho ao agendar? Vocês trocam pelo código certo na hora de autorizar?",
+      "por_que": "Nenhuma guia de nutrição autorizada saiu com 10101012; ele só aparece em atendimentos ainda sem guia. O sistema agora para quando só tem esse código numa terapia.",
+      "exemplos": [
+        "04/01 10:00 (nutrição, GDF)",
+        "26/11 (nutrição, AMIL)",
+        "23/11 (nutrição, PROASA)",
+        "23/10 (psicologia, GDF)"
+      ]
+    },
+    {
+      "id": "retorno",
+      "tema": "Estados da agenda",
+      "pergunta": "Atendimento marcado como \"Retorno\" na agenda precisa de guia nova? Depende do convênio ou do prazo desde a última consulta?",
+      "por_que": "Em 29/12 há dois atendimentos marcados como Retorno. Hoje o sistema não pede guia para eles e deixa para uma pessoa.",
+      "exemplos": [
+        "29/12 12:00 (obstetrícia, GDF): consulta e cardiotocografia como Retorno"
+      ]
+    },
+    {
+      "id": "em-analise",
+      "tema": "Estados da agenda",
+      "pergunta": "Quando vocês marcam \"Em Análise\" na agenda, é porque a guia já foi pedida ao convênio e está esperando resposta? Quem acompanha e marca \"Autorizado\" depois?",
+      "por_que": "Se já foi pedida, o sistema não pode pedir de novo (seria guia duplicada). Hoje ele deixa esses para uma pessoa.",
+      "exemplos": [
+        "29/12: um atendimento Em Análise"
+      ]
+    },
+    {
+      "id": "combo-mais-de-4",
+      "tema": "Exames",
+      "pergunta": "No COMBO de ecografias com mais de 4 códigos, como vocês fazem no GDF, que aceita até 4 por guia? Dividem em duas guias? Quais códigos vão juntos?",
+      "por_que": "O sistema para nesses casos e deixa com a equipe.",
+      "exemplos": [
+        "28/12 09:45 (COMBO, GDF): 5 códigos"
+      ]
+    },
+    {
+      "id": "exames-sem-codigo",
+      "tema": "Exames",
+      "pergunta": "Cardiotocografia anteparto e ecografia obstétrica com doppler no GDF: qual código vocês usam? Em que momento colocam o código em Códigos no iGUT?",
+      "por_que": "Esses exames estavam sem código em Códigos, e o sistema não inventa código: para e espera.",
+      "exemplos": [
+        "05/01 09:00 (GDF): cardiotocografia e obstétrica com doppler sem código",
+        "29/12 12:00 (GDF): cardiotocografia sem código"
+      ]
+    },
+    {
+      "id": "ecografia-generica",
+      "tema": "Exames",
+      "pergunta": "Quando o agendamento diz só \"Ecografia ambulatorial - 15/30 min\", como vocês sabem qual exame é? Fica escrito em algum lugar (observação, anotação, pedido do médico)?",
+      "por_que": "Sem saber o exame, o sistema não faz o pedido nem a guia. Se houver um lugar onde a informação fica, ele pode ler.",
+      "exemplos": [
+        "29/12 08:45, 04/01 09:00, 04/01 16:15, 05/01 14:20 (GDF)"
+      ]
+    },
+    {
+      "id": "consulta-semanal",
+      "tema": "Terapias",
+      "pergunta": "O que é a \"Consulta Semanal\" (agenda da fisioterapia)? Precisa de pedido médico? Qual código vai na guia em cada convênio?",
+      "por_que": "O sistema não reconhece esse tipo e deixa para uma pessoa.",
+      "exemplos": [
+        "28/12 08:30 e 09:30 (fisioterapia, GDF)",
+        "04/01 11:30 e 06/01 15:30 (GDF)"
+      ]
+    },
+    {
+      "id": "procedimento-generico",
+      "tema": "Exames",
+      "pergunta": "Agendamentos com o tipo só \"Procedimento\" (sem dizer qual): o que costumam ser e como vocês decidem o que pedir?",
+      "por_que": "O sistema não sabe o que pedir e deixa para uma pessoa.",
+      "exemplos": [
+        "06/01 10:40 (GDF)"
+      ]
+    },
+    {
+      "id": "carteirinha-vencida",
+      "tema": "Estados da agenda",
+      "pergunta": "Quando a agenda marca \"Carteirinha vencida\", vocês pedem a carteirinha nova à paciente antes de autorizar? O sistema pode avisar a paciente?",
+      "por_que": "O GDF recusa guia com carteirinha vencida. Hoje o sistema para e deixa para uma pessoa.",
+      "exemplos": [
+        "05/01 14:20 (GDF)"
+      ]
+    },
+    {
+      "id": "cadastro-especialidade",
+      "tema": "Cadastro no iGUT",
+      "pergunta": "A Dra. Manuela Lago Miranda e a Thauana Dias dos Santos estão sem especialidade no cadastro do iGUT. Qual é a especialidade de cada uma? Alguém pode corrigir no iGUT?",
+      "por_que": "Sem especialidade, o sistema não sabe que consulta é e deixa para uma pessoa. A Dra. Manuela já é tratada como ginecologista (informado pelo Lucas), mas o certo é corrigir o cadastro.",
+      "exemplos": [
+        "29/12: 16 atendimentos da Dra. Manuela",
+        "26/11 e 03/12: atendimentos da Thauana (consulta, rotina preventivo, triagem)"
+      ]
+    },
+    {
+      "id": "antecedencia-guia",
+      "tema": "Prazo",
+      "pergunta": "Com quantos dias de antecedência vocês pedem a guia ao convênio? É igual em todos os convênios?",
+      "por_que": "Para o sistema pedir as guias sozinho na hora certa: nem tão cedo que vença antes do atendimento, nem tão tarde que falte tempo.",
+      "exemplos": [
+        "Guias do GDF de 29/12 pedidas em 23 e 24/12; uma de 04/01 pedida em 06/11"
+      ]
+    },
+    {
+      "id": "autorizado-sem-guia",
+      "tema": "Estados da agenda",
+      "pergunta": "Alguns atendimentos estão como \"Autorizado\" na agenda, mas sem número de guia em Códigos e Guia. Onde fica a autorização nesses casos? Há convênio que autoriza sem número (só elegibilidade)?",
+      "por_que": "Se não há guia no iGUT, o sistema poderia pedir outra e duplicar. Agora ele para e deixa para uma pessoa.",
+      "exemplos": [
+        "03/12 laboratório (TJDF)",
+        "03/12 consulta (AMIL)",
+        "16/12 rotina ginecológica (Postal Saúde)"
+      ]
+    },
+    {
+      "id": "codigo-consulta-convenio",
+      "tema": "Códigos",
+      "pergunta": "Na consulta, alguns convênios usam código próprio: TST 90050266 e PMDF 10101578, em vez de 10101012. É sempre assim nesses convênios? Há outros com código próprio de consulta?",
+      "por_que": "Quando o sistema for ligado nesses convênios, ele precisa pedir com o código que vocês usam.",
+      "exemplos": [
+        "11/12 duas consultas TST com 90050266",
+        "03/12 consulta PMDF com 10101578",
+        "Plan Assiste: código próprio (o sistema já sabe)"
+      ]
+    },
+    {
+      "id": "rotina-ginecologica",
+      "tema": "Consulta de ginecologia e obstetrícia",
+      "pergunta": "\"Rotina ginecológica\" é a coleta do preventivo? No Postal Saúde, vocês autorizaram com o código da coleta (41301099), não o da consulta.",
+      "por_que": "Hoje o sistema trataria como consulta e pediria 10101012.",
+      "exemplos": [
+        "02/12 rotina ginecológica (Postal Saúde): guia com 41301099"
+      ]
+    },
+    {
+      "id": "rotina-preventivo-oximetria",
+      "tema": "Consulta de ginecologia e obstetrícia",
+      "pergunta": "No BACEN, uma \"Rotina Preventivo\" foi autorizada com o código da oximetria (41401514). Foi engano, ou nesse convênio é assim?",
+      "por_que": "O sistema só reconhece \"Rotina Preventivo\" pelo código da coleta (41301099).",
+      "exemplos": [
+        "26/11 rotina preventivo (BACEN)"
+      ]
+    },
+    {
+      "id": "teleatendimento",
+      "tema": "Terapias",
+      "pergunta": "Teleatendimento (nutrição, por exemplo) precisa de pedido médico e de guia? Com qual código?",
+      "por_que": "O sistema não reconhece \"Teleatendimento\" e deixa para uma pessoa.",
+      "exemplos": [
+        "26/11 teleatendimento de nutrição (AMIL)"
+      ]
+    },
+    {
+      "id": "acompanhamento-obstetrico",
+      "tema": "Consulta de ginecologia e obstetrícia",
+      "pergunta": "O que é o agendamento \"Acompanhamento Obstétrico\" (marcado na agenda \"IGUT\")? Precisa de guia?",
+      "por_que": "O sistema não reconhece esse tipo nem a agenda em que ele aparece.",
+      "exemplos": [
+        "04/12 (Saúde Caixa)"
+      ]
+    }
+  ]
+}

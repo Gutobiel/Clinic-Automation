@@ -82,6 +82,14 @@ class PainelStore:
                     texto TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS painel_log_dia ON painel_log(dia, id);
+                CREATE TABLE IF NOT EXISTS painel_respostas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pergunta TEXT NOT NULL,
+                    texto TEXT NOT NULL,
+                    por TEXT NOT NULL,
+                    perfil TEXT NOT NULL DEFAULT '',
+                    em TEXT NOT NULL
+                );
                 """
             )
             colunas = {r["name"] for r in conn.execute("PRAGMA table_info(painel_itens)").fetchall()}
@@ -257,6 +265,23 @@ class PainelStore:
                 "UPDATE painel_problemas SET resolvido_por = ?, resolvido_em = ?, nota = ? WHERE id = ? AND resolvido_em = ''",
                 (por, agora(), nota, problema),
             ).rowcount)
+
+    # ------------------------------------------------------------------ perguntas para a equipe
+
+    def responder(self, pergunta: str, texto: str, por: str, perfil: str = "") -> int:
+        with self._connect() as conn:
+            return int(conn.execute(
+                "INSERT INTO painel_respostas (pergunta, texto, por, perfil, em) VALUES (?, ?, ?, ?, ?)",
+                (pergunta, texto, por, perfil, agora()),
+            ).lastrowid)
+
+    def respostas(self) -> dict[str, list[dict[str, Any]]]:
+        """Todas as respostas, por pergunta, da mais antiga para a mais nova (nada é apagado: fica o histórico)."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        with self._connect() as conn:
+            for r in conn.execute("SELECT * FROM painel_respostas ORDER BY id").fetchall():
+                out.setdefault(r["pergunta"], []).append(dict(r))
+        return out
 
     # ------------------------------------------------------------------ registro do que acontece
 

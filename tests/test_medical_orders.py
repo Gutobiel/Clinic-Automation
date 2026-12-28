@@ -592,6 +592,7 @@ def test_coleta_e_triagem_com_agendamento_proprio_nao_entram_na_consulta() -> No
 
 @pytest.mark.parametrize(("estado", "trecho"), [
     ("Retorno", "Retorno"), ("Em Análise", "já pediu a guia"), ("Carteirinha vencida", "carteirinha como vencida"),
+    ("Autorização Negada", "autorização como negada"), ("Cortesia", "cortesia"),
 ])
 def test_estado_da_agenda_que_pede_uma_pessoa(estado: str, trecho: str) -> None:
     """Casos reais de 29/12/2026 e 05/01/2027: com estes estados no agendamento, nada de pedido nem de guia sozinho."""

@@ -1590,6 +1590,15 @@ async def test_carteirinha_sozinha_em_codigos_e_guia_nao_e_guia(tela, settings, 
     said = capsys.readouterr().out
     assert "Não pedi outra" not in said, said
     assert [c[0] for c in fake.calls] == ["consulta"]
+    # "Autorizado" na agenda sem nada em Códigos e Guia (caso real da auditoria): não pede, para em uma pessoa.
+    fake.calls.clear()
+    [marcado] = EM_USO.orders(horario("Consulta - 20 min", aid="779", conv="GDF Saúde", esp="Ginecologista", status_avulso="Autorizado"))
+    igut.slots["779"] = igut.slots.get("777", {})
+    await programa.authorize(browser, settings, "Asa Norte", [marcado])
+    assert "A agenda diz Autorizado, mas não há guia" in capsys.readouterr().out and fake.calls == []
+    out: dict = {}
+    await programa.simulate(browser, settings, "Asa Norte", [marcado], out=out)
+    assert out[marcado.chave][0] == "PARA UMA PESSOA" and "Autorizado" in out[marcado.chave][1]
     # Com qualquer dado de guia de verdade (aqui, só a senha), continua não pedindo outra.
     fake.calls.clear()
     [outro] = EM_USO.orders(horario("Consulta - 20 min", aid="778", conv="GDF Saúde", esp="Ginecologista"))
