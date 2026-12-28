@@ -54,11 +54,14 @@
     {
       "id": "combo-mais-de-4",
       "tema": "Exames",
-      "pergunta": "No COMBO de ecografias com mais de 4 códigos, como vocês fazem no GDF, que aceita até 4 por guia? Dividem em duas guias? Quais códigos vão juntos?",
-      "por_que": "O sistema para nesses casos e deixa com a equipe.",
+      "pergunta": "No COMBO do GDF, o sistema viu no histórico que vocês sempre fazem DUAS guias no mesmo dia: guia 1 = transvaginal + mamas + doppler colorido (quantidade 2), mais doppler de vasos cervicais quando tem carótidas; guia 2 = abdome total + tireoide + estruturas superficiais/axilas (quantidade 2). Podemos seguir sempre assim? E no COMBO SEM ABDOME, a guia 2 fica só com tireoide + estruturas superficiais?",
+      "por_que": "Hoje o sistema para nos COMBOs e deixa com a equipe. Com a confirmação, ele passa a pedir as duas guias, com as mesmas quantidades que vocês usam.",
       "exemplos": [
-        "28/12 09:45 (COMBO, GDF): 5 códigos",
-        "COMBO SEM ABDOME (GDF): tireoide, mamas, axila e transvaginal, mais o doppler = 5 códigos. O sistema já sabe qual pedido fazer (os 4 exames do combo, sem o abdome), mas a guia tem 5 códigos"
+        "6 COMBOs completos do GDF entre setembro e dezembro: todos em 2 guias, divididas desse jeito",
+        "Doppler colorido (40901386) e estruturas superficiais (40901211) vão com quantidade 2",
+        "Um COMBO de outubro teve só 4 exames (transvaginal + doppler / tireoide + abdome), também em 2 guias",
+        "Nenhum COMBO SEM ABDOME no histórico: por isso a pergunta sobre ele",
+        "28/12 09:45 (COMBO, GDF): 5 códigos"
       ]
     },
     {
