@@ -156,6 +156,11 @@ class MedicalOrderCatalog:
     def _kind(self, appt: dict[str, Any]) -> str:
         """Tipo do agendamento sem o que a clínica escreve a mais: duração, observação fixa e nome do profissional."""
         text = _text(str(appt.get("appointment_type") or ""))
+        # Tipos secundários do agendamento no iGUT: dizem o exame quando o tipo é genérico ("Ecografia ambulatorial - 30 min").
+        vagos = (self.data.get("secundarios") or {}).get("genericos", [])
+        extras = [s for s in (_text(str(x)).strip() for x in appt.get("tipos_secundarios") or []) if s and not any(s.startswith(v) for v in vagos)]
+        if extras:
+            text = " + ".join(extras) if any(text.strip().startswith(v) for v in vagos) else " + ".join([text, *extras])
         by_code = self.data.get("pelo_codigo") or {}
         codes = [re.sub(r"\D", "", str(c)) for c in appt.get("igut_codes") or []]
         if " ".join(text.split()) in by_code.get("tipos", []) and len(codes) == 1 and codes[0] in by_code.get("codigos", {}):

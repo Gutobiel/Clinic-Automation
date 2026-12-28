@@ -87,6 +87,9 @@ async function atualizar() {
   if ($("app").hidden) return;
   let d;
   try { d = await api(`situacao?dia=${estado.dia}&desde=${estado.ultimo}`); } catch { return; }
+  // O painel trabalha só com os convênios que o sistema já faz; os outros só aparecem se a pessoa pedir.
+  d.todos = d.itens;
+  d.itens = d.todos.filter((i) => i.automatizado);
   estado.dados = d;
   desenharEstado(d);
   desenharIndicadores(d.indicadores);
@@ -128,7 +131,7 @@ function desenharEstado(d) {
 }
 
 function desenharPassos(d, { semConferir, faltam, livre }) {
-  const tem = d.itens.length > 0, i = d.indicadores, igutOk = estado.igut && estado.igut.logado;
+  const tem = d.todos.length > 0, i = d.indicadores, igutOk = estado.igut && estado.igut.logado;
   const fim = tem && i.pendentes === 0;
   const feito = { 1: tem, 2: tem && semConferir === 0, 3: tem && semConferir === 0 && faltam === 0, 4: igutOk, 5: fim };
   const passo = d.estado !== "parada" ? 5 : [1, 2, 3, 4, 5].find((n) => !feito[n]) || 0;
@@ -184,7 +187,10 @@ function desenharLista(d) {
   const busca = $("busca").value.trim().toLowerCase(), filtro = $("filtro").value;
   const atual = d.atual && d.atual.paciente;
   const corpo = $("tabela").querySelector("tbody");
-  const linhas = d.itens.filter((i) => {
+  const outros = d.todos.length - d.itens.length;
+  $("todos-texto").textContent = `Mostrar também os convênios que o sistema ainda não faz (${outros})`;
+  const base = $("todos").checked ? d.todos : d.itens;
+  const linhas = base.filter((i) => {
     if (busca && !`${i.paciente} ${i.convenio} ${i.tipo}`.toLowerCase().includes(busca)) return false;
     if (filtro === "removido") return i.removido;
     if (filtro === "problema") return ["ruim", "atencao"].includes(classe(i.situacao));
@@ -194,6 +200,10 @@ function desenharLista(d) {
   const livre = d.estado === "parada" && !d.ocupado;
   corpo.innerHTML = linhas.map((i) => {
     const podeTirar = livre && i.etapa === "na_lista";
+    if (!i.automatizado) {
+      return `<tr data-chave="${esc(i.chave)}" class="manual"><td>${esc(i.horario)}</td><td><b>${esc(i.paciente)}</b></td><td>${esc(i.tipo)}</td>
+        <td>${esc(i.convenio)}</td><td>—</td><td><span class="etiqueta">Com a equipe</span><span class="msg">Convênio ainda não automatizado: a equipe autoriza como sempre.</span></td><td></td><td></td></tr>`;
+    }
     return `<tr data-chave="${esc(i.chave)}" class="${i.removido ? "removido" : ""} ${i.etapa === "processando" ? "atual" : ""}">
       <td>${esc(i.horario)}</td>
       <td><b>${esc(i.paciente)}</b><span class="msg">${esc(i.profissional)}</span></td>
@@ -208,8 +218,9 @@ function desenharLista(d) {
         ${livre && i.situacao === "Guia vencida" ? `<button class="botao pequeno" data-acao="nova-guia" title="A equipe confirma que precisa de guia nova">Pedir guia nova</button>` : ""}
       </div></td></tr>`;
   }).join("");
-  $("vazio").hidden = d.itens.length > 0;
-  $("vazio").textContent = d.itens.length ? "" : (atual ? "" : "Nenhuma lista carregada para este dia. Escolha o dia e clique em Carregar lista.");
+  $("vazio").hidden = base.length > 0;
+  $("vazio").textContent = base.length ? "" : d.todos.length ? "Nenhum atendimento de convênio que o sistema já faz neste dia."
+    : "Nenhuma lista carregada para este dia. Escolha o dia e clique em Carregar lista.";
 }
 
 function tom(texto) {
@@ -269,8 +280,9 @@ async function desenharHistorico() {
 $("dia").addEventListener("change", () => { estado.dia = $("dia").value; estado.ultimo = 0; $("registro").innerHTML = ""; atualizar(); });
 $("busca").addEventListener("input", () => estado.dados && desenharLista(estado.dados));
 $("filtro").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
+$("todos").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
 
-$("carregar").addEventListener("click", (e) => acao(e.target, () => api("lista/carregar", { dia: estado.dia }), (r) => `Lista carregada: ${r.atendimentos} atendimento(s).`));
+$("carregar").addEventListener("click", (e) => acao(e.target, () => api("lista/carregar", { dia: estado.dia }), (r) => `Lista carregada: ${r.automatizados} atendimento(s) de convênios que o sistema faz` + (r.atendimentos > r.automatizados ? ` (e ${r.atendimentos - r.automatizados} de outros convênios, que ficam com a equipe).` : ".")));
 $("conferir").addEventListener("click", (e) => acao(e.target, () => api("lista/conferir", { dia: estado.dia }), (r) => `Conferido sem gravar: ${r.conferidos} atendimento(s). Veja a previsão em cada linha.`));
 $("aprovar").addEventListener("click", (e) => {
   const jaAprovados = new Set(estado.dados.aprovacao ? estado.dados.aprovacao.chaves : []);

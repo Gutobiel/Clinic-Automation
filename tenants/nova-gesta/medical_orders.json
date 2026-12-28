@@ -22,6 +22,10 @@
     "tipos": ["PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO"],
     "codigos": {"41301099": "COLETA DE PREVENTIVO"}
   },
+  "secundarios": {
+    "_": "O iGUT guarda, além do tipo, os tipos secundários do agendamento (ex.: 'Us obstétrica simples | Us Transvaginal'). Eles dizem o exame quando o tipo é genérico. Os genéricos abaixo não dizem nada e são ignorados.",
+    "genericos": ["ECOGRAFIA AMBULATORIAL"]
+  },
   "expressoes": {
     "(NO HORARIO NORMAL OU PREESTABELECIDO)": "CONSULTA", "CONSULTA REALIZADA POR ESPECIALISTA CADASTRADO": "CONSULTA",
     "(UTERO, OVARIO, ANEXOS E VAGINA)": "", "(POR FETO)": "",

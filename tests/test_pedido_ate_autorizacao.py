@@ -993,7 +993,7 @@ TELA_DA_AGENDA = """<!doctype html><title>agenda</title>
 <form id=formPacienteAgendado><input id=consultaIdPacienteAgendado><input id=idPacienteAgendado>
 <select id=consultaestadoavulsoPacienteAgendado><option value=1>Agendado</option><option value=7>Autorizado</option></select></form>
 <div id=myModalExamesNovo style="display:none"><form id=formSelecionarExames><input name=ConsultaGuiaOperadora><input name=Consultasenha>
-<input name=Consultadataautorizacao><input name=Consultavalidadedasenha></form><button onclick="salvarExamesPai()">Salvar</button><button>Fechar</button></div>
+<input name=Consultadataautorizacao><input name=Consultavalidadedasenha><div><label>8- Carteirinha</label><input name=Consultacarteira></div></form><button onclick="salvarExamesPai()">Salvar</button><button>Fechar</button></div>
 <script>
 const el = id => document.getElementById(id); let guia = '';
 const manda = (url, dados) => fetch(url, {method: 'POST', body: new URLSearchParams(dados)});
@@ -1720,7 +1720,7 @@ async def test_guia_so_e_lancada_no_horario_da_mesma_paciente(tela, settings, ig
     async def close(patient: str) -> dict:
         return await scraper.close_guide(
             appointment_id="777", guide_number="13200001", auth_password="901", validity_date="26/01/2027", authorization_date="27/12/2026",
-            procedure_codes=["41401514"], pdf_local_path=str(pdf), expected_patient_id=patient,
+            procedure_codes=["41401514"], pdf_local_path=str(pdf), expected_patient_id=patient, card_number="0045012345678901",
         )
 
     other = await close("9")
@@ -1748,6 +1748,7 @@ async def test_guia_so_e_lancada_no_horario_da_mesma_paciente(tela, settings, ig
     assert igut.replicated == 0 and not await page.locator(".jconfirm-open").count()  # recusou replicar o status
     assert igut.status == {"777": "estado=7"} and igut.guides["777"] == {
         "ConsultaGuiaOperadora": "13200001", "Consultasenha": "901", "Consultadataautorizacao": "27/12/2026", "Consultavalidadedasenha": "26/01/2027",
+        "Consultacarteira": "0045012345678901",  # a carteirinha, como a equipe faz
     }
     # De novo, com o status já "Autorizado": não grava o status outra vez.
     igut.status.clear()

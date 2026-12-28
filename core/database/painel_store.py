@@ -85,6 +85,8 @@ class PainelStore:
                 """
             )
             colunas = {r["name"] for r in conn.execute("PRAGMA table_info(painel_itens)").fetchall()}
+            if "portal" not in colunas:  # o portal do convênio; "" = sem portal no sistema
+                conn.execute("ALTER TABLE painel_itens ADD COLUMN portal TEXT NOT NULL DEFAULT ''")
             if "precisa_pedido" not in colunas:  # -1 = ainda não conferido; 0 = não faz pedido novo; 1 = faz
                 conn.execute("ALTER TABLE painel_itens ADD COLUMN precisa_pedido INTEGER NOT NULL DEFAULT -1")
 
@@ -104,12 +106,12 @@ class PainelStore:
                 conn.execute(
                     """
                     INSERT INTO painel_itens (dia, chave, atendimento, horario, paciente, cpf, tipo, convenio, profissional,
-                        decisao, resumo, situacao, mensagem, plano_json, ordem, atualizado_em)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        decisao, resumo, situacao, mensagem, plano_json, ordem, atualizado_em, portal)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(dia, chave) DO UPDATE SET
                         horario = excluded.horario, paciente = excluded.paciente, cpf = excluded.cpf, tipo = excluded.tipo,
                         convenio = excluded.convenio, profissional = excluded.profissional, decisao = excluded.decisao,
-                        resumo = excluded.resumo, plano_json = excluded.plano_json, ordem = excluded.ordem,
+                        resumo = excluded.resumo, plano_json = excluded.plano_json, ordem = excluded.ordem, portal = excluded.portal,
                         situacao = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.situacao ELSE painel_itens.situacao END,
                         precisa_pedido = CASE WHEN painel_itens.etapa = 'na_lista' THEN -1 ELSE painel_itens.precisa_pedido END,
                         mensagem = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.mensagem ELSE painel_itens.mensagem END,
@@ -117,7 +119,7 @@ class PainelStore:
                     """,
                     (dia, item["chave"], item["atendimento"], item["horario"], item["paciente"], item["cpf"], item["tipo"],
                      item["convenio"], item["profissional"], item["decisao"], item["resumo"], item["situacao"], item["mensagem"],
-                     json.dumps(item["plano"], ensure_ascii=False), ordem, agora()),
+                     json.dumps(item["plano"], ensure_ascii=False), ordem, agora(), item.get("portal", "")),
                 )
             marks = ",".join("?" * len(chaves)) or "''"
             conn.execute(f"DELETE FROM painel_itens WHERE dia = ? AND etapa = 'na_lista' AND chave NOT IN ({marks})", (dia, *chaves))

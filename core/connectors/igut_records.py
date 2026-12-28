@@ -66,7 +66,13 @@ _GUIDE_FIELDS = {"numero": "ConsultaGuiaOperadora", "senha": "Consultasenha", "a
 _GUIDE = """([html, fields]) => {
     const page = new DOMParser().parseFromString(html, 'text/html');
     if (!page.querySelector('#ultimo_seq_pai')) return null;
-    return Object.fromEntries(Object.entries(fields).map(([k, name]) => [k, ((page.querySelector(`[name="${name}"]`) || {}).value || '').trim()]));
+    const found = Object.fromEntries(Object.entries(fields).map(([k, name]) => [k, ((page.querySelector(`[name="${name}"]`) || {}).value || '').trim()]));
+    // "8- Carteirinha": achada pelo rótulo (ou pelo nome do campo).
+    const rotulo = [...page.querySelectorAll('label')].find(l => /carteirinha/i.test(l.textContent) && !/valid/i.test(l.textContent));
+    const card = (rotulo && [...page.querySelectorAll('input')].find(i => rotulo.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING))
+        || [...page.querySelectorAll('input')].find(e => /carteir/i.test(e.name || ''));
+    found.carteirinha = card ? (card.value || '').trim() : null;
+    return found;
 }"""
 
 

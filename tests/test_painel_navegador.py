@@ -71,8 +71,13 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator("#carregar")).to_have_class("botao destaque")
 
         await page.click("#carregar")
-        await expect(page.locator("#aviso")).to_contain_text("Lista carregada: 7")
-        await expect(page.locator("#tabela tbody tr")).to_have_count(7)
+        await expect(page.locator("#aviso")).to_contain_text("Lista carregada: 7 atendimento(s) de convênios que o sistema faz (e 1 de outros")
+        await expect(page.locator("#tabela tbody tr")).to_have_count(7)  # só GDF; a Helo (Saúde Caixa) fica escondida
+        await expect(page.locator("#todos-texto")).to_contain_text("(1)")
+        await page.check("#todos")
+        await expect(page.locator("#tabela tbody tr")).to_have_count(8)
+        await expect(page.locator("#tabela tbody tr", has_text="HELO FICTICIA")).to_contain_text("Com a equipe")
+        await page.uncheck("#todos")
         await expect(page.locator("#i-total")).to_have_text("7")
         await expect(page.locator("#proximo")).to_contain_text("Clique em Conferir sem gravar")
 

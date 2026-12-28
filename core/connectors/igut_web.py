@@ -234,6 +234,7 @@ class IgutWebScraper:
         appointment_date_ddmm: str = "",
         separate_guide: str = "",
         expected_patient_id: str = "",
+        card_number: str = "",
     ) -> dict[str, Any]:
         """Fecha a guia no iGUT:
         1. Preenche 'Códigos e Guia'.
@@ -433,6 +434,8 @@ class IgutWebScraper:
                         "#formSelecionarExames input[name='Consultasenha']",
                         auth_password,
                     )
+                # "8- Carteirinha", como a equipe faz: só se estiver vazia (nunca troca a que alguém digitou).
+                card_filled = await self._fill_card(card_number) if card_number else False
                 if authorization_date:
                     await self._type_date("#formSelecionarExames input[name='Consultadataautorizacao']", authorization_date)
                 if validity_date:
@@ -453,10 +456,12 @@ class IgutWebScraper:
                     # "Salvo" na tela não basta: lê de novo o que o iGUT guardou.
                     kept = await IgutRecords(page).guide(appt_id_str)
                     want = {"numero": guide_number, "senha": auth_password, "autorizada_em": authorization_date, "validade": validity_date}
-                    wrong = [k for k, v in want.items() if v and kept[k] != v]
+                    if card_filled:
+                        want["carteirinha"] = card_number
+                    wrong = [k for k, v in want.items() if v and kept.get(k) != v]
                     result["codigos_guia_filled"] = not wrong
                     if wrong and kept["numero"] == guide_number:
-                        names = {"senha": "a senha", "autorizada_em": "a data da autorização", "validade": "a validade da senha"}
+                        names = {"senha": "a senha", "autorizada_em": "a data da autorização", "validade": "a validade da senha", "carteirinha": "a carteirinha"}
                         result["errors"].append(
                             f"Em Códigos e Guia, o iGUT guardou a guia {guide_number}, mas não "
                             + " nem ".join(names[k] for k in wrong) + ". Confira e corrija à mão."
@@ -579,6 +584,26 @@ class IgutWebScraper:
             await el.fill(value, timeout=self.timeout_ms)
             return True
         return False
+
+    async def _fill_card(self, card_number: str) -> bool:
+        """Escreve a carteirinha no campo "8- Carteirinha" da guia, se ele estiver vazio. True se escreveu."""
+        marked = await self._page.evaluate(
+            """() => {
+                const form = document.querySelector('#formSelecionarExames');
+                if (!form) return false;
+                // O campo que vem logo depois do rótulo "8- Carteirinha" (ou um campo com "carteir" no nome).
+                const rotulo = [...form.querySelectorAll('label')].find(l => /carteirinha/i.test(l.textContent) && !/valid/i.test(l.textContent));
+                const card = (rotulo && [...form.querySelectorAll('input')].find(i => rotulo.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING))
+                    || [...form.querySelectorAll('input')].find(e => /carteir/i.test(e.name || ''));
+                if (!card || card.value.trim()) return false;
+                card.setAttribute('data-aegis-carteirinha', '1');
+                return true;
+            }"""
+        )
+        if not marked:
+            return False
+        await self._page.locator("[data-aegis-carteirinha]").first.fill(card_number, timeout=self.timeout_ms)
+        return True
 
     async def _type_date(self, selector: str, value: str) -> None:
         """Data com máscara: o iGUT ignora o preenchimento direto; só aceita apagar e digitar, como uma pessoa."""

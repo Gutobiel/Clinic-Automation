@@ -22,6 +22,7 @@ PESSOAS = [
     ("ANA FICTICIA", "Triagem", "autorizada"), ("BIA FICTICIA", "Consulta - 20 min", "autorizada"),
     ("CARLA FICTICIA", "Triagem", "em_analise"), ("DORA FICTICIA", "US Transvaginal", "negada"),
     ("EVA FICTICIA", "Triagem", "erro"), ("FLORA FICTICIA", "Triagem", "pessoa"), ("GABI FICTICIA", "Exame qualquer", ""),
+    ("HELO FICTICIA", "Consulta - 20 min", "autorizada"),  # Saúde Caixa: convênio que o painel ainda não faz
 ]
 
 
@@ -36,7 +37,7 @@ def cpf(n: int) -> str:
 def agenda() -> list:
     plans = []
     for n, (nome, tipo, _) in enumerate(PESSOAS):
-        slot = {**appt(tipo, conv="INAS - GDF", aid=str(7000 + n)), "date": AMANHA, "time": f"08:{n:02d}"}
+        slot = {**appt(tipo, conv="SAUDE CAIXA" if nome == "HELO FICTICIA" else "INAS - GDF", aid=str(7000 + n)), "date": AMANHA, "time": f"08:{n:02d}"}
         slot["patient"] = {"id": str(n), "name": nome, "cpf": cpf(n), "phone": ""}
         plans += EM_USO.orders(slot)
     return plans
@@ -150,8 +151,10 @@ def test_lista_tirar_devolver_e_indicadores_reais(painel) -> None:
     entrar(cliente)
     vazio = situacao(cliente)
     assert vazio["itens"] == [] and vazio["indicadores"]["total"] == 0 and vazio["indicadores"]["progresso"] == 0  # nada inventado
-    assert cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).json() == {"atendimentos": 7}
+    assert cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).json() == {"atendimentos": 8, "automatizados": 7}
     dados = situacao(cliente)
+    helo = next(i for i in dados["itens"] if i["paciente"] == "HELO FICTICIA")
+    assert not helo["automatizado"] and dados["indicadores"]["outros_convenios"] == 1 and dados["portais_ativos"] == ["gdf_saude"]
     assert [i["paciente"] for i in dados["itens"]][:2] == ["ANA FICTICIA", "BIA FICTICIA"]
     assert all("cpf" not in i and "plano" not in i for i in dados["itens"])  # a tela não recebe o CPF
     gabi = next(i for i in dados["itens"] if i["paciente"] == "GABI FICTICIA")
@@ -166,7 +169,7 @@ def test_lista_tirar_devolver_e_indicadores_reais(painel) -> None:
     # Recarregar a agenda não devolve quem a equipe tirou.
     cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
     assert next(i for i in situacao(cliente)["itens"] if i["chave"] == bia)["removido"]
-    assert cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA}).json() == {"conferidos": 6}
+    assert cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA}).json() == {"conferidos": 6}  # a Helo (Saúde Caixa) fica de fora
     dados = situacao(cliente)
     ana = next(i for i in dados["itens"] if i["paciente"] == "ANA FICTICIA")
     assert ana["mensagem"].startswith("Conferido: faz o pedido") and ana["precisa_pedido"] == 1 and ana["situacao"] == "Aguardando"
@@ -200,6 +203,7 @@ def test_execucao_completa_com_resultados_problemas_e_historico(painel) -> None:
     assert ind["problemas"] == 4  # negada, erro, pessoa e "para uma pessoa"
     assert all(falsa.aprovacoes[n] for n, chave in enumerate(falsa.feitos) if chave.endswith(("7000", "7004", "7005")))  # aprovados pelo médico
     assert len(falsa.feitos) == len(set(falsa.feitos)) == 6  # cada pedido uma vez só; a Gabi não vai para a automação
+    assert next(i for i in dados["itens"] if i["paciente"] == "HELO FICTICIA")["situacao"] == "Aguardando"  # outro convênio: nunca processado
     textos = [l["texto"] for l in dados["log"]]
     assert ">>> GUIA: ANA FICTICIA" in textos and "Execução concluída." in textos
     # Histórico e problema resolvido, com quem e quando.
@@ -258,7 +262,7 @@ def test_programa_fechado_no_meio_volta_como_interrompido(tmp_path, monkeypatch)
     primeiro = Painel(settings, AutomacaoFalsa())
     primeiro.store.salvar_lista(AMANHA, [{
         "chave": "1", "atendimento": "1", "horario": "08:00", "paciente": "ANA FICTICIA", "cpf": "", "tipo": "Triagem", "convenio": "INAS - GDF",
-        "profissional": "", "decisao": "PULAR", "resumo": "", "situacao": "Aguardando", "mensagem": "", "plano": {},
+        "profissional": "", "decisao": "PULAR", "resumo": "", "situacao": "Aguardando", "mensagem": "", "plano": {}, "portal": "gdf_saude",
     }])
     execucao = primeiro.store.nova_execucao(AMANHA, "Ana")
     primeiro.store.atualizar_item(AMANHA, "1", etapa="processando", situacao="Em andamento")

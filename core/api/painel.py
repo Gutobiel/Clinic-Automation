@@ -96,7 +96,9 @@ class AutomacaoReal:
             if page is None:
                 return {"aberto": True, "logado": False, "mensagem": "O Chrome está aberto, mas sem o iGUT."}
             try:
-                ok = await page.evaluate("async () => { const r = await fetch('/consultas/agendada/0'); return !r.url.includes('login'); }")
+                ok = "login" not in page.url and await page.evaluate(
+                    "async () => { const r = await fetch('/consultas/agendada/0'); return !r.url.includes('login'); }"
+                )
             except Exception:
                 ok = False
             return {"aberto": True, "logado": bool(ok), "mensagem": "iGUT pronto." if ok else "Entre no iGUT com o login do médico."}
@@ -236,6 +238,8 @@ class Painel:
         self._continuar.set()
         self._tarefa: asyncio.Task | None = None
         self.ocupado = ""  # carregando a lista ou conferindo: um de cada vez
+        # Portais que o sistema já faz de verdade. Os outros convênios ficam com a equipe e fora da execução.
+        self.portais = [p.strip() for p in (os.getenv("PAINEL_PORTAIS") or "gdf_saude").split(",") if p.strip()]
 
     def _medico_das_regras(self) -> str:
         """O médico que assina os pedidos, das regras da clínica (medical_orders.json)."""
@@ -258,11 +262,20 @@ class Painel:
         try:
             self.registrar(f"Lendo a agenda de {date.fromisoformat(dia):%d/%m/%Y} no iGUT...")
             plans = await self.automacao.lista(dia)
+            from core.config.settings import load_tenant_pack
+            from core.orchestrator.router import PortalRouter
+
+            router = PortalRouter(load_tenant_pack(self.settings.tenant_slug))
             itens = []
             for plan in plans:
                 a = plan.appointment
                 motivo = plan.motivo if plan.decisao != PREPARAR else ""
+                if plan.decisao == CONFERIR and a.get("anotacao"):
+                    motivo = f"{motivo} Anotação da agenda: \"{a['anotacao']}\"."
+                rota = router.resolve(a["insurance"]["name"], (a.get("professional") or {}).get("specialty") or "",
+                                      a.get("appointment_type") or "", a.get("explicit_tuss_codes"))
                 itens.append({
+                    "portal": rota.portal_key if rota else "",
                     "chave": plan.chave, "atendimento": str(a.get("appointment_id") or ""), "horario": str(a.get("time") or ""),
                     "paciente": str(a["patient"]["name"]), "cpf": str(a["patient"].get("cpf") or ""),
                     "tipo": str(a.get("appointment_type") or ""), "convenio": str(a["insurance"]["name"]),
@@ -285,7 +298,7 @@ class Painel:
     def aprovar(self, dia: str, por: str, chaves: list[str] | None) -> int:
         """O médico aprova os pedidos da lista (todos, ou só os que ele escolher). Guarda o conteúdo de cada um:
         se o pedido mudar depois, a aprovação não vale para ele."""
-        pedidos = [i for i in self.store.itens(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
+        pedidos = [i for i in self.itens_ativos(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
         if any(i["precisa_pedido"] == -1 for i in pedidos):
             raise HTTPException(400, "Clique em 'Conferir sem gravar' antes: o médico aprova só os pedidos que vão ser feitos de verdade.")
         itens = [i for i in pedidos if i["precisa_pedido"] == 1]
@@ -360,7 +373,7 @@ class Painel:
         final = "concluida"
         try:
             aprovacao = self.aprovacao(dia)
-            fila = [i for i in self.store.itens(dia) if not i["removido"] and i["etapa"] in ("na_lista", "interrompido")]
+            fila = [i for i in self.itens_ativos(dia) if not i["removido"] and i["etapa"] in ("na_lista", "interrompido")]
             # A mesma paciente (todas as guias dela) vai de uma vez, do começo ao fim.
             grupos: dict[str, list[dict[str, Any]]] = {}
             for item in fila:
@@ -425,14 +438,20 @@ class Painel:
 
     # -------------------------------------------------------------- o que a tela mostra
 
+    def itens_ativos(self, dia: str) -> list[dict[str, Any]]:
+        """Só os convênios que o sistema já faz (PAINEL_PORTAIS)."""
+        return [i for i in self.store.itens(dia) if i.get("portal") in self.portais]
+
     def indicadores(self, dia: str) -> dict[str, Any]:
-        itens = [i for i in self.store.itens(dia) if not i["removido"]]
+        todos = self.store.itens(dia)
+        itens = [i for i in todos if not i["removido"] and i.get("portal") in self.portais]
         conta = {rotulo: sum(i["situacao"] == rotulo for i in itens) for rotulo, _ in SITUACOES.values()}
         feitos = sum(i["etapa"] == "concluido" for i in itens)
         equipe = conta[SITUACOES["ja_tem_guia"][0]]
         return {
             "total": len(itens),
-            "removidos": sum(i["removido"] for i in self.store.itens(dia)),
+            "removidos": sum(i["removido"] for i in todos),
+            "outros_convenios": sum(i.get("portal") not in self.portais for i in todos),
             "autorizadas": conta["Autorizada"] + equipe,  # pelo sistema e pela equipe
             "ja_tinham_guia": equipe,
             "em_analise": conta["Em análise"],
@@ -454,7 +473,9 @@ class Painel:
             "execucao": self.execucao,
             "aprovacao": aprovacao and {k: aprovacao[k] for k in ("por", "em", "chaves")},
             "indicadores": self.indicadores(dia),
-            "itens": [{k: v for k, v in i.items() if k not in ("plano", "plano_json", "cpf")} for i in self.store.itens(dia)],
+            "itens": [{**{k: v for k, v in i.items() if k not in ("plano", "plano_json", "cpf")}, "automatizado": i.get("portal") in self.portais}
+                      for i in self.store.itens(dia)],
+            "portais_ativos": self.portais,
             "problemas": self.store.problemas(dia),
             "log": self.store.logs(dia, desde=desde),
         }
@@ -559,7 +580,9 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
 
     @rotas.post("/painel/api/lista/carregar")
     async def carregar(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
-        return {"atendimentos": await painel.carregar(dia_valido(dados.dia))}
+        dia = dia_valido(dados.dia)
+        total = await painel.carregar(dia)
+        return {"atendimentos": total, "automatizados": len(painel.itens_ativos(dia))}
 
     @rotas.post("/painel/api/lista/remover")
     async def remover(dados: Item, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
@@ -599,7 +622,7 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
             raise HTTPException(409, "Espere a automação terminar.")
         from scripts.preparar_pedidos_medicos import plan_from_dict
 
-        itens = [i for i in painel.store.itens(dia) if not i["removido"] and i["etapa"] == "na_lista"]
+        itens = [i for i in painel.itens_ativos(dia) if not i["removido"] and i["etapa"] == "na_lista"]
         painel.ocupado, painel.dia = "conferindo", dia
         try:
             out = await painel.automacao.conferir([plan_from_dict(i["plano"]) for i in itens])

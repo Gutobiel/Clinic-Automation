@@ -1169,6 +1169,7 @@ class GuideOrchestrator:
                     doctor_name=job.doctor_name,
                     appointment_date_ddmm=appt_ddmm,
                     expected_patient_id=str(job.metadata.get("patient_id") or ""),
+                    card_number=job.card_number or "",
                 )
         except Exception as exc:
             logger.error("Erro no fechamento iGUT (appt %s): %s", job.igut_appointment_id, exc)

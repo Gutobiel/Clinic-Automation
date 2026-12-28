@@ -108,6 +108,15 @@ async def plans_of_day(settings: AppSettings, day: str, *, incluir_particular: b
     appts = await load_agenda(api, argparse.Namespace(data=day, medico_id=None, cpf=""))
     await read_codes(catalog, appts)
     plans = catalog.plan_agenda(appts, incluir_particular=incluir_particular)
+    await learned_codes(settings, plans)
+    # Consulta com triagem ou coleta nos tipos secundários: as guias separadas entram, e a da consulta também.
+    keys = {p.chave for p in plans}
+    for appt in appts:
+        main = str(appt.get("appointment_id") or "")
+        if appt.get("tipos_secundarios") and main not in keys and any(k.startswith(f"{main}-") for k in keys):
+            own = catalog.plan({**appt, "tipos_secundarios": []}, incluir_particular=incluir_particular)
+            if own.decisao == PULAR and own.chave == main:
+                plans.append(own)
     return [p for p in plans if incluir_particular or "PARTICULAR" not in normalize_text(p.appointment["insurance"]["name"])]
 
 
@@ -853,24 +862,64 @@ def parse_day(text: str) -> str:
     raise argparse.ArgumentTypeError("escreva a data como DD/MM/AAAA")
 
 
+async def learned_codes(settings: AppSettings, plans: list[OrderPlan]) -> None:
+    """Exame sem código em "Códigos": usa o código que a equipe sempre lançou nas guias anteriores do mesmo exame e convênio
+    (data/codigos_aprendidos.json, feito por scripts/aprender_codigos.py). Sem regra segura, o exame fica sem código e para."""
+    from scripts.aprender_codigos import carregar, codigo_aprendido
+
+    tabela = carregar()
+    todo = [p for p in plans if p.decisao == PREPARAR and not p.guia and not p.codigos]
+    if not todo or not tabela.get("exames") or not cdp_ready():
+        return
+    router = PortalRouter(load_tenant_pack(settings.tenant_slug))
+    async with async_playwright() as pw:
+        browser = await pw.chromium.connect_over_cdp(f"http://localhost:{DEBUG_PORT}")
+        page = next((p for p in browser.contexts[0].pages if "igut" in p.url and "login" not in p.url), None)
+        if page is None:
+            return
+        for plan in todo:
+            try:
+                rows = await IgutRecords(page).codes(str(plan.appointment["appointment_id"]))
+            except (OrderPreparationError, PlaywrightError):
+                continue
+            if any(c not in router.consult_codes | router.separate_codes and not n.upper().startswith("CONSULTA") for c, n in rows):
+                continue  # a equipe já lançou o código: vale o dela
+            codes, why_ = codigo_aprendido(tabela, plan.appointment["insurance"]["name"], plan.resumo())
+            if codes:
+                plan.codigos = codes
+                plan.avisos.append(why_)
+
+
 async def read_codes(catalog: MedicalOrderCatalog, appts: list[dict[str, Any]]) -> None:
     """Marcações de nome genérico ("Procedimento - Ambulatório"): o código em Códigos, no iGUT, diz o que é.
 
     Só lê, e só com o iGUT aberto no Chrome deste programa. Sem ele, essas marcações ficam em CONFERIR.
     """
     generic = set((catalog.data.get("pelo_codigo") or {}).get("tipos", []))
-    todo = [a for a in appts if " ".join(normalize_text(a.get("appointment_type")).split()) in generic]
-    if not todo or not cdp_ready():
+    if not appts or not cdp_ready():
         return
     async with async_playwright() as pw:
         browser = await pw.chromium.connect_over_cdp(f"http://localhost:{DEBUG_PORT}")
-        page = next((p for p in browser.contexts[0].pages if "igut" in p.url), None)
+        page = next((p for p in browser.contexts[0].pages if "igut" in p.url and "login" not in p.url), None)
         if page is None:
             return
-        for appt in todo:
+        for appt in appts:
+            appointment_id = str(appt.get("appointment_id") or "")
+            if not appointment_id.isdigit():
+                continue
             try:
-                appt["igut_codes"] = [code for code, _ in await IgutRecords(page).codes(str(appt["appointment_id"]))]
-            except (OrderPreparationError, PlaywrightError):
+                # Tipos secundários e anotação do agendamento: completam o que o tipo não diz.
+                extra = await page.evaluate(
+                    """async id => { const r = await fetch('/consultas/agendada/' + id); if (r.url.includes('login')) return null;
+                        const c = ((await r.json()).Consulta) || {}; return [c.TIPOsecundarios || '', c.confirmadopor || '']; }""",
+                    appointment_id,
+                )
+                if extra:
+                    appt["tipos_secundarios"] = [t.strip() for t in extra[0].split("|") if t.strip()]
+                    appt["anotacao"] = " ".join(extra[1].split())
+                if " ".join(normalize_text(appt.get("appointment_type")).split()) in generic:
+                    appt["igut_codes"] = [code for code, _ in await IgutRecords(page).codes(appointment_id)]
+            except (OrderPreparationError, PlaywrightError, ValueError):
                 continue
 
 

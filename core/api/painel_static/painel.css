@@ -71,6 +71,8 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .painel-aba { padding: 12px; }
 .filtros { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
 .filtros input { flex: 1; min-width: 220px; }
+.todos { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--suave); }
+tr.manual td { opacity: .55; }
 .aprovacao { margin-left: auto; font-size: 12px; color: var(--roxo); font-weight: 600; }
 .tabela-rolagem { max-height: 58vh; overflow: auto; }
 table { width: 100%; border-collapse: collapse; }
