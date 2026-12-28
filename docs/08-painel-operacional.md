@@ -25,9 +25,28 @@ O painel é a tela onde a equipe carrega a agenda do dia, o médico aprova os pe
 5. Abra o iGUT: clique no selo **iGUT** no alto da tela. Se o Chrome do iGUT estiver fechado, o painel abre. Entre com o login do médico. O selo fica **iGUT: pronto**.
 6. Clique em **Iniciar**. A automação faz uma paciente por vez: pedido assinado no iGUT, PDF no Drive, guia no convênio, PDF da guia no Drive e número no iGUT.
 
+## Agenda no iGUT (sem carregar a lista)
+
+O quadro **Agenda no iGUT**, abaixo dos números, mostra de hoje até 7, 14 ou 30 dias à frente quantos atendimentos estão agendados, quantos já estão como **Autorizado** na agenda do iGUT e quantos **faltam**. Conta só os convênios que o sistema faz (hoje, o GDF) e não conta particular.
+
+- Não precisa carregar a lista: lê direto a agenda do iGUT, em uns 20 segundos. Fica guardado por 10 minutos e se atualiza sozinho; o botão **Atualizar** lê na hora.
+- **Precisam de alguém**: agenda com Retorno, Em análise ou Carteirinha vencida.
+- Guia que está em análise no portal ainda conta como falta, porque a agenda só muda para Autorizado quando a guia sai.
+- No calendário, cada dia mostra num número laranja quantos faltam. Clicar no cartão de um dia leva a ele no calendário.
+
+## Só um computador por vez
+
+Cada computador tem o próprio banco do painel: a lista, a aprovação do médico, o histórico, os problemas e as respostas da aba Perguntas ficam só nele. O que o sistema grava no iGUT, no Drive e no portal aparece para todos: uma guia autorizada num computador aparece como **Autorizada** no outro, e ele não pede de novo.
+
+O risco está em **dois computadores rodando ao mesmo tempo**: os dois podem pegar a mesma paciente antes de a guia chegar ao iGUT. Por isso, **só um computador por vez aperta Iniciar**. Os outros podem carregar a lista e acompanhar. O painel lembra disso na faixa laranja perto dos botões e ao clicar em Iniciar. Como proteção extra, antes de pedir uma guia o sistema olha o histórico do próprio portal do GDF, que é o mesmo para todos:
+- **guia de exame**: para se já houver guia daquele exame depois do pedido médico;
+- **guia de consulta**: para se já houver guia de consulta da paciente pedida nos últimos 10 dias. O prazo é curto para não barrar o pré-natal mensal.
+
 ## Vários dias
 
-Como na reserva de hotel: clique no primeiro dia e depois no último, e o painel escolhe todos os dias do meio. Também dá para ir clicando um por um (15, 16, 17...). Para recomeçar, clique num dia anterior ou dentro do intervalo. São até 31 dias de uma vez.
+Como na reserva de hotel: clique no primeiro dia e depois no último, e o painel escolhe todos os dias do meio. Também dá para ir clicando um por um (15, 16, 17...). Para recomeçar, clique num dia anterior ou dentro do intervalo.
+
+São até 31 dias de uma vez. O limite existe porque carregar a lista leva alguns minutos por dia (ela abre cada atendimento no iGUT): 31 dias já dão mais de uma hora só para carregar, com o iGUT ocupado nesse tempo. Para só saber quantos faltam, use o quadro **Agenda no iGUT**, que é rápido.
 
 - **Carregar**, **Conferir**, **Aprovar** e **Iniciar** valem para todos os dias escolhidos. Cada linha mostra a data.
 - Cada dia continua com a **sua** lista, a **sua** aprovação do médico e a **sua** execução no Histórico.

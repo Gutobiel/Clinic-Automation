@@ -18,7 +18,7 @@ import os
 import secrets
 import time
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -36,6 +36,8 @@ STATIC = Path(__file__).with_name("painel_static")
 MAX_DIAS = 31  # quantos dias dá para escolher de uma vez no calendário
 # Enquanto o painel não mediu o próprio tempo (manual: 2 a 4 minutos por paciente), em segundos.
 TEMPO_INICIAL = {"pedido": 240.0, "guia": 120.0, "carregar": 150.0, "conferir": 90.0}
+AGENDA_VALIDA_SEGUNDOS = 600  # o resumo da agenda é lido de novo no iGUT depois de 10 minutos (ou no botão Atualizar)
+AVISOS_DA_AGENDA = {"RETORNO", "EM ANALISE", "CARTEIRINHA VENCIDA"}  # status da agenda que vão para uma pessoa
 
 # O que cada resultado vira na tela, e se é um problema que alguém precisa resolver.
 SITUACOES: dict[str, tuple[str, bool]] = {
@@ -65,6 +67,8 @@ class Automacao(Protocol):
     async def processar(self, plans: list[OrderPlan], approval: DailyApproval | None, renew: set[str]) -> dict[str, dict[str, str]]: ...
 
     async def conferir(self, plans: list[OrderPlan]) -> dict[str, tuple[str, str]]: ...
+
+    async def agenda(self, de: str, ate: str) -> list[dict[str, Any]]: ...
 
 
 class AutomacaoReal:
@@ -171,6 +175,24 @@ class AutomacaoReal:
                 results |= await programa.authorize(browser, self.settings, unidade, guides, renew=renew)
         return results
 
+    async def agenda(self, de: str, ate: str) -> list[dict[str, Any]]:
+        """A agenda do período inteiro, de todos os profissionais, pela API do iGUT: rápido (uns 20 s para 14 dias),
+        sem abrir atendimento nem o Chrome. Serve para contar; a lista do dia continua vindo de 'Carregar lista'."""
+        from core.connectors.igut_api import IgutApiConnector
+
+        api = IgutApiConnector(self.settings)
+        if not api.is_configured():
+            raise RuntimeError(f"Falta o acesso ao iGUT: copie o arquivo .env para a pasta tenants\\{self.settings.tenant_slug}.")
+        ids = await api.list_professional_ids()
+        juntos = asyncio.Semaphore(6)  # mais que isso pesaria no iGUT da clínica
+
+        async def de_um(medico_id: str) -> list[dict[str, Any]]:
+            async with juntos:
+                return await api.list_scheduled_appointments(de, ate, medico_id=medico_id)
+
+        todos = [a for parte in await asyncio.gather(*map(de_um, ids)) for a in parte]
+        return list({a["appointment_id"]: a for a in todos}.values())
+
     async def conferir(self, plans: list[OrderPlan]) -> dict[str, tuple[str, str]]:
         from playwright.async_api import async_playwright
 
@@ -251,6 +273,8 @@ class Painel:
         self.dias_execucao: list[str] = []  # os dias da execução atual, na ordem
         # Portais que o sistema já faz de verdade. Os outros convênios ficam com a equipe e fora da execução.
         self.portais = [p.strip() for p in (os.getenv("PAINEL_PORTAIS") or "gdf_saude").split(",") if p.strip()]
+        self._agenda: dict[tuple[str, str], dict[str, Any]] = {}  # resumo da agenda por período, com a hora da leitura
+        self._agenda_vez = asyncio.Lock()  # uma leitura da agenda por vez
 
     def _medico_das_regras(self) -> str:
         """O médico que assina os pedidos, das regras da clínica (medical_orders.json)."""
@@ -621,6 +645,59 @@ class Painel:
             "estimativa": self.estimativa(dias),
         }
 
+    # -------------------------------------------------------------- resumo da agenda (sem carregar a lista)
+
+    async def resumo_agenda(self, dias: int, *, forcar: bool = False) -> dict[str, Any]:
+        """Quantos atendimentos que o sistema faz estão agendados de hoje em diante, quantos já estão como Autorizado na
+        agenda do iGUT e quantos faltam. Lê a agenda de novo depois de 10 minutos, ou quando a pessoa pede."""
+        de = date.today()
+        periodo = (de.isoformat(), (de + timedelta(days=dias - 1)).isoformat())
+        guardado = self._agenda.get(periodo)
+        if guardado and not forcar and time.time() - guardado["lido"] < AGENDA_VALIDA_SEGUNDOS:
+            return guardado["dados"]
+        async with self._agenda_vez:
+            guardado = self._agenda.get(periodo)  # outra pessoa pode ter acabado de ler
+            if guardado and time.time() - guardado["lido"] < (5 if forcar else AGENDA_VALIDA_SEGUNDOS):
+                return guardado["dados"]
+            try:
+                agenda = await self.automacao.agenda(*periodo)
+            except Exception as exc:
+                raise HTTPException(502, f"Não consegui ler a agenda no iGUT: {exc}") from exc
+            dados = self._contar_agenda(agenda, *periodo)
+            self._agenda[periodo] = {"lido": time.time(), "dados": dados}
+            return dados
+
+    def _contar_agenda(self, agenda: list[dict[str, Any]], de: str, ate: str) -> dict[str, Any]:
+        from core.config.settings import load_tenant_pack
+        from core.orchestrator.router import PortalRouter
+
+        router = PortalRouter(load_tenant_pack(self.settings.tenant_slug))
+        por_dia: dict[str, dict[str, int]] = {}
+        fora = 0
+        for a in agenda:
+            dia = str(a.get("date") or "")[:10]
+            convenio = str((a.get("insurance") or {}).get("name") or "")
+            if not (de <= dia <= ate) or "PARTICULAR" in normalize_text(convenio):
+                continue
+            rota = router.resolve(convenio, str((a.get("professional") or {}).get("specialty") or ""),
+                                  str(a.get("appointment_type") or ""), a.get("explicit_tuss_codes"))
+            if not rota or rota.portal_key not in self.portais:  # convênio que o sistema ainda não faz
+                fora += 1
+                continue
+            conta = por_dia.setdefault(dia, {"agendadas": 0, "autorizadas": 0, "faltam": 0, "avisos": 0})
+            conta["agendadas"] += 1
+            status = normalize_text(a.get("status_avulso"))
+            if status == "AUTORIZADO":
+                conta["autorizadas"] += 1
+            elif status in AVISOS_DA_AGENDA:
+                conta["avisos"] += 1
+            else:
+                conta["faltam"] += 1
+        total = {k: sum(c[k] for c in por_dia.values()) for k in ("agendadas", "autorizadas", "faltam", "avisos")}
+        return {"de": de, "ate": ate, "lido_em": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "total": total, "dias": [{"dia": d, **por_dia[d]} for d in sorted(por_dia)],
+                "outros_convenios": fora, "portais": self.portais}
+
     def _media(self, tipo: str) -> tuple[float, int]:
         medido = self.store.tempo_medio(tipo)
         return medido if medido else (TEMPO_INICIAL[tipo], 0)
@@ -760,6 +837,13 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
                 guias[k] = guias.get(k, 0) + v
         dados["guias_no_sistema"] = guias
         return dados
+
+    @rotas.get("/painel/api/agenda-resumo")
+    async def agenda_resumo(dias: int = 14, forcar: bool = False, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
+        """Para o quadro da agenda: conta sem carregar a lista (só lê o iGUT)."""
+        if dias not in (7, 14, 30):
+            raise HTTPException(400, "Escolha 7, 14 ou 30 dias.")
+        return await painel.resumo_agenda(dias, forcar=forcar)
 
     @rotas.get("/painel/api/dias")
     async def dias(de: str, ate: str, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:

@@ -267,4 +267,15 @@ async def test_calendario_escolhe_varios_dias_e_explica_os_botoes(servidor) -> N
         await expect(page.locator("#dica")).to_contain_text("para os 3 dias")
         await page.mouse.move(5, 890)
         await expect(page.locator("#dica")).to_be_hidden()
+
+        # Quadro da agenda: conta sem carregar a lista (2 dias com GDF: hoje e amanhã), e o clique leva ao dia.
+        await expect(page.locator("#ar-quando")).to_contain_text("lido às")
+        await expect(page.locator("#ar-dias li")).to_have_count(2)
+        await expect(page.locator("#ar-rosca .legenda li.ar-total")).to_contain_text("5")
+        amanha = (date.today() + timedelta(days=1)).isoformat()
+        await page.locator(f'#ar-dias button[data-dia="{amanha}"]').click()
+        await expect(page.locator("#cal-escolha")).to_contain_text(f"Escolhido: ")
+        await expect(page.locator(f'#calendario button[data-dia="{amanha}"] .falta')).to_have_text("2")  # 1 falta + 1 com aviso
+        await page.click("#ar-atualizar")
+        await expect(page.locator("#ar-quando")).to_contain_text("lido às")
         await browser.close()

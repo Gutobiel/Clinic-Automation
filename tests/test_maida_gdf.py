@@ -193,3 +193,70 @@ async def test_consulta_so_aceita_o_cbo_do_cadastro_no_executante() -> None:
     assert kw["occurrence"] == 1 and kw["fallback_first"] is False and kw["required"] is True
     assert kw["required_any_tokens"] == ["225250"], kw
     assert not {"GINECOLOGISTA", "PEDIATRA", "999999"} & set(kw["preferred_tokens"]), kw
+
+
+async def test_consulta_nao_pede_guia_se_o_gdf_ja_tem_uma_recente() -> None:
+    """Dois computadores (ou a equipe e o sistema) na mesma consulta: a guia pedida pelo outro ainda não está no iGUT,
+    mas está no histórico do GDF, que é o mesmo para todos. O programa olha ali antes e não pede outra."""
+    from datetime import date, timedelta
+
+    from core.connectors import maida_gdf
+
+    hoje = date.today()
+    historico: list[dict] = []
+    vistos: dict = {}
+
+    async def nada(*a, **k):
+        return None
+
+    async def guias(*, card_number, patient_cpf, since):
+        vistos["since"] = since
+        return [g for g in historico if g["data"][:10] >= since]
+
+    def conector():
+        c = MaidaGdfConnector()
+        c._login, c._screenshot, c.patient_guides = nada, nada, guias
+        vistos["formulario"] = False
+
+        async def abrir():
+            vistos["formulario"] = True
+            raise RuntimeError("parou aqui no teste")
+
+        c._open_consultation_form = abrir
+        return c
+
+    async def pedir():
+        return await conector().authorize_consultation(card_number="123", patient_cpf="52998224725", patient_name="ANA FICTICIA")
+
+    # Guia de consulta de 3 dias atrás, em análise: para e chama uma pessoa, sem abrir o formulário.
+    historico[:] = [{"tipoGuia": "GUIA_DE_CONSULTA", "situacaoAtual": "EM_ANALISE", "numeroGuia": "13300099",
+                     "data": f"{(hoje - timedelta(days=3)).isoformat()}T09:00:00"}]
+    r = await pedir()
+    assert r["status"] == "NEEDS_PERSON" and not vistos["formulario"]
+    assert "13300099" in r["denial_reason"] and "não pede outra" in r["denial_reason"] and "em analise" in r["denial_reason"]
+    assert vistos["since"] == (hoje - timedelta(days=maida_gdf.CONSULTA_RECENTE_DIAS)).isoformat()
+
+    # Cancelada, negada, guia de exame (SP/SADT) ou consulta do mês passado (pré-natal): segue e abre o formulário.
+    historico[:] = [
+        {"tipoGuia": "GUIA_DE_CONSULTA", "situacaoAtual": "CANCELADA", "numeroGuia": "1", "data": hoje.isoformat()},
+        {"tipoGuia": "GUIA_DE_CONSULTA", "situacaoAtual": "NEGADA", "numeroGuia": "2", "data": hoje.isoformat()},
+        {"tipoGuia": "SP_SADT", "situacaoAtual": "AUTORIZADA", "numeroGuia": "3", "data": hoje.isoformat()},
+        {"tipoGuia": "GUIA_DE_CONSULTA", "situacaoAtual": "AUTORIZADA", "numeroGuia": "4", "data": (hoje - timedelta(days=30)).isoformat()},
+    ]
+    r = await pedir()
+    assert vistos["formulario"] and r["status"] != "NEEDS_PERSON"
+
+
+async def test_guia_de_exame_com_mais_de_4_codigos_nunca_vai_ao_portal() -> None:
+    from core.connectors.maida_gdf import SpSadtRequest
+
+    c = MaidaGdfConnector()
+
+    async def nao_pode(*a, **k):
+        raise AssertionError("não devia abrir o portal")
+
+    c._login = nao_pode
+    campos = {f: "" for f in SpSadtRequest.__dataclass_fields__}
+    pedido = SpSadtRequest(**{**campos, "codes": ("40901122", "40901173", "40901300", "40901386", "40901483"), "cid": "Z014"})
+    r = await c.authorize_with_order(pedido, {}, sent=lambda: None)
+    assert r["status"] == "NEEDS_PERSON" and "aceita até 4" in r["denial_reason"]

@@ -414,6 +414,35 @@ dialog label { display: grid; gap: 6px; }
 .responder textarea { flex: 1; resize: vertical; min-height: 42px; transition: box-shadow .2s, background-color .2s; }
 .responder textarea:focus { background: #fff; box-shadow: 0 0 0 4px rgba(212, 255, 0, .35); }
 
+/* Agenda no iGUT: conta sem carregar a lista. Rosca + um cartãozinho por dia (clicar leva ao dia no calendário). */
+.agenda-resumo { padding: 14px 16px; display: grid; gap: 10px; }
+.ar-topo { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ar-topo h2 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--suave); }
+.ar-quando { color: var(--suave); font-size: 11.5px; }
+.ar-acoes { display: flex; gap: 8px; align-items: center; }
+.ar-acoes select { padding: 5px 10px; font-size: 12px; }
+.ar-corpo { display: grid; grid-template-columns: minmax(270px, 350px) minmax(0, 1fr); gap: 18px; align-items: center; }
+.legenda li.ar-total { grid-template-columns: minmax(0, 1fr) auto 72px; background: rgba(255, 255, 255, .55); font-weight: 600; }
+.ar-dias { list-style: none; margin: 0; padding: 2px; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-height: 214px; overflow: auto; }
+.ar-dias .vazio { grid-column: 1 / -1; color: var(--suave); }
+.ar-dias button { width: 100%; display: grid; gap: 3px; text-align: left; padding: 9px 11px; border-radius: 14px; color: var(--texto);
+  border: 1px solid rgba(255, 255, 255, .85); background: rgba(255, 255, 255, .5); transition: transform .3s var(--mola), background .2s; }
+.ar-dias button:hover { transform: translateY(-2px); background: rgba(255, 255, 255, .85); }
+.ar-dias b { font-size: 13px; text-transform: capitalize; }
+.ar-dias span { font-size: 11.5px; color: var(--suave); }
+.ar-dias small { font-size: 11.5px; font-weight: 600; color: #8a4b00; }
+.ar-dias button.completo small { color: #3f7400; }
+.ar-linha { display: block; height: 5px; border-radius: 5px; background: rgba(20, 32, 26, .08); overflow: hidden; }
+.ar-linha i { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, #b8f000, #4f8f00); }
+.calendario button .falta { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px;
+  font-size: 9px; line-height: 14px; font-weight: 800; background: #ffc75a; color: #5a3300; }
+.calendario button.escolhido .falta, .calendario button.ini .falta, .calendario button.fim .falta { background: var(--lima); color: var(--verde-esc); }
+@media (max-width: 900px) { .ar-corpo { grid-template-columns: 1fr; } }
+
+.um-computador { flex-basis: 100%; display: flex; align-items: center; gap: 8px; margin: 2px 0 0; padding: 7px 12px; border-radius: 12px;
+  font-size: 12.5px; color: #6b3b00; background: rgba(255, 199, 90, .22); border: 1px solid rgba(224, 138, 0, .35); }
+.um-computador .ic { flex: none; width: 17px; height: 17px; color: var(--laranja); }
+
 /* Explicação ao passar o mouse: vidro escuro, aparece devagar e nunca atrapalha o clique. */
 .dica { position: fixed; z-index: 200; max-width: 320px; padding: 11px 13px; border-radius: 14px; pointer-events: none;
   background: rgba(11, 31, 18, .9); color: #eef6ea; font-size: 12.5px; line-height: 1.5;

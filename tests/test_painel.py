@@ -54,6 +54,16 @@ class AutomacaoFalsa:
     async def lista(self, dia: str) -> list:
         return agenda()
 
+    async def agenda(self, de: str, ate: str) -> list:
+        """A agenda do período, como a API do iGUT devolve (para o quadro que conta sem carregar a lista)."""
+        self.leituras_agenda = getattr(self, "leituras_agenda", 0) + 1
+        hoje, amanha = date.today().isoformat(), AMANHA
+        def ag(n: int, dia: str, conv: str, status: str = "") -> dict:
+            return {**appt("Consulta - 20 min", conv=conv, aid=str(9000 + n)), "date": dia, "status_avulso": status}
+        return [ag(1, hoje, "INAS - GDF", "Autorizado"), ag(2, hoje, "INAS - GDF"), ag(3, amanha, "INAS - GDF", "Retorno"),
+                ag(4, amanha, "INAS - GDF"), ag(5, amanha, "INAS - GDF", "AUTORIZADO"), ag(6, amanha, "SAUDE CAIXA"),
+                ag(7, amanha, "PARTICULAR"), ag(8, (date.today() + timedelta(days=40)).isoformat(), "INAS - GDF")]
+
     async def igut(self) -> dict:
         return {"aberto": True, "logado": True, "mensagem": "iGUT pronto."}
 
@@ -453,3 +463,34 @@ def test_no_maximo_31_dias_de_uma_vez(painel) -> None:
     assert r.status_code == 400 and "até 31 dias" in r.json()["detail"]
     assert cliente.get(f"/painel/api/situacao?dias={','.join(muitos)}").status_code == 400
     assert cliente.post("/painel/api/lista/carregar", json={"dias": []}).status_code == 400
+
+
+def test_quadro_da_agenda_conta_sem_carregar_a_lista_e_so_o_que_o_sistema_faz(painel) -> None:
+    cliente, falsa, _ = painel
+    entrar(cliente)
+    r = cliente.get("/painel/api/agenda-resumo?dias=14").json()
+    # Só GDF (o convênio que o sistema faz), sem o particular, o Saúde Caixa e o dia fora do período.
+    assert r["total"] == {"agendadas": 5, "autorizadas": 2, "faltam": 2, "avisos": 1}
+    assert [(d["dia"], d["agendadas"], d["autorizadas"], d["faltam"], d["avisos"]) for d in r["dias"]] == [
+        (date.today().isoformat(), 2, 1, 1, 0), (AMANHA, 3, 1, 1, 1)]
+    assert r["outros_convenios"] == 1 and r["portais"] == ["gdf_saude"]  # o Saúde Caixa (ainda não automatizado)
+    assert not situacao(cliente)["itens"]  # nada foi carregado na lista
+    # Guardado por 10 minutos: abrir de novo não lê o iGUT; o botão Atualizar lê.
+    cliente.get("/painel/api/agenda-resumo?dias=14")
+    assert falsa.leituras_agenda == 1
+    cliente.get("/painel/api/agenda-resumo?dias=14&forcar=true")
+    assert falsa.leituras_agenda == 1  # acabou de ler (menos de 5 s): não lê de novo
+    assert cliente.get("/painel/api/agenda-resumo?dias=10").status_code == 400
+    assert cliente.get("/painel/api/agenda-resumo?dias=7").status_code == 200 and falsa.leituras_agenda == 2  # outro período
+
+
+def test_quadro_da_agenda_avisa_quando_o_igut_nao_responde(painel) -> None:
+    cliente, falsa, _ = painel
+    entrar(cliente)
+
+    async def caiu(de: str, ate: str) -> list:
+        raise RuntimeError("tempo esgotado")
+
+    falsa.agenda = caiu
+    r = cliente.get("/painel/api/agenda-resumo?dias=14")
+    assert r.status_code == 502 and "Não consegui ler a agenda no iGUT: tempo esgotado" in r.json()["detail"]

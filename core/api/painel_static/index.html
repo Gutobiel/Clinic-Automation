@@ -118,6 +118,8 @@
         <button id="retomar" class="botao azul">Retomar</button>
         <button id="parar" class="botao vermelho">Parar</button>
       </div>
+      <p id="um-computador" class="um-computador"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+        <span><b>Só um computador por vez</b> aperta Iniciar. Os outros podem carregar a lista e acompanhar.</span></p>
     </section>
     <div id="carregando" class="carregando vidro" role="status" hidden>
       <span class="giro" aria-hidden="true"></span>
@@ -169,6 +171,27 @@
       <div class="cartao vidro grafico-cartao">
         <h2>Situação da lista</h2>
         <div id="rosca" class="rosca"></div>
+      </div>
+    </section>
+
+    <section id="agenda-resumo" class="agenda-resumo vidro" aria-label="Agenda no iGUT, sem carregar a lista">
+      <div class="ar-topo">
+        <div>
+          <h2 id="ar-titulo">Agenda no iGUT</h2>
+          <small id="ar-quando" class="ar-quando">Lendo a agenda…</small>
+        </div>
+        <div class="ar-acoes">
+          <select id="ar-periodo" aria-label="Período">
+            <option value="7">Próximos 7 dias</option>
+            <option value="14" selected>Próximos 14 dias</option>
+            <option value="30">Próximos 30 dias</option>
+          </select>
+          <button id="ar-atualizar" class="botao pequeno">Atualizar</button>
+        </div>
+      </div>
+      <div class="ar-corpo">
+        <div id="ar-rosca" class="rosca"></div>
+        <ul id="ar-dias" class="ar-dias" aria-label="Por dia"></ul>
       </div>
     </section>
 

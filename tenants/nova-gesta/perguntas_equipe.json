@@ -57,7 +57,8 @@
       "pergunta": "No COMBO de ecografias com mais de 4 códigos, como vocês fazem no GDF, que aceita até 4 por guia? Dividem em duas guias? Quais códigos vão juntos?",
       "por_que": "O sistema para nesses casos e deixa com a equipe.",
       "exemplos": [
-        "28/12 09:45 (COMBO, GDF): 5 códigos"
+        "28/12 09:45 (COMBO, GDF): 5 códigos",
+        "COMBO SEM ABDOME (GDF): tireoide, mamas, axila e transvaginal, mais o doppler = 5 códigos. O sistema já sabe qual pedido fazer (os 4 exames do combo, sem o abdome), mas a guia tem 5 códigos"
       ]
     },
     {

@@ -29,7 +29,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,10 @@ SP_SADT_API = "https://df-sp-sadt-api-live.gdf.live.maida.health/guiaspsadt-v2"
 DEFAULT_REQUESTER_DOCTOR = "MARCONDES CARNEIRO LEITE JUNIOR"
 DEFAULT_REQUESTER_CRM = "17641"
 DEFAULT_CBO = "225250"
+# Antes de pedir guia de consulta: uma guia de consulta desta paciente pedida há menos de 10 dias para tudo e chama uma
+# pessoa (pode ser desta consulta, pedida por outro computador ou pela equipe). Curto para não barrar o pré-natal mensal.
+CONSULTA_RECENTE_DIAS = 10
+MAX_ITENS_GUIA = 4  # o GDF aceita até 4 itens por guia SP/SADT (portal_flows.json); a conferência já barra antes
 
 
 class MaidaGdfError(RuntimeError):
@@ -187,6 +191,12 @@ def build_gdf_doctor_search_terms(doctor_name: str, doctor_crm: str = "") -> lis
             seen.add(t)
             out.append(t)
     return out or [DEFAULT_REQUESTER_DOCTOR]
+
+
+def _br_date(value: Any) -> str:
+    """'2026-12-28T10:00:00' -> '28/12/2026' (o histórico do GDF manda a data assim)."""
+    text = str(value or "")[:10]
+    return "/".join(reversed(text.split("-"))) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else text or "?"
 
 
 def _digits(value: Any) -> str:
@@ -1414,6 +1424,19 @@ class MaidaGdfConnector:
             await self._login()
             result["steps"].append("Login GDF Saúde / Workspace concluído")
 
+            # Outro computador (ou a equipe) pode já ter pedido a guia desta consulta, e ela ainda não estar no iGUT
+            # (em análise, ou pedida agora há pouco). O histórico do próprio GDF é o mesmo para todos: olha antes.
+            recentes = await self.recent_consultation_guides(card_number=card_number, patient_cpf=patient_cpf)
+            if recentes:
+                quais = "; ".join(
+                    f"nº {g.get('numeroGuia') or g.get('numeroGuiaPrestador') or 'sem número'} de {_br_date(g.get('data'))}"
+                    f" ({str(g.get('situacaoAtual') or '').replace('_', ' ').lower()})" for g in recentes)
+                raise MaidaNeedsPersonError(
+                    f"O GDF já tem guia de consulta desta paciente pedida nos últimos {CONSULTA_RECENTE_DIAS} dias ({quais}). "
+                    "Confira se é desta consulta; o programa não pede outra."
+                )
+            result["steps"].append("Histórico do GDF conferido: nenhuma guia de consulta recente")
+
             await self._open_consultation_form()
             result["steps"].append("Tela Solicitação de consulta aberta")
 
@@ -1714,6 +1737,12 @@ class MaidaGdfConnector:
                 return guides
         raise MaidaGdfError("O histórico do GDF é maior do que o esperado; não deu para ver se a guia já existe.")
 
+    async def recent_consultation_guides(self, *, card_number: str, patient_cpf: str) -> list[dict[str, Any]]:
+        """Guias de consulta desta paciente pedidas nos últimos CONSULTA_RECENTE_DIAS dias, sem as canceladas e as negadas."""
+        since = (date.today() - timedelta(days=CONSULTA_RECENTE_DIAS)).isoformat()
+        guides = await self.patient_guides(card_number=card_number, patient_cpf=patient_cpf, since=since)
+        return [g for g in guides if g.get("tipoGuia") == "GUIA_DE_CONSULTA" and _norm(g.get("situacaoAtual")) not in ("CANCELADA", "NEGADA")]
+
     async def _same_guides(self, guides: list[dict[str, Any]], codes: tuple[str, ...], *, valid: bool = True) -> list[dict[str, Any]]:
         """Das guias SP/SADT, as que têm algum destes códigos. `valid` deixa de fora as negadas e as canceladas."""
         same = []
@@ -1752,6 +1781,11 @@ class MaidaGdfConnector:
             "status": "FAILED", "portal_unstable": False, "guide_number": "", "auth_password": "", "validity_date": "",
             "pdf_path": "", "screenshot_path": "", "steps": [], "errors": [],
         }
+        if len(request.codes) > MAX_ITENS_GUIA:  # última trava: nunca tenta pôr mais itens do que o portal aceita
+            reason = (f"São {len(request.codes)} códigos ({', '.join(request.codes)}), e o GDF aceita até {MAX_ITENS_GUIA} por guia. "
+                      "A equipe decide como dividir.")
+            result.update(status="NEEDS_PERSON", denial_reason=reason, errors=[reason])
+            return result
         if self.dry_run:
             result.update(status="DRY_RUN", message=f"[DRY RUN] Pediria a guia SP/SADT {', '.join(request.codes)}, CID {request.cid}.")
             return result

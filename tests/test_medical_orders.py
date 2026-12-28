@@ -619,3 +619,17 @@ def test_especialidade_informada_quando_o_cadastro_vem_vazio() -> None:
     masto = {**vazio, "appointment_id": "23", "professional": {"id": "208677", "name": "THAUANA DIAS DOS SANTOS", "specialty": ""}}
     [plano] = EM_USO.plan_agenda([masto])
     assert plano.appointment["professional"]["specialty"] == "Mastologista" and plano.decisao == PULAR, plano.motivo
+
+
+def test_combo_sem_abdome_marca_os_quatro_exames_do_combo_sem_o_abdome() -> None:
+    """Caso real (agenda do GDF): "COMBO SEM ABDOME", e em Códigos os ultrassons de tireoide, mamas, axila e transvaginal,
+    mais o doppler. Antes o sistema não reconhecia e deixava para uma pessoa sem dizer por quê."""
+    for tipo in ("COMBO SEM ABDOME", "US - COMBO SEM ABDOME TOTAL"):
+        plan = CAT.plan(appt(tipo))
+        assert plan.decisao == "PREPARAR", (tipo, plan.motivo)
+        (exame,) = plan.exames
+        assert exame.subgrupo == "COMBO GINECOLÓGICO" and plan.cids == ["Z01.4"]
+        assert sorted(exame.marcar) == ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA MAMÁRIA BILATERAL",
+                                        "ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"]
+        assert "sem o abdome total" in " ".join(plan.avisos)
+    assert "ECOGRAFIA DE ABDOME TOTAL" in CAT.plan(appt("COMBO")).exames[0].marcar  # o combo comum continua igual

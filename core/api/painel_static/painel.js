@@ -96,6 +96,9 @@ function abrir() {
   carregarPerguntas();
   clearInterval(estado.timerPerguntas);
   estado.timerPerguntas = setInterval(carregarPerguntas, 60000);
+  lerAgenda();
+  clearInterval(estado.timerAgenda);
+  estado.timerAgenda = setInterval(() => lerAgenda(), 10 * 60 * 1000);  // o servidor também guarda por 10 min
 }
 
 // ------------------------------------------------------------------ atualização
@@ -408,7 +411,9 @@ $("iniciar").addEventListener("click", (e) => {
   const est = estado.dados && estado.dados.estimativa;
   const dias = estado.dias.length > 1 ? `os ${estado.dias.length} dias escolhidos (um dia depois do outro)` : "a lista deste dia";
   const tempo = est && est.pacientes ? ` Tempo estimado: ${duracao(est.segundos)}.` : "";
-  if (!confirm(`Iniciar a automação para ${dias}? Ela faz os pedidos aprovados e pede as guias aos convênios, uma paciente por vez.${tempo}`)) return;
+  if (!confirm(`Iniciar a automação para ${dias}? Ela faz os pedidos aprovados e pede as guias aos convênios, uma paciente por vez.${tempo}\n\n`
+    + "ATENÇÃO: só um computador por vez pode rodar a automação. Confirme que ninguém está rodando o painel em outro computador agora "
+    + "(cada computador tem a sua lista e não vê o que o outro está fazendo; os dois juntos podem pedir a mesma guia duas vezes).")) return;
   acao(e.target, () => api("execucao/iniciar", { dias: estado.dias }), "Automação iniciada.");
 });
 $("pausar").addEventListener("click", (e) => acao(e.target, () => api("execucao/pausar", {}), "Pausa pedida: termina a paciente atual e espera."));
@@ -602,8 +607,11 @@ async function desenharCalendario() {
     const { ini, fim } = estado.sel, dentro = dia >= ini && dia <= fim, varios = ini !== fim;
     const classes = [d.getMonth() !== primeiro.getMonth() && "fora", dia === hoje && "hoje", (dia === ini || dia === fim) && "escolhido",
       dentro && varios && "no-intervalo", varios && dia === ini && "ini", varios && dia === fim && "fim"].filter(Boolean).join(" ");
-    const titulo = p ? `${p.total} atendimento(s) na lista, ${p.feitos} feito(s)` : "Sem lista carregada";
-    html += `<button type="button" data-dia="${dia}" class="${classes}" title="${titulo}">${d.getDate()}${p ? `<span class="ponto ${p.feitos >= p.total ? "cheio" : ""}"></span>` : ""}</button>`;
+    const ag = estado.agenda && estado.agenda.dias.find((x) => x.dia === dia), falta = ag ? ag.faltam + ag.avisos : 0;
+    const titulo = (p ? `${p.total} atendimento(s) na lista, ${p.feitos} feito(s)` : "Sem lista carregada")
+      + (ag ? ` · agenda: ${ag.agendadas} do ${nomePortais()}, ${ag.autorizadas} autorizado(s), ${falta} falta(m)` : "");
+    html += `<button type="button" data-dia="${dia}" class="${classes}" title="${titulo}">${d.getDate()}${p ? `<span class="ponto ${p.feitos >= p.total ? "cheio" : ""}"></span>` : ""}`
+      + `${falta ? `<span class="falta">${falta}</span>` : ""}</button>`;
   }
   $("calendario").innerHTML = html;
 }
@@ -853,6 +861,57 @@ const Particulas = (() => {
   setTimeout(() => h.classList.add("sem-abertura"), 2000);
 })();
 
+// ------------------------------------------------------------------ agenda no iGUT, sem carregar a lista
+// Conta direto da agenda do iGUT (uns 20 s para 14 dias). O servidor guarda por 10 minutos; o botão lê de novo.
+
+const NOMES_PORTAIS = { gdf_saude: "GDF" };
+const nomePortais = () => ((estado.agenda && estado.agenda.portais) || ["gdf_saude"]).map((p) => NOMES_PORTAIS[p] || p).join(", ");
+
+async function lerAgenda(forcar = false) {
+  if ($("app").hidden || estado.lendoAgenda) return;
+  const n = $("ar-periodo").value, botao = $("ar-atualizar");
+  estado.lendoAgenda = true;
+  botao.disabled = true; botao.classList.add("girando");
+  if (!estado.agenda || forcar || estado.agenda.dias_pedidos !== n) $("ar-quando").textContent = "Lendo a agenda no iGUT… (uns 20 segundos)";
+  try {
+    const r = await api(`agenda-resumo?dias=${n}${forcar ? "&forcar=true" : ""}`);
+    if (n !== $("ar-periodo").value) return;  // a pessoa trocou o período enquanto lia
+    estado.agenda = { ...r, dias_pedidos: n };
+    desenharAgenda();
+    desenharCalendario();
+    if (forcar) marcar(botao, "deu-certo", 1200);
+  } catch (e) {
+    $("ar-quando").textContent = e.message;
+    if (forcar) marcar(botao, "tremer", 600);
+  } finally {
+    estado.lendoAgenda = false;
+    botao.disabled = false; botao.classList.remove("girando");
+  }
+}
+
+function desenharAgenda() {
+  const a = estado.agenda, t = a.total;
+  const lido = new Date(a.lido_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  $("ar-quando").textContent = `${curta(a.de)} a ${curta(a.ate)} · só ${nomePortais()} · lido às ${lido} · atualiza sozinho a cada 10 min`;
+  const fatias = [["Autorizadas", t.autorizadas, CORES.autorizadas], ["Faltam autorizar", t.faltam, CORES.pendentes],
+    ["Precisam de alguém", t.avisos, CORES.alguem]];
+  desenharRoscaEm("ar-rosca", fatias, t.agendadas ? t.faltam + t.avisos : "—", t.agendadas ? "faltam" : "nada agendado",
+    `Agenda do ${nomePortais()}: ${t.agendadas} atendimento(s)`);
+  const legenda = $("ar-rosca").querySelector(".legenda");
+  if (legenda) legenda.insertAdjacentHTML("afterbegin", `<li class="ar-total"><span>Agendados</span><b>${t.agendadas}</b><small>atendimentos</small></li>`);
+  const semana = (dia) => deIso(dia).toLocaleDateString("pt-BR", { weekday: "short" }).replace(".", "");
+  $("ar-dias").innerHTML = a.dias.length ? a.dias.map((d) => {
+    const falta = d.faltam + d.avisos, pct = d.agendadas ? Math.round((100 * d.autorizadas) / d.agendadas) : 0;
+    return `<li><button type="button" data-dia="${d.dia}" class="${falta ? "" : "completo"}" title="Ver este dia no calendário">
+      <b>${semana(d.dia)} ${curta(d.dia)}</b><span>${d.agendadas} agendado(s)</span>
+      <i class="ar-linha" aria-hidden="true"><i style="width:${pct}%"></i></i>
+      <small>${falta ? `${d.faltam} falta(m)${d.avisos ? ` · ${d.avisos} com aviso` : ""}` : "tudo autorizado"}</small></button></li>`;
+  }).join("") : `<li class="vazio">Nada do ${nomePortais()} agendado neste período.</li>`;
+}
+$("ar-atualizar").addEventListener("click", () => { esconderDica(); lerAgenda(true); });
+$("ar-periodo").addEventListener("change", () => lerAgenda());
+$("ar-dias").addEventListener("click", (ev) => { const b = ev.target.closest("button[data-dia]"); if (b) mudarDia(b.dataset.dia); });
+
 // ------------------------------------------------------------------ tempo estimado
 
 // 75 s -> "1 min"; 3900 s -> "1 h 5 min"
@@ -897,6 +956,10 @@ const DICAS = {
   filtro: "Situação|Mostra só os atendimentos numa situação: aguardando, autorizados, com problema, tirados da lista...",
   "f-especialidade": "Especialidade|Mostra só os atendimentos dos profissionais desta especialidade.",
   "f-profissional": "Profissional|Mostra só os atendimentos deste profissional.",
+  "ar-titulo": "Agenda no iGUT|Conta, direto da agenda do iGUT e sem carregar a lista, os atendimentos de hoje em diante dos convênios que o sistema faz (hoje, o GDF). Autorizadas: as que estão como Autorizado na agenda. Precisam de alguém: Retorno, Em análise ou Carteirinha vencida. Faltam: o resto. Guia em análise no portal ainda conta como falta.",
+  "ar-atualizar": "Atualizar|Lê a agenda de novo no iGUT agora (uns 20 segundos). Sozinho, o quadro se atualiza a cada 10 minutos.",
+  "ar-periodo": "Período|De hoje até 7, 14 ou 30 dias à frente.",
+  "um-computador": "Só um computador por vez|Cada computador guarda a própria lista, aprovação e histórico, e não vê o que o outro está fazendo. O que o sistema grava no iGUT (guia autorizada) aparece para todos, e ele não pede de novo. Mas, com dois computadores rodando ao mesmo tempo, os dois podem pegar a mesma paciente antes de a guia chegar ao iGUT e pedir duas vezes. Por isso: um computador aperta Iniciar; os outros só carregam e acompanham.",
   calendario: "Calendário|Clique num dia para escolhê-lo. Para vários dias, clique depois no último (ou vá clicando um por um). Um clique num dia anterior recomeça. Bolinha: o dia já tem lista; bolinha cheia: tudo feito.",
 };
 const DICAS_IND = {
