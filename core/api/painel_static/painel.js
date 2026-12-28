@@ -289,7 +289,7 @@ function opcoes(id, valores, todos) {
   const chave = lista.join("|");
   if (sel.dataset.chave === chave) return;
   sel.dataset.chave = chave;
-  sel.innerHTML = `<option value="">${todos}</option>` + lista.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  sel.innerHTML = `<option value="">${todos} (${lista.length})</option>` + lista.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
   sel.value = lista.includes(atual) ? atual : "";
 }
 
@@ -954,8 +954,8 @@ const DICAS = {
   estado: "Situação da automação|Parada, Rodando, Pausada... É o que o sistema está fazendo agora.",
   busca: "Procurar|Escreva parte do nome da paciente, do convênio ou do tipo de atendimento.",
   filtro: "Situação|Mostra só os atendimentos numa situação: aguardando, autorizados, com problema, tirados da lista...",
-  "f-especialidade": "Especialidade|Mostra só os atendimentos dos profissionais desta especialidade.",
-  "f-profissional": "Profissional|Mostra só os atendimentos deste profissional.",
+  "f-especialidade": "Especialidade|Mostra só os atendimentos dos profissionais desta especialidade. Aparecem só as especialidades com atendimento na lista carregada.",
+  "f-profissional": "Profissional|Mostra só os atendimentos deste profissional. Aparecem só os profissionais que têm atendimento na lista carregada, do convênio que o sistema já faz (hoje, o GDF). Para ver os de todos os convênios, marque Mostrar também os convênios que o sistema ainda não faz.",
   "ar-titulo": "Agenda no iGUT|Conta, direto da agenda do iGUT e sem carregar a lista, os atendimentos de hoje em diante dos convênios que o sistema faz (hoje, o GDF). Autorizadas: as que estão como Autorizado na agenda. Precisam de alguém: Retorno, Em análise ou Carteirinha vencida. Faltam: o resto. Guia em análise no portal ainda conta como falta.",
   "ar-atualizar": "Atualizar|Lê a agenda de novo no iGUT agora (uns 20 segundos). Sozinho, o quadro se atualiza a cada 10 minutos.",
   "ar-periodo": "Período|De hoje até 7, 14 ou 30 dias à frente.",
