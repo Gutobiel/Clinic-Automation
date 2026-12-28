@@ -27,6 +27,12 @@
     "cid": "Z01.4",
     "quando_o_exame_tem": ["Z01.4"]
   },
+  "estado_da_agenda": {
+    "_": "Estado que a equipe marca no agendamento do iGUT (status avulso). Estes vão para uma pessoa: o programa não pede pedido nem guia.",
+    "RETORNO": "A agenda marca este atendimento como Retorno: a equipe confirma se precisa de guia nova.",
+    "EM ANALISE": "A agenda marca este atendimento como Em Análise: a equipe já pediu a guia ao convênio. Não peço outra.",
+    "CARTEIRINHA VENCIDA": "A agenda marca a carteirinha como vencida: a equipe atualiza a carteirinha antes da guia."
+  },
   "secundarios": {
     "_": "O iGUT guarda, além do tipo, os tipos secundários do agendamento (ex.: 'Us obstétrica simples | Us Transvaginal'). Eles dizem o exame quando o tipo é genérico. Os genéricos abaixo não dizem nada e são ignorados.",
     "genericos": ["ECOGRAFIA AMBULATORIAL"]

@@ -588,3 +588,16 @@ def test_coleta_e_triagem_com_agendamento_proprio_nao_entram_na_consulta() -> No
     # Sem os outros agendamentos, o tipo secundário continua valendo (e o que não se reconhece vai para uma pessoa).
     sozinha = EM_USO.plan_agenda([consulta])
     assert [p.decisao for p in sozinha] != [PULAR] or "agendamento próprio" not in sozinha[0].motivo
+
+
+@pytest.mark.parametrize(("estado", "trecho"), [
+    ("Retorno", "Retorno"), ("Em Análise", "já pediu a guia"), ("Carteirinha vencida", "carteirinha como vencida"),
+])
+def test_estado_da_agenda_que_pede_uma_pessoa(estado: str, trecho: str) -> None:
+    """Casos reais de 29/12/2026 e 05/01/2027: com estes estados no agendamento, nada de pedido nem de guia sozinho."""
+    for tipo in ("CONSULTA - 20 MIN", "TRIAGEM", "Cardiotocografia Anteparto - Ambulatorio"):
+        plan = EM_USO.plan({**appt(tipo, conv="INAS - GDF"), "status_avulso": estado})
+        assert plan.decisao == CONFERIR and trecho in plan.motivo, (tipo, plan.motivo)
+    # "Autorizado" e vazio seguem como sempre.
+    assert EM_USO.plan({**appt("TRIAGEM", conv="INAS - GDF"), "status_avulso": "Autorizado"}).decisao == PREPARAR
+    assert EM_USO.plan({**appt("TRIAGEM", conv="INAS - GDF"), "status_avulso": ""}).decisao == PREPARAR

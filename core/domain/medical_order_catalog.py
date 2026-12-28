@@ -301,6 +301,10 @@ class MedicalOrderCatalog:
 
         if "PARTICULAR" in insurance and not incluir_particular:
             return result(PULAR, "Atendimento particular: não há autorização de convênio.")
+        # Estados que a equipe marca na agenda e que pedem uma pessoa (ex.: "Em Análise": a guia já foi pedida).
+        estado = " ".join(normalize_text(appt.get("status_avulso")).split())
+        if estado and estado in (self.data.get("estado_da_agenda") or {}):
+            return result(CONFERIR, self.data["estado_da_agenda"][estado])
         # Sem tipo na agenda, o conector devolve "Consulta" e nenhum procedimento.
         if appt.get("procedures") == [] and text == "CONSULTA":
             return result(CONFERIR, "A agenda não diz o tipo do agendamento.")
