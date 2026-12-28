@@ -95,7 +95,8 @@
       "pergunta": "Agendamentos com o tipo só \"Procedimento\" (sem dizer qual): o que costumam ser e como vocês decidem o que pedir?",
       "por_que": "O sistema não sabe o que pedir e deixa para uma pessoa.",
       "exemplos": [
-        "06/01 10:40 (GDF)"
+        "06/01 10:40 (GDF)",
+        "25/11 \"Procedimento\" (GDF): autorizado com o código da coleta, 41301099"
       ]
     },
     {
@@ -182,6 +183,15 @@
       "por_que": "O sistema não reconhece esse tipo nem a agenda em que ele aparece.",
       "exemplos": [
         "04/12 (Saúde Caixa)"
+      ]
+    },
+    {
+      "id": "exames-cardiologicos",
+      "tema": "Exames",
+      "pergunta": "Quando a agenda diz só \"Exames cardiológicos\", quais exames vocês pedem? No GDF foi autorizado com 3 códigos juntos (40101010, 40901106 e 40901360). É sempre esse conjunto?",
+      "por_que": "O sistema não sabe quais exames são e deixa para uma pessoa.",
+      "exemplos": [
+        "23/11 exames cardiológicos (GDF): 3 códigos numa guia"
       ]
     }
   ]
