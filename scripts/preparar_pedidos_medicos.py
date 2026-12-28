@@ -698,8 +698,16 @@ async def authorize(
     finished = (GuideJobStatus.AUTHORIZED, GuideJobStatus.COMPLETED)
     results: dict[str, dict[str, str]] = {}
 
+    second: set[str] = set()  # atendimentos que já estão na segunda guia (COMBO dividido)
+    good = ("autorizada", "ja_tem_guia", "em_analise")
+
     def note(plan: OrderPlan, situacao: str, mensagem: str, guia: str = "") -> None:
         print(f"  {mensagem}")
+        before = results.get(plan.chave) if plan.chave in second else None
+        if before:  # a segunda guia junta com a primeira: fica a situação pior, as duas mensagens e os dois números
+            worse = max((before["situacao"], situacao), key=lambda s: good.index(s) if s in good else len(good))
+            mensagem = f"{before['mensagem']} | Segunda guia: {mensagem.strip()}"
+            situacao, guia = worse, " / ".join(g for g in (before["guia"], guia) if g)
         results[plan.chave] = {"situacao": situacao, "mensagem": mensagem.strip(), "guia": guia}
 
     for plan in plans:
@@ -715,11 +723,33 @@ async def authorize(
             if not team.get("numero"):
                 note(plan, "sem_pedido", "Não pedi a guia: o pedido médico ainda não está no Drive.")
                 continue
-        await orch._create_jobs_from_appointments([a])
+        appt, qty = a, {}
+        route = orch._route(a) if plan.decisao == PREPARAR and not plan.guia else None
+        if route and route.portal_key == "gdf_saude" and route.requires_medical_order_attachment:
+            # Do iGUT: a quantidade de cada código e, no COMBO, os códigos, que vão em duas guias como a equipe faz.
+            try:
+                qty = await IgutRecords(page).quantities(a["appointment_id"])
+                codes = await order_codes(page, orch.router, plan)
+            except (OrderPreparationError, PlaywrightError):
+                codes = []
+            if orch.router.split_guides(route.portal_key, codes):
+                appt = {**a, "explicit_tuss_codes": codes}
+        await orch._create_jobs_from_appointments([appt])
         jobs = orch.store.jobs_of_appointment(settings.tenant_slug, plan.chave)
         if not jobs:
             note(plan, "sem_portal", "Não pedi a guia: este convênio não tem portal configurado.")
         for job in jobs:
+            if qty and job.portal_key == "gdf_saude" and (job.metadata or {}).get("quantidades") != qty and not job.guide_number:
+                job = orch.store.update_job(job.id, metadata_patch={"quantidades": qty}) or job
+            if job.batch_index:
+                second.add(plan.chave)
+                first = orch.store.get_job(jobs[0].id)
+                if first and (first.metadata or {}).get("guia_da_equipe"):
+                    note(plan, "ja_tem_guia", "A equipe já cuidou da primeira guia deste atendimento; a segunda também fica com ela.")
+                    continue
+                if not first or not (first.status in finished or first.status == GuideJobStatus.IN_ANALYSIS):
+                    note(plan, "pessoa", "Não pedi a segunda guia: ela só vai depois que a primeira sair.")
+                    continue
             if job.status in finished and not job.metadata.get("pendencias"):
                 team = "ja_tem_guia" if job.metadata.get("guia_da_equipe") else "autorizada"
                 note(plan, team, f"A guia já está pronta: nº {job.guide_number}. Não pedi outra.", job.guide_number or "")
@@ -730,7 +760,8 @@ async def authorize(
             if not login:
                 note(plan, "sem_login", "Não pedi a guia: falta o login do portal deste convênio no arquivo .env.")
                 continue
-            if not plan.guia and not job.guide_number and not job.metadata.get("portal_sent_at"):
+            # A segunda guia não olha "Códigos e Guia": lá está a primeira. O histórico do GDF é que evita pedir de novo.
+            if not plan.guia and not job.batch_index and not job.guide_number and not job.metadata.get("portal_sent_at"):
                 try:
                     known = await IgutRecords(page).guide(a["appointment_id"])
                 except (OrderPreparationError, PlaywrightError) as exc:
@@ -848,9 +879,12 @@ async def simulate(
                     put("PARA UMA PESSOA", f"{plan.resumo()}: sem o código do exame em Códigos, no iGUT."
                         + (f" Lá só está {', '.join(so_consulta)}, que é de consulta e não serve para esta guia." if so_consulta else ""))
                     continue
-                if len(codes) > route.max_items_per_guide:
+                parts = router.split_guides(route.portal_key, codes)
+                if len(codes) > route.max_items_per_guide and not parts:
                     put("PARA UMA PESSOA", f"São {len(codes)} códigos, e {route.display_name} aceita até {route.max_items_per_guide} por guia.")
                     continue
+                qty = await records.quantities(str(a["appointment_id"])) if route.portal_key == "gdf_saude" else {}
+                shown = lambda part: ", ".join(f"{c} x{qty[c]}" if qty.get(c, 1) > 1 else c for c in part)  # noqa: E731
                 # A mesma checagem da lista aprovada (use_existing, sozinho): o PDF assinado tem de ser deste pedido,
                 # sem dúvida. Ter um relatório qualquer no prontuário não basta (caso real: 04/01/2027, nutrição).
                 made = {"pdf", "pedido"} & load_done().get(plan.chave, {}).keys()
@@ -865,7 +899,10 @@ async def simulate(
                     put("PARA UMA PESSOA", unsure)
                     continue
                 todo.append("usa o pedido que já existe" if made else f"faz o pedido ({plan.resumo()}, CID {', '.join(plan.cids)})")
-                todo.append(f"pede a guia com o código {', '.join(codes)}")
+                if parts:
+                    todo.append(f"pede {len(parts)} guias, divididas como a equipe faz: " + "; ".join(shown(p) for p in parts))
+                else:
+                    todo.append(f"pede a guia com o código {shown(codes)}")
             else:
                 todo.append(f"pede a guia {', '.join(route.procedure_codes) or 'da consulta'}, sem pedido médico")
             card = await records.card(plan)

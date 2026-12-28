@@ -306,3 +306,23 @@ def test_resposta_do_convenio_so_vale_se_for_conhecida() -> None:
 
 def test_resumo_vazio_ou_trocado_nunca_libera(tmp_path) -> None:
     assert len(check_sp_sadt_summary("", pedido(tmp_path), REGRAS)) == 8
+
+
+async def test_quantidade_do_igut_vai_na_guia(conector, tmp_path) -> None:
+    """Axilas bilaterais vão com quantidade 2, como a equipe pede no GDF. O resto vai com 1."""
+    portal = Portal()
+    r = await pede(conector, portal, tmp_path, codes=("40901122", "40901203", "40901211"), quantities=(("40901211", 2),))
+    assert r["status"] == "AUTHORIZED", r
+    assert [(i[0], i[2]) for i in portal.enviados[0]["itens"]] == [("40901122", "1"), ("40901203", "1"), ("40901211", "2")]
+
+
+def test_resumo_com_outra_quantidade_nao_libera(tmp_path) -> None:
+    pedido2 = pedido(tmp_path, codes=("40901211", "40901122"), quantities=(("40901211", 2),))
+
+    def resumo(*qtd: str) -> str:
+        return "".join(f"25- Código do procedimento\n{c}\n27- Qtde. solicitada\n{q}\n" for c, q in zip(("40901211", "40901122"), qtd))
+
+    assert "a quantidade" not in check_sp_sadt_summary(resumo("2", "1"), pedido2, REGRAS)
+    for errado in (("1", "1"), ("2", "2"), ("1", "2")):
+        assert "a quantidade" in check_sp_sadt_summary(resumo(*errado), pedido2, REGRAS), errado
+    assert "a quantidade" in check_sp_sadt_summary(resumo("2", "1"), pedido(tmp_path, codes=("40901211", "40901122")), REGRAS)

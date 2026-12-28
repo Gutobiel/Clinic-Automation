@@ -51,3 +51,17 @@ def test_other_portals_route_correctly() -> None:
     assert router.resolve("Amil", "Ginecologia").portal_key == "amil"  # type: ignore[union-attr]
     assert router.resolve("PF Saúde", "Ginecologia").portal_key == "pf_saude"  # type: ignore[union-attr]
     assert router.resolve("TST-Saúde", "Ginecologia").portal_key == "tst_saude"  # type: ignore[union-attr]
+
+
+def test_combo_do_gdf_vai_em_duas_guias_como_a_equipe_faz() -> None:
+    """Histórico do GDF (set a dez/2026): todo COMBO foi em duas guias no mesmo dia, sempre com esta divisão."""
+    router = _router()
+    combo = ["40901203", "40901114", "40901211", "40901122", "40901300", "40901386", "40901360"]  # com carótidas, como no iGUT
+    route = router.resolve("INAS - GDF", "Ultrassonografia Obstétrica", "COMBO COM CARÓTIDAS", combo)
+    assert route is not None and route.portal_key == "gdf_saude"
+    assert route.procedure_batches == [["40901114", "40901300", "40901386", "40901360"], ["40901203", "40901211", "40901122"]]
+    sem_abdome = ["40901203", "40901114", "40901211", "40901300", "40901386"]
+    assert router.split_guides("gdf_saude", sem_abdome) == [["40901114", "40901300", "40901386"], ["40901203", "40901211"]]
+    assert router.split_guides("gdf_saude", combo[:4]) is None  # cabe numa guia: uma guia só
+    assert router.split_guides("gdf_saude", [*combo[:5], "40901289"]) is None  # código fora da divisão: a equipe decide
+    assert router.split_guides("saude_caixa", combo) is None  # só o GDF tem divisão conhecida

@@ -62,6 +62,15 @@ _CODE_ROWS = """html => {
     return {codes, linked};
 }"""
 
+# Quantidade de cada código de "Códigos e Guia" (exameQtd1, exameQtd2...): axilas bilaterais vão com 2.
+_CODE_QTY = """html => {
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    if (!page.querySelector('#ultimo_seq_pai')) return null;
+    const value = name => ((page.querySelector(`[name="${name}"]`) || {}).value || '').trim();
+    return [...page.querySelectorAll('input[name]')].map(e => e.name.match(/^exame(\\d+)$/)).filter(Boolean)
+        .map(([, n]) => [value(`exame${n}`), value(`exameQtd${n}`)]).filter(([code]) => code);
+}"""
+
 _GUIDE_FIELDS = {"numero": "ConsultaGuiaOperadora", "senha": "Consultasenha", "autorizada_em": "Consultadataautorizacao", "validade": "Consultavalidadedasenha"}
 _GUIDE = """([html, fields]) => {
     const page = new DOMParser().parseFromString(html, 'text/html');
@@ -196,6 +205,20 @@ class IgutRecords:
             html,
         )
         return {cell for cell in firsts if re.fullmatch(r"\d{8}", cell)}
+
+    async def quantities(self, appointment_id: str) -> dict[str, int]:
+        """Quantidade de cada código em "Códigos e Guia" do atendimento. Campo vazio, zero ou estranho fica de fora (vale 1)."""
+        if not str(appointment_id).isdigit():
+            return {}
+        _, html = await self._get(f"/consultas/examesnovo/{appointment_id}/CONSULTA", "os códigos do atendimento", method="POST")
+        rows = await self.page.evaluate(_CODE_QTY, html)
+        if rows is None:
+            raise OrderPreparationError("O iGUT não mostrou os códigos do atendimento.")
+        found: dict[str, int] = {}
+        for code, qty in rows:
+            if _digits(code) and re.fullmatch(r"[1-9]\d?", qty.strip()):
+                found[_digits(code)] = int(qty)
+        return found
 
     async def codes(self, appointment_id: str, *, linked: bool = False) -> list[tuple[str, str]]:
         """Código e nome de cada linha de "Códigos e Guia" do atendimento e, com `linked`, das guias vinculadas a ele."""

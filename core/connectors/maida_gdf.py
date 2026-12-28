@@ -85,6 +85,11 @@ class SpSadtRequest:
     cid: str
     order_pdf: Path
     order_date: str  # AAAA-MM-DD
+    # Quantidade de cada código, a de "Códigos e Guia" no iGUT (axilas bilaterais = 2). O que não estiver aqui vai com 1.
+    quantities: tuple[tuple[str, int], ...] = ()
+
+    def quantity(self, code: str) -> int:
+        return dict(self.quantities).get(code, 1)
 
 
 def _norm(text: str | None) -> str:
@@ -249,9 +254,10 @@ def check_sp_sadt_summary(body: str, request: SpSadtRequest, rules: dict[str, st
         wrong.append("o profissional solicitante")
     if _digits(first("NUMERO DO CONSELHO")) != _digits(request.requester_crm):
         wrong.append("o CRM do solicitante")
-    if sorted(seen.get("CODIGO DO PROCEDIMENTO") or []) != sorted(request.codes):
+    shown_codes, shown_qty = seen.get("CODIGO DO PROCEDIMENTO") or [], seen.get("QTDE. SOLICITADA") or []
+    if sorted(shown_codes) != sorted(request.codes):
         wrong.append("os códigos")
-    if set(seen.get("QTDE. SOLICITADA") or []) != {"1"}:
+    if len(shown_qty) != len(shown_codes) or sorted(zip(shown_codes, shown_qty)) != sorted((c, str(request.quantity(c))) for c in request.codes):
         wrong.append("a quantidade")
     if _norm(first("TIPO DE ATENDIMENTO")) != _norm(rules["tipo_atendimento"].partition(" - ")[2]):
         wrong.append("o tipo de atendimento")
@@ -1643,8 +1649,9 @@ class MaidaGdfConnector:
             await self._choose("Tabela", rules["tabela"], exact(rules["tabela"]))
             await asyncio.sleep(0.8)
             await self._choose("Código e descrição do procedimento ou item", item, code(item), searches=[item])
-            await self._p.locator("label", has_text="Quantidade").locator("xpath=../button").last.click(timeout=10_000)
-            await asyncio.sleep(0.4)
+            for _ in range(request.quantity(item)):  # o campo começa em 0; cada clique no "+" soma 1
+                await self._p.locator("label", has_text="Quantidade").locator("xpath=../button").last.click(timeout=10_000)
+                await asyncio.sleep(0.4)
             await (await self._button("Adicionar")).click(timeout=10_000)
             # O GDF confere o item antes de pôr na lista; para alguns códigos isso demora.
             for _ in range(30):
@@ -1654,8 +1661,8 @@ class MaidaGdfConnector:
             else:
                 raise MaidaLookupError(f"O GDF não pôs o item {item} na guia depois de 15 segundos.")
         added = re.findall(r"^\s*(\d{8})\s+\S.*?\s(\d+)\s*$", await self._body_text(), re.M)
-        if sorted(added) != sorted((item, "1") for item in request.codes):
-            raise MaidaLookupError("Os códigos que ficaram na guia do GDF não são os do pedido.")
+        if sorted(added) != sorted((item, str(request.quantity(item))) for item in request.codes):
+            raise MaidaLookupError("Os códigos ou as quantidades que ficaram na guia do GDF não são os do pedido.")
 
         await (await self._button("Anexar arquivo")).click(timeout=10_000)
         await asyncio.sleep(1)

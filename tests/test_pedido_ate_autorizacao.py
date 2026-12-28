@@ -1140,8 +1140,9 @@ class FakeIgut:
         if method == "POST" and (match := re.fullmatch(r"/consultas/examesnovo/(\d+)/CONSULTA", path)):
             rows = self.codes.get(match[1], [])
             fields = "".join(
-                f"<article><input name=exameTabela{n} value=22><input name=exame{n} value='{code}'><input name=exameDesc{n} value='{name}'></article>"
-                for n, (code, name) in enumerate(rows, 1)
+                f"<article><input name=exameTabela{n} value=22><input name=exame{n} value='{code}'><input name=exameDesc{n} value='{name}'>"
+                + "".join(f"<input name=exameQtd{n} value='{q}'>" for q in qty) + "</article>"  # a quantidade, quando o teste diz
+                for n, (code, name, *qty) in enumerate(rows, 1)
             )
             tabs = "".join(
                 f"<li><a data-toggle='tab' href='#guia{n}' onclick='calcularTotaisExames({child});'>GUIA</a></li>"
@@ -1860,7 +1861,8 @@ async def test_simulacao_do_dia_so_le_e_diz_o_que_faria(tela, settings, igut, mo
     plans.append(CAT.plan({**horario("Exame qualquer", aid="783", conv="GDF Saúde")}))
     [combo] = EM_USO.orders(horario("COMBO", aid="784", conv="GDF Saúde"))
     igut.slots["784"] = igut.slots["777"]
-    igut.codes["784"] = [(c, "x") for c in ("40901122", "40901203", "40901114", "40901211", "40901386")]
+    # Um código que não está na divisão conhecida do COMBO: a equipe é que divide (o COMBO de sempre vai em duas guias: abaixo).
+    igut.codes["784"] = [(c, "x") for c in ("40901122", "40901203", "40901114", "40901211", "40901289")]
     plans.append(combo)
     browser, _ = await tela("?convenio=GDF SAUDE")
     counts = await programa.simulate(browser, settings, "Asa Norte", plans)
@@ -2234,3 +2236,122 @@ async def test_nutricao_leva_antropometria_e_bioimpedancia_que_o_convenio_aceita
     await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
     assert out[plan.chave][0] == "PARA UMA PESSOA", out
     assert igut.sent == [] and igut.finished == 0 and igut.uploads == []
+
+
+async def test_no_gdf_a_quantidade_do_igut_vai_na_guia(drive, gdf) -> None:
+    orch, fake, _ = gdf
+    result = await run(orch, **triagem_gdf(procedure_codes=["41401514"]), metadata={"quantidades": {"41401514": 2, "40901999": 3}})
+    assert result["status"] == GuideJobStatus.IN_ANALYSIS, result["denial_reason"]
+    [(_, request, _)] = fake.calls
+    assert request.quantities == (("41401514", 2),)  # só o que vai nesta guia
+
+
+COMBO = [("40901203", "US - Tireoide", "1"), ("40901114", "US - Mamas", "1"), ("40901211", "US - Estruturas superficiais", "2"),
+         ("40901122", "US - Abdome total", "1"), ("40901300", "US - Transvaginal", "1"), ("40901386", "Doppler colorido", "2"),
+         ("40901360", "Doppler vasos cervicais", "1")]
+
+
+@pytest.fixture
+async def combo(tela, drive, settings, monkeypatch, igut, tmp_path):
+    """COMBO com carótidas no GDF, com o pedido assinado já no Drive. Devolve o plano, o GDF de mentira e os fechamentos."""
+    folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []}, {MEU: order_pdf()})
+    write_ficha(drive, folder, codigos_tuss=[c for c, *_ in COMBO], cids=["Z01.4"])
+    fake, closed, pdf = FakeGdf(), [], tmp_path / "guia.pdf"
+    pdf.write_bytes(b"%PDF-guia")
+    fake.answer = {"status": "AUTHORIZED", "guide_number": "13200001", "auth_password": "901", "validity_date": "26/01/2027", "pdf_path": str(pdf)}
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+
+    async def close(self, job, result, **_) -> dict:
+        closed.append((job.batch_index, result.guide_number))
+        return {"success": True, "errors": [], "pdf_uploaded": True}
+
+    monkeypatch.setattr(GuideOrchestrator, "igut_close_guide", close)
+    [plan] = EM_USO.orders(horario("COMBO COM CARÓTIDAS", conv="GDF Saúde", esp="Ultrassonografia"))
+    igut.codes["777"] = COMBO
+    igut.slots["777"] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}}
+    programa.mark(plan.chave, pdf=MEU)
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    return browser, plan, fake, closed
+
+
+async def test_combo_do_gdf_pede_duas_guias_com_as_quantidades_do_igut(combo, settings, capsys) -> None:
+    browser, plan, fake, closed = combo
+    out: dict = {}
+    await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
+    assert out[plan.chave][0] == "O PROGRAMA FARIA" and fake.calls == [], out
+    assert "pede 2 guias, divididas como a equipe faz: 40901114, 40901300, 40901386 x2, 40901360; 40901203, 40901211 x2, 40901122" in out[plan.chave][1]
+    capsys.readouterr()
+    result = await programa.authorize(browser, settings, "Asa Norte", [plan])
+    said = capsys.readouterr().out
+    asked = [{c: r.quantity(c) for c in r.codes} for name, r, _ in fake.calls if name == "com pedido"]
+    assert asked == [
+        {"40901114": 1, "40901300": 1, "40901386": 2, "40901360": 1},  # na ordem e com a quantidade do iGUT
+        {"40901203": 1, "40901211": 2, "40901122": 1},
+    ], said
+    assert [r.codes for _, r, _ in fake.calls] == [("40901114", "40901300", "40901386", "40901360"), ("40901203", "40901211", "40901122")]
+    assert closed == [(0, "13200001"), (1, "13200001")]
+    assert result[plan.chave]["situacao"] == "autorizada" and "Segunda guia: GUIA AUTORIZADA" in result[plan.chave]["mensagem"]
+    # Rodar de novo não pede nenhuma das duas outra vez.
+    await programa.authorize(browser, settings, "Asa Norte", [plan])
+    assert len(fake.calls) == 2 and capsys.readouterr().out.count("já está pronta") == 2
+
+
+async def test_combo_so_pede_a_segunda_guia_depois_da_primeira(combo, settings, capsys) -> None:
+    browser, plan, fake, closed = combo
+    fake.answer = {"status": "NEEDS_PERSON", "guide_number": "", "denial_reason": "O GDF não mostrou a paciente."}
+    result = await programa.authorize(browser, settings, "Asa Norte", [plan])
+    assert [r.codes for _, r, _ in fake.calls] == [("40901114", "40901300", "40901386", "40901360")] and closed == []
+    assert result[plan.chave]["situacao"] == "pessoa"
+    assert "Segunda guia: Não pedi a segunda guia: ela só vai depois que a primeira sair." in result[plan.chave]["mensagem"]
+
+
+async def test_combo_com_codigo_fora_da_divisao_continua_com_a_equipe(combo, settings, igut, capsys) -> None:
+    browser, plan, fake, _ = combo
+    igut.codes["777"] = [*COMBO, ("40901289", "US - outro")]
+    out: dict = {}
+    await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
+    assert out[plan.chave][0] == "PARA UMA PESSOA" and "São 8 códigos" in out[plan.chave][1]
+    result = await programa.authorize(browser, settings, "Asa Norte", [plan])
+    assert fake.calls == [] and result[plan.chave]["situacao"] == "pessoa", result
+
+
+async def test_fechar_a_segunda_guia_nao_mexe_na_primeira(settings, tmp_path) -> None:
+    """A segunda guia do COMBO: o PDF vai para o paciente, e o número fica para a equipe. "Códigos e Guia" tem a primeira."""
+    pdf, scripts, sent, files = tmp_path / "guia.pdf", [], [], []
+    pdf.write_bytes(order_pdf())
+
+    class Page:
+        url = "https://igut.exemplo/"
+
+        async def evaluate(self, script, *_):
+            if script is igut_web._PDF_ROWS:
+                return list(files)
+            scripts.append(script)
+            return {"ok": True, "pid": "2"}
+
+    class Request:
+        async def post(self, url, *, multipart, timeout):
+            async def text() -> str:
+                return "1"
+
+            sent.append(multipart["prontuariopdfConsultaid"])
+            files.append(f"{multipart['prontuariopdfNome']} DOCUMENTOS {multipart['prontuariopdfObs']}")
+            return SimpleNamespace(ok=True, status=200, text=text)
+
+    class Scraper(IgutWebScraper):
+        async def __aenter__(self):
+            self._page, self._context = Page(), SimpleNamespace(request=Request())
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+    orch, _ = orchestrator(settings)
+    orch._igut_scraper = lambda **_: Scraper(base_url="https://igut.exemplo", dry_run=False)
+    second, _ = orch.store.upsert_job(job(batch_index=1, appointment_type="COMBO", procedure_codes=["40901203", "40901211", "40901122"]))
+    authorized = PortalExecutionResult(final_status="AUTHORIZED", guide_number="56", pdf_local_path=str(pdf))
+    result = await orch.igut_close_guide(second, authorized, dry_run=False)
+    assert sent == ["777"] and result["pdf_uploaded"] and len(scripts) == 2
+    assert not result["status_changed"] and not result["codigos_guia_filled"] and result["success"] is False
+    assert "segunda guia deste atendimento, nº 56 (40901203, 40901211, 40901122)" in result["errors"][0]

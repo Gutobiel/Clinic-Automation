@@ -81,7 +81,7 @@ O passo a passo de uso do painel está em [docs/08](docs/08-painel-operacional.m
 5. Nunca emite atestado, liberação ou relatório de viagem ou trabalho.
 6. Nada de `.env`, senhas, PDFs, prints ou dados de pacientes no Git. O repositório é público.
 
-**Pendências conhecidas:** o teste real de um pedido novo com guia; as respostas da equipe na aba Perguntas (que viram regra); triagem e preventivo automáticos; guias com mais de 4 códigos (COMBO, limite do GDF); outros portais além do GDF; e execução em horário automático.
+**Pendências conhecidas:** o teste real de um pedido novo com guia; as respostas da equipe na aba Perguntas (que viram regra); triagem e preventivo automáticos; lançar sozinho no iGUT o número da segunda guia do COMBO; outros portais além do GDF; e execução em horário automático.
 
 ---
 

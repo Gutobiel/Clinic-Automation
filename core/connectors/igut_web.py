@@ -90,6 +90,11 @@ _SEL = {
 
 DEFAULT_CBO = "225250"
 SEPARATE_GUIDE_NOTE = "Falta lançar no iGUT: em Códigos e Guia, na aba da guia de {guia}, o número {numero}. O sistema ainda não faz isso sozinho."
+# Segunda guia de um atendimento com códigos demais para uma só (o COMBO no GDF). A primeira ficou em Códigos e Guia.
+SECOND_GUIDE_NOTE = (
+    "Falta lançar no iGUT a segunda guia deste atendimento, nº {numero} ({codigos}). A primeira já está em Códigos e Guia. "
+    "A equipe costuma criar um segundo horário igual, só para ela. O sistema ainda não faz isso sozinho."
+)
 
 
 # Linhas da lista "Arquivos e Imagens" de um atendimento, como o próprio iGUT pede (por XHR). null se caiu no login.
@@ -348,7 +353,10 @@ class IgutWebScraper:
         }
         if separate_guide:
             await self._send_pdf(result, **pdf)
-            result["errors"].append(SEPARATE_GUIDE_NOTE.format(guia=separate_guide, numero=guide_number or "da guia"))
+            if separate_guide == "segunda":
+                result["errors"].append(SECOND_GUIDE_NOTE.format(numero=guide_number or "sem número", codigos=", ".join(procedure_codes) or "?"))
+            else:
+                result["errors"].append(SEPARATE_GUIDE_NOTE.format(guia=separate_guide, numero=guide_number or "da guia"))
             result["success"] = False
             return result
 

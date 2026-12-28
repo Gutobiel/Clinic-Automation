@@ -30,6 +30,21 @@ class PortalRouter:
         guides = tenant_pack.medical_orders.get("guias", {}).values()
         self.separate_codes = {str(code) for guide in guides for code in guide["codigos"]}
 
+    def split_guides(self, portal_key: str, codes: list[str]) -> list[list[str]] | None:
+        """Códigos demais para uma guia, divididos como a equipe divide (portals.json, "guias_divididas").
+
+        None quando não cabem numa divisão conhecida: aí quem divide é a equipe. Cada guia mantém a ordem dos códigos.
+        """
+        cfg = self.pack.portals.get(portal_key) or {}
+        groups = [[str(c) for c in group] for group in (cfg.get("guias_divididas") or {}).get("grupos") or []]
+        max_items = int(cfg.get("max_items_per_guide") or 10)
+        codes = list(dict.fromkeys(str(c) for c in codes))
+        if len(codes) <= max_items or not groups or any(not any(c in g for g in groups) for c in codes):
+            return None
+        parts = [[c for c in codes if c in group] for group in groups]
+        parts = [p for p in parts if p]
+        return parts if len(parts) > 1 and all(len(p) <= max_items for p in parts) else None
+
     def resolve(
         self,
         insurance_name: str,
@@ -89,7 +104,9 @@ class PortalRouter:
             codes = []
 
         max_items = int(matched_portal_cfg.get("max_items_per_guide") or 10)
-        batches = [codes[i : i + max_items] for i in range(0, len(codes), max_items)] if codes else [[]]
+        batches = self.split_guides(matched_portal_key, codes) or (
+            [codes[i : i + max_items] for i in range(0, len(codes), max_items)] if codes else [[]]
+        )
 
         # Tipo de guia: consulta simples = "Consulta"; exames, terapias/sessões e
         # solicitações com múltiplos procedimentos = "SP/SADT".

@@ -18,6 +18,13 @@
       },
       "history_url": "https://gdf.maida.health/solicitacoes/historico/solicitacao",
       "max_items_per_guide": 4,
+      "guias_divididas": {
+        "fonte": "Os 8 COMBOs do GDF de set a dez/2026, lidos no histórico do portal em 28/12/2026: sempre duas guias no mesmo dia, divididas assim",
+        "grupos": [
+          ["40901300", "40901114", "40901386", "40901360"],
+          ["40901122", "40901203", "40901211"]
+        ]
+      },
       "requires_medical_order_attachment": true,
       "requires_capture_and_execute_step": true,
       "never_trigger_password_reset": true,

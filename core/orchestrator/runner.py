@@ -277,7 +277,12 @@ class GuideOrchestrator:
                     card = {k: str(appt.get(k) or "") for k in ("agenda_card_number", "agenda_card_validity")}
                     if waiting and card["agenda_card_number"] and any((saved.metadata or {}).get(k) != v for k, v in card.items()):
                         self.store.update_job(saved.id, metadata_patch=card)
-                    if route.requires_medical_order_attachment and waiting and batch_codes not in ([], saved.procedure_codes):
+                    # Parada antes de ir ao portal (códigos demais para uma guia, por exemplo) também recebe os códigos novos.
+                    meta = saved.metadata or {}
+                    never_sent = saved.status == GuideJobStatus.AWAITING_HUMAN_2FA and not (
+                        saved.guide_number or meta.get("portal_sent_at") or meta.get("existing_authorization")
+                    )
+                    if route.requires_medical_order_attachment and (waiting or never_sent) and batch_codes not in ([], saved.procedure_codes):
                         self.store.update_job(saved.id, procedure_codes=batch_codes)
                         self.store.record_event(
                             saved.id,
@@ -850,11 +855,14 @@ class GuideOrchestrator:
         ):
             if not ok:
                 return None, missing
+        # Quantidade de cada código, a de "Códigos e Guia" no iGUT. Fora do que vai nesta guia, não conta.
+        quantities = {str(c): int(n) for c, n in ((job.metadata or {}).get("quantidades") or {}).items() if str(n).isdigit() and int(n) > 0}
         return SpSadtRequest(
             card_number=job.card_number, patient_cpf=job.patient_cpf, patient_name=job.patient_name,
             requester_name=requester, requester_crm=requester_crm, executor_name=job.doctor_name, executor_crm=job.doctor_crm,
             specialty=job.specialty, codes=tuple(job.procedure_codes), cid=audit.medical_order_cids[0],
             order_pdf=Path(str(pdf)), order_date=str(audit.medical_order_date),
+            quantities=tuple((c, quantities[c]) for c in job.procedure_codes if c in quantities),
         ), ""
 
     async def _execute_benner_wes(
@@ -1158,7 +1166,7 @@ class GuideOrchestrator:
             async with scraper:
                 close_result = await scraper.close_guide(
                     appointment_id=job.metadata.get("igut_parent_id") or job.igut_appointment_id,
-                    separate_guide=job.metadata.get("guia") or "",
+                    separate_guide=job.metadata.get("guia") or ("segunda" if job.batch_index else ""),
                     guide_number=exec_result.guide_number or "",
                     auth_password=exec_result.auth_password or "",
                     validity_date=exec_result.validity_date or "",

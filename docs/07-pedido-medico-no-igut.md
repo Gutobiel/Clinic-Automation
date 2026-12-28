@@ -131,7 +131,11 @@ Nas guias que a equipe já autorizou, a consulta vai sozinha, e a triagem, a col
 - A IA **não consegue** clicar em Validar, Enviar ou Concluir antes de anexar o pedido. Se não achar onde anexar, para e avisa.
 - Solicitante: quem assinou o pedido. Executante: o médico da agenda.
 - É preciso ter a chave da OpenAI ou do Gemini no `.env`. Sem ela, nada é enviado.
-- O GDF aceita até 4 códigos por guia. Com mais, o sistema para.
+- O GDF aceita até 4 códigos por guia. O COMBO tem mais, e o sistema pede **duas guias**, divididas como a equipe sempre fez (histórico do GDF, set a dez/2026; regra em `tenants/nova-gesta/portals.json`, `guias_divididas`):
+  - guia 1: transvaginal, mamas, doppler colorido e, com carótidas, doppler dos vasos cervicais;
+  - guia 2: abdome total, tireoide e estruturas superficiais (axilas).
+  A segunda só é pedida depois que a primeira sai (autorizada ou em análise). A primeira vai para "Códigos e Guia"; o número da segunda fica para a equipe lançar, como hoje ela faz, num segundo horário. Com um código fora dessa divisão, o sistema para e a equipe decide.
+- A quantidade de cada código é a de "Códigos e Guia" no iGUT (axilas e doppler costumam ir com 2). O resumo do portal tem de mostrar a mesma quantidade, senão nada é enviado.
 
 Se alguém autorizar à mão no Saúde Caixa, o sistema ainda pode baixar a guia, guardar no Drive e fechar o iGUT. Veja o número do job com `scripts\mostrar_job.py`, rode `scripts\vincular_guia_ao_job.py --job-id <job> --auth <número da guia>` e execute o job de novo.
 
