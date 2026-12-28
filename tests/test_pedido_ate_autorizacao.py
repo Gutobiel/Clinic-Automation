@@ -41,7 +41,7 @@ from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationErro
 from core.connectors.igut_records import IgutRecords
 from core.connectors import igut_web
 from core.connectors.igut_web import IgutWebScraper
-from core.domain.medical_order_catalog import PREPARAR, PULAR, MedicalOrderCatalog, order_file_name, order_file_owner
+from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, MedicalOrderCatalog, order_file_name, order_file_owner
 from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 from core.domain.models import BrowserActionDecision, GuideJob, GuideJobStatus, PortalExecutionResult
@@ -2355,3 +2355,23 @@ async def test_fechar_a_segunda_guia_nao_mexe_na_primeira(settings, tmp_path) ->
     assert sent == ["777"] and result["pdf_uploaded"] and len(scripts) == 2
     assert not result["status_changed"] and not result["codigos_guia_filled"] and result["success"] is False
     assert "segunda guia deste atendimento, nº 56 (40901203, 40901211, 40901122)" in result["errors"][0]
+
+
+async def test_para_uma_pessoa_com_guia_ja_lancada_no_igut_fica_como_ja_tem_guia(tela, settings, igut) -> None:
+    """Caso real (06/01/2027): "Procedimento" com Colposcopia em Códigos e Guia, já autorizado pela equipe.
+    O sistema não sabe fazer o pedido da colposcopia, mas a guia já está lá: não é caso para uma pessoa."""
+    person = {"id": "2", "numerocarteiraconvenio": "0045012345678901", "datavalidade": ""}
+    plans = []
+    for aid in ("790", "791"):
+        plan = CAT.plan({**horario("Procedimento", aid=aid, conv="GDF Saúde", esp="Ginecologista"),
+                         "igut_codes": ["41301544"], "igut_nomes": {"41301544": "Colposcopia por vídeo"}})
+        assert plan.decisao == CONFERIR and "Colposcopia por vídeo (41301544)" in plan.motivo, plan.motivo
+        plans.append(plan)
+        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+    igut.guides["790"] = {"ConsultaGuiaOperadora": "777001", "Consultadataautorizacao": "22/12/2026"}
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    out: dict = {}
+    await programa.simulate(browser, settings, "Asa Norte", plans, out=out)
+    assert out[plans[0].chave] == ("JÁ TEM GUIA", "Guia 777001 de 22/12/2026 em Códigos e Guia, no iGUT. Não pede outra.")
+    assert out[plans[1].chave][0] == "PARA UMA PESSOA" and "Colposcopia" in out[plans[1].chave][1]
+    assert igut.sent == [] and igut.finished == 0 and igut.status == {} and igut.uploads == []  # nada foi gravado

@@ -633,3 +633,29 @@ def test_combo_sem_abdome_marca_os_quatro_exames_do_combo_sem_o_abdome() -> None
                                         "ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"]
         assert "sem o abdome total" in " ".join(plan.avisos)
     assert "ECOGRAFIA DE ABDOME TOTAL" in CAT.plan(appt("COMBO")).exames[0].marcar  # o combo comum continua igual
+
+
+@pytest.mark.parametrize(("tipo", "codigos", "decisao", "trecho"), [
+    # O exame está em Códigos e Guia; o tipo não diz (casos reais de 06/01 e 15/01/2027).
+    ("Ecografia ambulatorial - 30 min", ["40901300", "40901386"], PREPARAR, "ECOGRAFIA TRANSVAGINAL COM DOPPLER"),
+    ("Procedimento", ["40901300"], PREPARAR, "ECOGRAFIA TRANSVAGINAL"),
+    ("Procedimento - Ambulatório", ["41301099"], PREPARAR, "COLETA DE PREVENTIVO"),
+    # Um código que o catálogo não sabe ler: uma pessoa, com o nome que o iGUT mostra.
+    ("Ecografia ambulatorial - 30 min", ["40901211", "40901122", "40901300", "40901386"], CONFERIR, "US - Órgãos superficiais (40901211)"),
+    ("Procedimento", ["41301544"], CONFERIR, "Colposcopia por vídeo (41301544)"),
+    ("Procedimento", ["40901386"], CONFERIR, "(40901386)"),  # Doppler sozinho: de quê?
+    ("Ecografia ambulatorial - 30 min", [], CONFERIR, "não diz com clareza"),
+])
+def test_marcacao_generica_le_os_codigos_do_igut(tipo: str, codigos: list[str], decisao: str, trecho: str) -> None:
+    nomes = {"40901211": "US - Órgãos superficiais", "41301544": "Colposcopia por vídeo"}
+    plan = EM_USO.plan({**appt(tipo, conv="INAS - GDF"), "igut_codes": codigos, "igut_nomes": nomes})
+    assert plan.decisao == decisao, plan.motivo
+    assert trecho in (plan.motivo if decisao == CONFERIR else plan.resumo()), (plan.motivo, plan.resumo())
+
+
+def test_tipo_que_diz_o_exame_nao_e_generico() -> None:
+    """'Procedimento - Implante...' diz o que é: os códigos não mudam a decisão."""
+    sem = EM_USO.plan(appt("Procedimento - Implante subdérmico hormonal", conv="INAS - GDF"))
+    com = EM_USO.plan({**appt("Procedimento - Implante subdérmico hormonal", conv="INAS - GDF"), "igut_codes": ["99999999"]})
+    assert (sem.decisao, sem.motivo) == (com.decisao, com.motivo)
+    assert not EM_USO.generic(appt("Procedimento - Implante subdérmico hormonal"))

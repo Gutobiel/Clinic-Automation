@@ -159,13 +159,13 @@ class MedicalOrderCatalog:
         text = _text(str(appt.get("appointment_type") or ""))
         # Tipos secundários do agendamento no iGUT: dizem o exame quando o tipo é genérico ("Ecografia ambulatorial - 30 min").
         vagos = (self.data.get("secundarios") or {}).get("genericos", [])
-        extras = [s for s in (_text(str(x)).strip() for x in appt.get("tipos_secundarios") or []) if s and not any(s.startswith(v) for v in vagos)]
+        extras = self._extras(appt)
         if extras:
             text = " + ".join(extras) if any(text.strip().startswith(v) for v in vagos) else " + ".join([text, *extras])
-        by_code = self.data.get("pelo_codigo") or {}
-        codes = [re.sub(r"\D", "", str(c)) for c in appt.get("igut_codes") or []]
-        if " ".join(text.split()) in by_code.get("tipos", []) and len(codes) == 1 and codes[0] in by_code.get("codigos", {}):
-            text = by_code["codigos"][codes[0]]  # o nome não diz; o código lançado no iGUT diz
+        elif self.generic(appt):
+            named, unknown = self._by_codes(appt)
+            if named and not unknown:
+                text = named  # o nome não diz; os códigos lançados no iGUT dizem
         for written, meaning in self.data["expressoes"].items():
             text = text.replace(written, f" {meaning} ")
         # "Transvaginal - Ana Exemplo", na agenda da própria Ana.
@@ -174,6 +174,29 @@ class MedicalOrderCatalog:
         if head and doctor and re.fullmatch(rf"\s*(?:DRA?\.? )?{re.escape(doctor[0])}(?: [A-Z]+){{0,3}}\s*", tail):
             text = head
         return " ".join(text.split())
+
+    def _extras(self, appt: dict[str, Any]) -> list[str]:
+        vagos = (self.data.get("secundarios") or {}).get("genericos", [])
+        return [s for s in (_text(str(x)).strip() for x in appt.get("tipos_secundarios") or []) if s and not any(s.startswith(v) for v in vagos)]
+
+    def generic(self, appt: dict[str, Any]) -> bool:
+        """Marcação de nome genérico ("Procedimento", "Ecografia ambulatorial"): o exame está em Códigos e Guia, no iGUT."""
+        flat = " ".join(_text(str(appt.get("appointment_type") or "")).split()).strip(" -")
+        return flat in (self.data.get("pelo_codigo") or {}).get("tipos", [])
+
+    def _by_codes(self, appt: dict[str, Any]) -> tuple[str, list[str]]:
+        """O exame pelos códigos lançados em Códigos e Guia; devolve também os códigos que o catálogo não sabe ler."""
+        by_code = self.data.get("pelo_codigo") or {}
+        codes = list(dict.fromkeys(c for c in (re.sub(r"\D", "", str(x)) for x in appt.get("igut_codes") or []) if c))
+        names: list[str] = []
+        for pair, name in (by_code.get("pares") or {}).items():
+            both = pair.split("+")
+            if all(c in codes for c in both):
+                names.append(name)
+                codes = [c for c in codes if c not in both]
+        unknown = [c for c in codes if c not in by_code.get("codigos", {})]
+        names += [by_code["codigos"][c] for c in codes if c in by_code.get("codigos", {})]
+        return " + ".join(names), unknown
 
     @staticmethod
     def _unexplained(rule: dict[str, Any], words: list[str], extra: list[str] | None = None) -> list[str] | None:
@@ -306,6 +329,13 @@ class MedicalOrderCatalog:
         estado = " ".join(normalize_text(appt.get("status_avulso")).split())
         if estado and estado in (self.data.get("estado_da_agenda") or {}):
             return result(CONFERIR, self.data["estado_da_agenda"][estado])
+        # Marcação genérica: o que vale são os códigos lançados no iGUT. Código que o catálogo não sabe ler: uma pessoa.
+        if appt.get("igut_codes") and not self._extras(appt) and self.generic(appt):
+            unknown = self._by_codes(appt)[1]
+            if unknown:
+                nomes = appt.get("igut_nomes") or {}
+                lidos = "; ".join(f"{nomes.get(c) or 'sem nome'} ({c})" for c in unknown)
+                return result(CONFERIR, f"Em Códigos e Guia, no iGUT: {lidos}. O sistema ainda não sabe qual pedido fazer para esse código.")
         # Sem tipo na agenda, o conector devolve "Consulta" e nenhum procedimento.
         if appt.get("procedures") == [] and text == "CONSULTA":
             return result(CONFERIR, "A agenda não diz o tipo do agendamento.")

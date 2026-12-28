@@ -850,7 +850,17 @@ async def simulate(
                 out[chave] = (group, why_)
 
         if plan.decisao == CONFERIR:
-            put("PARA UMA PESSOA", plan.motivo)
+            # Mesmo sem saber qual pedido fazer: se a equipe já lançou a guia no iGUT, não há nada para uma pessoa fazer.
+            try:
+                known = await records.guide(str(a["appointment_id"]))
+            except (OrderPreparationError, PlaywrightError):
+                known = {}
+            if tem_guia(known):
+                put("JÁ TEM GUIA", f"Guia {known['numero'] or 'sem número'} de {known['autorizada_em'] or '?'} em Códigos e Guia, no iGUT. Não pede outra.")
+            elif autorizado_na_agenda(a):
+                put("PARA UMA PESSOA", SEM_GUIA_NO_IGUT)
+            else:
+                put("PARA UMA PESSOA", plan.motivo)
             continue
         route = router.resolve(a["insurance"]["name"], a["professional"].get("specialty") or "", a["appointment_type"], a.get("explicit_tuss_codes"))
         if route is None:
@@ -993,7 +1003,6 @@ async def read_codes(catalog: MedicalOrderCatalog, appts: list[dict[str, Any]]) 
 
     Só lê, e só com o iGUT aberto no Chrome deste programa. Sem ele, essas marcações ficam em CONFERIR.
     """
-    generic = set((catalog.data.get("pelo_codigo") or {}).get("tipos", []))
     if not appts or not cdp_ready():
         return
     async with async_playwright() as pw:
@@ -1015,8 +1024,10 @@ async def read_codes(catalog: MedicalOrderCatalog, appts: list[dict[str, Any]]) 
                 if extra:
                     appt["tipos_secundarios"] = [t.strip() for t in extra[0].split("|") if t.strip()]
                     appt["anotacao"] = " ".join(extra[1].split())
-                if " ".join(normalize_text(appt.get("appointment_type")).split()) in generic:
-                    appt["igut_codes"] = [code for code, _ in await IgutRecords(page).codes(appointment_id)]
+                if catalog.generic(appt) and not catalog._extras(appt):
+                    rows = await IgutRecords(page).codes(appointment_id)
+                    appt["igut_codes"] = [code for code, _ in rows]
+                    appt["igut_nomes"] = {code: name for code, name in rows}
             except (OrderPreparationError, PlaywrightError, ValueError):
                 continue
 

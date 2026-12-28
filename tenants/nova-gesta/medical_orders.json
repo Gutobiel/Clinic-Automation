@@ -19,8 +19,11 @@
   "medico": "MARCONDES CARNEIRO LEITE JUNIOR",
   "pelo_codigo": {
     "_": "Marcações de nome genérico: o que é feito está no código lançado em Códigos, no iGUT. Só vale se for exatamente este código (visto em 46 de 46 coletas autorizadas).",
-    "tipos": ["PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO"],
-    "codigos": {"41301099": "COLETA DE PREVENTIVO"}
+    "_tipos": "O tipo inteiro, sem a duração (30 min). Um tipo que diz o exame ('Procedimento - Implante...') não entra. ECOGRAFIA AMBULATORIAL só quando não há tipo secundário (que diz o exame).",
+    "tipos": ["PROCEDIMENTO", "PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO", "ECOGRAFIA AMBULATORIAL"],
+    "_codigos": "Só códigos cujo nome na tabela TUSS diz um exame só, sem dúvida. Se algum código lançado não estiver aqui, uma pessoa confere. 40901211 (órgãos superficiais: tireoide ou axilas?), 40901203 e o Doppler 40901386 sozinho ficam de fora até a equipe dizer. Lucas, 28/12/2026.",
+    "codigos": {"41301099": "COLETA DE PREVENTIVO", "40901300": "TRANSVAGINAL", "40901122": "ABDOME TOTAL", "40901114": "ECOGRAFIA MAMARIA"},
+    "pares": {"40901300+40901386": "TRANSVAGINAL DOPPLER"}
   },
   "triagem_junto": {
     "_": "Regra da equipe (27/12/2026): triagem sozinha é R06.0; junto com transvaginal + doppler da mesma paciente no mesmo dia, o CID da triagem é o do exame, Z01.4.",
