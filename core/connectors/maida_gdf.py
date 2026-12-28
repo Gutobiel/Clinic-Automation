@@ -34,10 +34,45 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LOGIN_URL = "https://gdf.maida.health/sso/login"
 DEFAULT_CONSULT_URL = "https://gdf.maida.health/solicitacoes/consulta"
+DEFAULT_SP_SADT_URL = "https://gdf.maida.health/solicitacoes/sp-sadt"
 DEFAULT_HISTORY_URL = "https://gdf.maida.health/solicitacoes/historico/solicitacao"
 DEFAULT_REQUESTER_DOCTOR = "MARCONDES CARNEIRO LEITE JUNIOR"
 DEFAULT_REQUESTER_CRM = "17641"
 DEFAULT_CBO = "225250"
+MAX_GDF_ATTACHMENT_BYTES = 15 * 1024 * 1024  # Limite informado na tela SP/SADT GDF Saúde: 15 MB
+ALLOWED_GDF_ATTACHMENT_EXTS = {".pdf", ".jpg", ".jpeg", ".png"}
+
+
+def validate_gdf_attachment(file_path: str | Path) -> Path:
+    """Valida arquivo de pedido médico antes do upload no portal INAS — GDF Saúde."""
+    path = Path(file_path)
+    if not path.exists() or not path.is_file():
+        raise MaidaGdfError(f"Arquivo de pedido médico não encontrado: {path}")
+    ext = path.suffix.lower()
+    if ext not in ALLOWED_GDF_ATTACHMENT_EXTS:
+        raise MaidaGdfError(
+            f"Extensão '{ext}' não suportada pelo GDF Saúde (use PDF, JPG, JPEG ou PNG)."
+        )
+    size = path.stat().st_size
+    if size <= 0:
+        raise MaidaGdfError(f"Arquivo de pedido médico está vazio: {path}")
+    if size > MAX_GDF_ATTACHMENT_BYTES:
+        mb = size / (1024 * 1024)
+        raise MaidaGdfError(
+            f"Pedido médico ({mb:.2f} MB) excede o limite de 15 MB do portal GDF Saúde."
+        )
+    return path
+
+
+def resolve_gdf_service_type(appointment_type: str, specialty: str = "") -> list[str]:
+    """Resolve os tokens preferidos para 'Tipo de Atendimento*' na guia SP/SADT do GDF Saúde."""
+    appt = _norm(appointment_type)
+    spec = _norm(specialty)
+    if any(k in appt for k in ("ECOGRAFIA", "ULTRASSOM", "EXAME", "DOPPLER", "MORFOLOG", "HEMOGRAMA", "LAB", "COLPOSCOPIA", "BIOPSIA")):
+        return ["05 - EXAME", "EXAME"]
+    if any(k in appt or k in spec for k in ("TERAPIA", "SESSAO", "FISIOT", "PSICOL", "FONO", "NUTRI", "LASER")):
+        return ["03 - OUTRAS TERAPIAS", "OUTRAS TERAPIAS", "04 - CONSULTA", "05 - EXAME"]
+    return ["04 - CONSULTA", "CONSULTA", "05 - EXAME"]
 
 
 class MaidaGdfError(RuntimeError):
@@ -261,6 +296,7 @@ class MaidaGdfConnector:
         *,
         login_url: str | None = None,
         consult_url: str | None = None,
+        sp_sadt_url: str | None = None,
         history_url: str | None = None,
         username: str | None = None,
         password: str | None = None,
@@ -276,6 +312,7 @@ class MaidaGdfConnector:
     ) -> None:
         self.login_url = login_url or os.getenv("GDF_SAUDE_LOGIN_URL") or DEFAULT_LOGIN_URL
         self.consult_url = consult_url or os.getenv("GDF_SAUDE_CONSULT_URL") or DEFAULT_CONSULT_URL
+        self.sp_sadt_url = sp_sadt_url or os.getenv("GDF_SAUDE_SP_SADT_URL") or DEFAULT_SP_SADT_URL
         self.history_url = history_url or os.getenv("GDF_SAUDE_HISTORY_URL") or DEFAULT_HISTORY_URL
         self.username = (
             username
@@ -502,6 +539,24 @@ class MaidaGdfConnector:
             cons_card = self._p.get_by_text(re.compile(r"^Consulta$", re.I)).first
             if await cons_card.count():
                 await cons_card.click(timeout=10_000)
+                await asyncio.sleep(1.5)
+
+        search_input = self._p.locator('input[placeholder*="benefici" i]').first
+        await search_input.wait_for(state="visible", timeout=20_000)
+
+    async def _open_sp_sadt_form(self) -> None:
+        await self._p.goto(self.sp_sadt_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+        await asyncio.sleep(2.5)
+        await self._check_portal_instability("abrir Solicitação de SP/SADT")
+
+        if "/solicitacoes/sp-sadt" not in self._p.url.lower():
+            sol_card = self._p.get_by_text(re.compile(r"^Solicitações$", re.I)).first
+            if await sol_card.count():
+                await sol_card.click(timeout=10_000)
+                await asyncio.sleep(1.5)
+            sadt_card = self._p.get_by_text(re.compile(r"SP/?SADT", re.I)).first
+            if await sadt_card.count():
+                await sadt_card.click(timeout=10_000)
                 await asyncio.sleep(1.5)
 
         search_input = self._p.locator('input[placeholder*="benefici" i]').first
@@ -986,6 +1041,234 @@ class MaidaGdfConnector:
             fallback_first=False,
         )
 
+    async def _attach_medical_order_sp_sadt(self, pdf_path: Path) -> dict[str, Any]:
+        """Anexa o PDF do pedido médico no modal 'Anexar arquivo' da tela SP/SADT do GDF Saúde."""
+        validated = validate_gdf_attachment(pdf_path)
+
+        # 1. Abre o modal clicando em '+ Anexar arquivo'
+        attach_btn = self._p.get_by_role("button", name=re.compile(r"Anexar\s+arquivo", re.I)).first
+        if not await attach_btn.count():
+            raise MaidaGdfError(
+                "Botão '+ Anexar arquivo' não encontrado na seção Anexos da tela SP/SADT."
+            )
+        await attach_btn.scroll_into_view_if_needed()
+        await attach_btn.click(timeout=10_000)
+        await asyncio.sleep(1.2)
+
+        # 2. Seleciona 'Tipo de documento*' no modal (obrigatório no Maida/GDF)
+        chosen_doc_type = await self._select_maida_dropdown(
+            "Tipo de documento",
+            preferred_tokens=["PEDIDO MEDICO", "PEDIDO", "SOLICITACAO MEDICA", "SOLICITACAO", "ENCAMINHAMENTO", "LAUDO"],
+            required=False,
+            fallback_first=True,
+        )
+        await asyncio.sleep(0.5)
+
+        # 3. Envia o arquivo para o <input type="file" id="file"> dentro do modal
+        file_input = self._p.locator('input[type="file"]#file, input[type="file"]').first
+        if not await file_input.count():
+            raise MaidaGdfError("Input de upload (input#file) não encontrado no modal Anexar arquivo.")
+        await file_input.set_input_files(str(validated))
+        await asyncio.sleep(1.5)
+
+        # 4. Clica em 'Concluir' dentro do modal para efetivar o anexo na solicitação
+        conclude_btn = self._p.locator(
+            'button:visible:not([disabled])',
+            has_text=re.compile(r"^Concluir$", re.I),
+        ).first
+        await conclude_btn.wait_for(state="visible", timeout=10_000)
+        await conclude_btn.click(timeout=10_000)
+        await asyncio.sleep(1.8)
+
+        body_after = await self._body_text()
+        stem_prefix = validated.stem[:16].lower()
+        confirmed = (
+            validated.name.lower() in body_after.lower()
+            or (bool(stem_prefix) and stem_prefix in body_after.lower())
+        )
+        logger.info(
+            "Pedido médico '%s' anexado na solicitação SP/SADT do GDF Saúde (tipo=%s, confirmado_ui=%s).",
+            validated.name,
+            chosen_doc_type or "padrão",
+            confirmed,
+        )
+        return {
+            "attached": True,
+            "confirmed_in_ui": confirmed,
+            "file_name": validated.name,
+            "document_type": chosen_doc_type or "",
+        }
+
+    async def _fill_sp_sadt_form(
+        self,
+        *,
+        doctor_name: str,
+        doctor_crm: str,
+        cbo: str,
+        specialty: str,
+        appointment_type: str,
+        procedure_codes: list[str],
+        cid: str,
+        requester_doctor: str = DEFAULT_REQUESTER_DOCTOR,
+        medical_order_pdf_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """Preenche o formulário de Solicitação de SP/SADT e anexa o pedido médico no GDF Saúde."""
+        # 1. Contratado solicitante
+        req_terms = [requester_doctor, DEFAULT_REQUESTER_CRM]
+        await self._select_maida_dropdown(
+            "Profissional solicitante",
+            occurrence=0,
+            search_terms=req_terms,
+            preferred_tokens=[_norm(requester_doctor), DEFAULT_REQUESTER_CRM],
+            required=False,
+            fallback_first=True,
+        )
+        await self._select_maida_dropdown(
+            "Código CBO",
+            occurrence=0,
+            search_terms=None,
+            preferred_tokens=["999999", _norm(cbo or DEFAULT_CBO)],
+            required=False,
+            fallback_first=True,
+        )
+
+        # 2. Dados da solicitação
+        await self._select_maida_dropdown(
+            "Regime de Atendimento",
+            preferred_tokens=["01 - AMBULATORIAL", "AMBULATORIAL"],
+            required=True,
+            fallback_first=True,
+        )
+
+        target_spec = resolve_gdf_specialty(specialty)
+        await self._select_maida_dropdown(
+            "Especialidade da guia",
+            search_terms=[target_spec, target_spec.split()[0]],
+            preferred_tokens=[target_spec],
+            required=True,
+            fallback_first=False,
+        )
+
+        await self._select_maida_dropdown(
+            "Caráter do Atendimento",
+            preferred_tokens=["1 - ELETIVO", "ELETIVO"],
+            required=True,
+            fallback_first=True,
+        )
+
+        service_tokens = resolve_gdf_service_type(appointment_type, specialty)
+        await self._select_maida_dropdown(
+            "Tipo de Atendimento",
+            preferred_tokens=service_tokens,
+            required=True,
+            fallback_first=True,
+        )
+
+        resolved_cid = resolve_gdf_cid(specialty, appointment_type, explicit_cid=cid)
+        cid_terms = [resolved_cid]
+        if resolved_cid != "Z014" and "GINEC" in _norm(specialty):
+            cid_terms.append("Z014")
+        if "Z000" not in cid_terms:
+            cid_terms.append("Z000")
+        await self._select_maida_dropdown(
+            "CID-10 (Principal)",
+            search_terms=cid_terms,
+            preferred_tokens=cid_terms,
+            required=True,
+            fallback_first=False,
+        )
+
+        # 3. Contratado executante
+        doc_norm = _norm(doctor_name)
+        doc_tokens = [t for t in doc_norm.split() if len(t) > 2]
+        doc_crm_digits = re.sub(r"\D", "", str(doctor_crm or "")).strip()
+        doc_searches = build_gdf_doctor_search_terms(doctor_name, doctor_crm)
+        required_doc_tokens: list[str] = []
+        if doc_tokens:
+            required_doc_tokens.append(doc_tokens[0])
+        elif doc_crm_digits:
+            required_doc_tokens.append(doc_crm_digits)
+
+        await self._select_maida_dropdown(
+            "Profissional executante",
+            occurrence=0,
+            search_terms=doc_searches,
+            preferred_tokens=[doc_norm[:40].strip(), doc_norm]
+            + doc_tokens
+            + ([doc_crm_digits] if doc_crm_digits else []),
+            required_any_tokens=required_doc_tokens,
+            required=True,
+            fallback_first=False,
+        )
+        await asyncio.sleep(0.8)
+
+        await self._select_maida_dropdown(
+            "Código CBO",
+            occurrence=1,
+            search_terms=None,
+            preferred_tokens=[cbo or DEFAULT_CBO, "GINECOLOGISTA", "OBSTETRA", "PEDIATRA", "999999"],
+            required=True,
+            fallback_first=True,
+        )
+
+        # 4. Adicionar procedimento(s) ou item(ns) assistencial(is)
+        for code in procedure_codes:
+            clean_code = str(code).strip()
+            if not clean_code:
+                continue
+            await self._select_maida_dropdown(
+                "Tabela",
+                preferred_tokens=["22 - TUSS", "TUSS", "22", "PROPRIA"],
+                required=True,
+                fallback_first=True,
+            )
+            await asyncio.sleep(0.5)
+            await self._select_maida_dropdown(
+                "Código e descrição do procedimento ou item",
+                search_terms=[clean_code],
+                preferred_tokens=[clean_code],
+                required=True,
+                fallback_first=False,
+            )
+            await asyncio.sleep(0.4)
+
+            # Quantidade inicia em 0: clica no botão '+' para incrementar para 1
+            plus_clicked = await self._p.evaluate(
+                """() => {
+                    const labels = [...document.querySelectorAll('label, span, p, div')];
+                    const qLabel = labels.find(el => /^quantidade\\*?$/i.test((el.innerText || '').trim()));
+                    if (!qLabel) return false;
+                    let box = qLabel.parentElement;
+                    for (let i = 0; i < 4 && box; i++) {
+                        const btns = [...box.querySelectorAll('button')];
+                        const plusBtn = btns.find(b => (b.innerText || '').trim() === '+');
+                        if (plusBtn) { plusBtn.click(); return true; }
+                        box = box.parentElement;
+                    }
+                    return false;
+                }"""
+            )
+            if not plus_clicked:
+                plus_loc = self._p.locator("button", has_text=re.compile(r"^\+$")).first
+                if await plus_loc.count():
+                    await plus_loc.click(timeout=5_000)
+            await asyncio.sleep(0.4)
+
+            add_btn = self._p.locator(
+                "button:visible:not([disabled])",
+                has_text=re.compile(r"Adicionar$", re.I),
+            ).first
+            await add_btn.wait_for(state="visible", timeout=10_000)
+            await add_btn.click(timeout=10_000)
+            await asyncio.sleep(1.0)
+
+        # 5. Anexos (Pedido Médico)
+        attach_info: dict[str, Any] = {"attached": False}
+        if medical_order_pdf_path is not None:
+            attach_info = await self._attach_medical_order_sp_sadt(medical_order_pdf_path)
+
+        return attach_info
+
     async def _submit_and_confirm(self) -> dict[str, Any]:
         next_btn = self._p.get_by_role("button", name=re.compile(r"Pr[oó]ximo", re.I)).first
         await next_btn.click(timeout=15_000)
@@ -1249,12 +1532,19 @@ class MaidaGdfConnector:
         appointment_date: str = "",
         appointment_type: str = "Consulta",
         cid: str = "",
+        guide_type: str = "Consulta",
+        medical_order_pdf_path: str | Path | None = None,
         pdf_dest: str | Path | None = None,
     ) -> dict[str, Any]:
-        """Emite e captura uma guia de Consulta no portal INAS — GDF Saúde (Maida)."""
+        """Emite e captura uma guia de Consulta ou SP/SADT (com anexo) no portal INAS — GDF Saúde."""
         codes = [str(c).strip() for c in (procedure_codes or ["10101012"]) if str(c).strip()]
         tuss_code = codes[0] if codes else "10101012"
         resolved_cid = resolve_gdf_cid(specialty, appointment_type, explicit_cid=cid)
+        use_sp_sadt = _norm(guide_type) != "CONSULTA" or bool(medical_order_pdf_path)
+
+        validated_order_pdf: Path | None = None
+        if medical_order_pdf_path:
+            validated_order_pdf = validate_gdf_attachment(medical_order_pdf_path)
 
         result: dict[str, Any] = {
             "status": "FAILED",
@@ -1264,6 +1554,8 @@ class MaidaGdfConnector:
             "auth_password": "",
             "validity_date": "",
             "pdf_path": "",
+            "medical_order_attached": False,
+            "guide_type": "SP/SADT" if use_sp_sadt else "Consulta",
             "screenshot_path": "",
             "steps": [],
             "errors": [],
@@ -1271,9 +1563,11 @@ class MaidaGdfConnector:
 
         if self.dry_run:
             result["status"] = "DRY_RUN"
+            anexo_msg = f", anexo={validated_order_pdf.name}" if validated_order_pdf else ""
+            tipo_label = "SP/SADT" if use_sp_sadt else "consulta"
             result["message"] = (
-                f"[DRY RUN] Emitiria guia de consulta GDF Saúde para {patient_name} "
-                f"(cartão={card_number}, CPF={patient_cpf}, TUSS={tuss_code}, CID={resolved_cid})."
+                f"[DRY RUN] Emitiria guia de {tipo_label} GDF Saúde para {patient_name} "
+                f"(cartão={card_number}, CPF={patient_cpf}, TUSS={codes}, CID={resolved_cid}{anexo_msg})."
             )
             return result
 
@@ -1281,8 +1575,12 @@ class MaidaGdfConnector:
             await self._login()
             result["steps"].append("Login GDF Saúde / Workspace concluído")
 
-            await self._open_consultation_form()
-            result["steps"].append("Tela Solicitação de consulta aberta")
+            if use_sp_sadt:
+                await self._open_sp_sadt_form()
+                result["steps"].append("Tela Solicitação de SP/SADT aberta")
+            else:
+                await self._open_consultation_form()
+                result["steps"].append("Tela Solicitação de consulta aberta")
 
             await self._select_beneficiary(
                 card_number=card_number,
@@ -1291,17 +1589,35 @@ class MaidaGdfConnector:
             )
             result["steps"].append("Beneficiário selecionado")
 
-            await self._fill_consultation_form(
-                doctor_name=doctor_name,
-                doctor_crm=doctor_crm,
-                cbo=cbo,
-                specialty=specialty,
-                appointment_date=appointment_date,
-                appointment_type=appointment_type,
-                tuss_code=tuss_code,
-                cid=resolved_cid,
-            )
-            result["steps"].append(f"Formulário preenchido (TUSS {tuss_code}, CID {resolved_cid})")
+            if use_sp_sadt:
+                att_info = await self._fill_sp_sadt_form(
+                    doctor_name=doctor_name,
+                    doctor_crm=doctor_crm,
+                    cbo=cbo,
+                    specialty=specialty,
+                    appointment_type=appointment_type,
+                    procedure_codes=codes,
+                    cid=resolved_cid,
+                    medical_order_pdf_path=validated_order_pdf,
+                )
+                result["steps"].append(
+                    f"Formulário SP/SADT preenchido (TUSS {codes}, CID {resolved_cid})"
+                )
+                if att_info.get("attached"):
+                    result["medical_order_attached"] = True
+                    result["steps"].append(f"Pedido médico anexado ({att_info.get('file_name')})")
+            else:
+                await self._fill_consultation_form(
+                    doctor_name=doctor_name,
+                    doctor_crm=doctor_crm,
+                    cbo=cbo,
+                    specialty=specialty,
+                    appointment_date=appointment_date,
+                    appointment_type=appointment_type,
+                    tuss_code=tuss_code,
+                    cid=resolved_cid,
+                )
+                result["steps"].append(f"Formulário preenchido (TUSS {tuss_code}, CID {resolved_cid})")
 
             created = await self._submit_and_confirm()
             guide_number = created.get("guide_number") or ""

@@ -49,8 +49,8 @@ from core.domain.medical_order_policy import MedicalOrderPolicy  # noqa: E402
 from core.orchestrator.runner import GuideOrchestrator  # noqa: E402
 
 CONVENIO_PRESETS = [
-    ("SAUDE CAIXA", "Saúde Caixa (Benner WES via AMHP) [Validado]"),
-    ("INAS - GDF", "INAS — GDF Saúde (Maida Health) [Consultas sem pedido]"),
+    ("SAUDE CAIXA", "Saúde Caixa (Benner WES via AMHP) [Consultas + Pedido Médico]"),
+    ("INAS - GDF", "INAS — GDF Saúde (Maida Health) [Consultas + SP/SADT com Pedido Médico]"),
 ]
 
 
@@ -229,7 +229,8 @@ async def main() -> int:
     parser.add_argument("--motor", choices=["openai", "benner"], default="openai", help="openai = Agente IA OpenAI ao vivo; benner = Conector determinístico Benner WES")
     parser.add_argument("--slow-mo", type=int, default=260, help="Slow motion do Chromium em ms")
     parser.add_argument("--max-steps", type=int, default=65, help="Máximo de passos da IA OpenAI")
-    parser.add_argument("--incluir-com-pedido", action="store_true", help="Inclui agendamentos que exigem pedido médico (por padrão lista apenas consultas sem pedido)")
+    parser.add_argument("--incluir-com-pedido", action="store_true", help="(Legado — agora todos os agendamentos com e sem pedido são exibidos por padrão)")
+    parser.add_argument("--somente-sem-pedido", action="store_true", help="Oculta agendamentos que exigem pedido médico")
     parser.add_argument("--sem-fechar-igut", action="store_true", help="Não abre o iGUT para anexar o PDF/fechar a guia após autorização")
     parser.add_argument("--auto", action="store_true", help="Não faz perguntas interativas (usa os parâmetros CLI)")
     args = parser.parse_args()
@@ -308,7 +309,7 @@ async def main() -> int:
                 and _convenio_matches(convenio, str((a.get("insurance") or {}).get("name") or ""))
             ]
 
-    if not args.incluir_com_pedido and appointments:
+    if args.somente_sem_pedido and not args.incluir_com_pedido and appointments:
         no_order = [
             a for a in appointments
             if not policy.evaluate(
@@ -319,11 +320,11 @@ async def main() -> int:
         ]
         hidden_count = len(appointments) - len(no_order)
         if hidden_count > 0:
-            print(f"  [Filtro clínico] {hidden_count} agendamento(s) que exigem pedido médico foram ocultados (mantendo apenas consultas sem pedido).")
+            print(f"  [Filtro clínico] {hidden_count} agendamento(s) que exigem pedido médico foram ocultados (--somente-sem-pedido).")
         appointments = no_order
 
     if not appointments:
-        print(f"\n[Aviso] Nenhuma consulta sem pedido médico encontrada no iGUT para {convenio} em {_format_br(date_start)}..{_format_br(date_end)}.")
+        print(f"\n[Aviso] Nenhum agendamento encontrado no iGUT para {convenio} em {_format_br(date_start)}..{_format_br(date_end)}.")
         return 1
 
     # 3. Filtro opcional de especialidade
@@ -598,6 +599,11 @@ async def main() -> int:
     print("=" * 82)
     print("Status job :", job_out["status"])
     print("Auditoria  :", result["audit"]["status"])
+    if meta_out.get("medical_order_local_path") or meta_out.get("medical_order_source"):
+        print(
+            "Pedido Méd.:",
+            f"origem={meta_out.get('medical_order_source') or '-'} | arquivo={meta_out.get('medical_order_local_path') or '-'}",
+        )
     if result.get("circuit_breaker"):
         cb = result["circuit_breaker"]
         print("Circuit Brk:", f"ABERTO até {cb.get('cooldown_until')} ({cb.get('reason')})")

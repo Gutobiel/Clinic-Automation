@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 import subprocess
 import sys
@@ -10,10 +11,12 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from core.api.dashboard import router as dashboard_router
 from core.api.mock_portal import router as mock_portal_router
 from core.config.settings import AppSettings
 from core.domain.models import CrmWebhookPayload, GuideJob, GuideJobStatus
 from core.orchestrator.runner import GuideOrchestrator
+from core.orchestrator.scheduler import AutonomousScheduler
 
 
 class CreateJobRequest(BaseModel):
@@ -60,16 +63,29 @@ def create_app(
 ) -> FastAPI:
     app_settings = settings or AppSettings.load()
     orch = orchestrator or GuideOrchestrator(app_settings)
+    scheduler = AutonomousScheduler(orch)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if app_settings.scheduler_enabled:
+            scheduler.start()
+        try:
+            yield
+        finally:
+            await scheduler.stop()
 
     app = FastAPI(
         title="Clinic Automation API (Aegis + Hermes)",
-        version="0.1.0",
-        description="Plataforma multi-clínica para auditoria Anti-Glosa e emissão/monitoramento de guias médicas por IA.",
+        version="0.2.0",
+        description="Plataforma multi-clínica para auditoria Anti-Glosa, pedidos médicos automáticos, emissão/monitoramento de guias e Central de Operações.",
+        lifespan=lifespan,
     )
     app.state.settings = app_settings
     app.state.orchestrator = orch
+    app.state.scheduler = scheduler
     app.state.recent_webhooks = []
     app.include_router(mock_portal_router)
+    app.include_router(dashboard_router)
 
     @app.get("/")
     async def root() -> dict[str, Any]:
@@ -77,7 +93,9 @@ def create_app(
             "service": "AEGIS Clinic Automation (Hermes Worker)",
             "status": "online",
             "tenant_slug": app_settings.tenant_slug,
+            "dashboard_url": "/dashboard",
             "webhook_endpoint": "/api/v1/webhooks/crm-event",
+            "scheduler": scheduler.status_snapshot(),
             "recent_webhooks_count": len(app.state.recent_webhooks),
             "recent_webhooks": app.state.recent_webhooks[:10],
         }

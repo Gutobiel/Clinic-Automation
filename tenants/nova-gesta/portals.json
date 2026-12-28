@@ -2,6 +2,7 @@
   "portals": {
     "gdf_saude": {
       "display_name": "INAS — GDF Saúde",
+      "automation_status": "active",
       "motor": "MaidaGdfWorker",
       "provider_mode": "direct_with_amhp_requester",
       "login_url": "https://gdf.maida.health/sso/login",
@@ -14,8 +15,19 @@
       "never_trigger_password_reset": true,
       "aliases": ["GDF SAUDE", "INAS", "INAS GDF", "INAS - GDF", "GDF SAÚDE", "GDF"]
     },
+    "saude_caixa": {
+      "display_name": "Saúde Caixa (CEF)",
+      "automation_status": "active",
+      "motor": "BennerWesWorker",
+      "wes_mode": "sadt_2_passos",
+      "provider_mode": "amhp",
+      "base_url": "https://credenciadosaude.caixa.gov.br/pagemain.aspx",
+      "never_trigger_password_reset": true,
+      "aliases": ["SAUDE CAIXA", "SAÚDE CAIXA", "CAIXA", "CEF"]
+    },
     "postal_saude": {
       "display_name": "Postal Saúde (ECT)",
+      "automation_status": "coming_soon",
       "motor": "BennerWesWorker",
       "wes_mode": "consulta_1_passo",
       "provider_mode": "direct",
@@ -25,6 +37,7 @@
     },
     "plan_assiste": {
       "display_name": "Plan-Assiste (MPU / MPF)",
+      "automation_status": "coming_soon",
       "motor": "BennerWesWorker",
       "wes_mode": "sadt_2_passos",
       "provider_mode": "direct",
@@ -32,17 +45,9 @@
       "never_trigger_password_reset": true,
       "aliases": ["PLAN-ASSISTE", "PLAN ASSISTE", "MPU", "MPF"]
     },
-    "saude_caixa": {
-      "display_name": "Saúde Caixa (CEF)",
-      "motor": "BennerWesWorker",
-      "wes_mode": "sadt_2_passos",
-      "provider_mode": "amhp",
-      "base_url": "https://credenciadosaude.caixa.gov.br/pagemain.aspx",
-      "never_trigger_password_reset": true,
-      "aliases": ["SAUDE CAIXA", "SAÚDE CAIXA", "CAIXA", "CEF"]
-    },
     "benner_conecta_amhp": {
       "display_name": "Benner Conecta (AMHP-DF)",
+      "automation_status": "coming_soon",
       "motor": "BennerConectaWorker",
       "provider_mode": "amhp",
       "login_url": "https://portalconectasaude.com.br/Account/Login",
@@ -61,6 +66,7 @@
     },
     "prosaude_tjdft": {
       "display_name": "Pró-Saúde (TJDFT)",
+      "automation_status": "coming_soon",
       "motor": "BennerConectaWorker",
       "provider_mode": "direct",
       "consult_url": "https://prosaudeconecta.tjdft.jus.br/Guias/Consulta/NovaConsulta",
@@ -70,6 +76,7 @@
     },
     "amil": {
       "display_name": "Amil",
+      "automation_status": "coming_soon",
       "motor": "AmilWorker",
       "provider_mode": "direct",
       "auth_request_url": "https://credenciado.amil.com.br/pedidos-autorizacao",
@@ -78,6 +85,7 @@
     },
     "pf_saude": {
       "display_name": "PF Saúde (Polícia Federal)",
+      "automation_status": "coming_soon",
       "motor": "WebPlanWorker",
       "provider_mode": "amhp",
       "login_url": "https://novowebplanpfdf.facilinformatica.com.br/GuiasTISS/Logon",
@@ -88,6 +96,7 @@
     },
     "tst_saude": {
       "display_name": "TST-Saúde",
+      "automation_status": "coming_soon",
       "motor": "TstSaudeWorker",
       "provider_mode": "direct",
       "request_url": "https://aplicacao.tstsaude.tst.jus.br/tstsaude/SolicitarProcedimento.do",

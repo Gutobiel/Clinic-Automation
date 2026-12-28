@@ -14,6 +14,7 @@ from core.config.settings import AppSettings, TenantPack, load_tenant_pack
 from core.connectors.benner_wes import BennerWesConnector
 from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
+from core.connectors.igut_medical_order import IgutMedicalOrderClient, MedicalOrderLookupResult
 from core.connectors.igut_web import IgutWebScraper, _build_doc_name
 from core.connectors.maida_gdf import MaidaGdfConnector
 from core.connectors.notifier import ClinicNotifier
@@ -46,6 +47,7 @@ class GuideOrchestrator:
         notifier: ClinicNotifier | None = None,
         auditor: AntiGlosaAuditor | None = None,
         browser_agent: BrowserAiAgent | None = None,
+        medical_order_client: IgutMedicalOrderClient | None = None,
     ) -> None:
         self.settings = settings
         self.pack = tenant_pack or load_tenant_pack(settings.tenant_slug)
@@ -56,6 +58,7 @@ class GuideOrchestrator:
         self.notifier = notifier or ClinicNotifier(settings)
         self.auditor = auditor or AntiGlosaAuditor()
         self.browser_agent = browser_agent or BrowserAiAgent(settings)
+        self.medical_order_client = medical_order_client
 
     DEFAULT_CBO = "225250"
 
@@ -339,6 +342,17 @@ class GuideOrchestrator:
             except Exception as drive_exc:
                 logger.warning("Falha transitória ao consultar Google Drive para job %s (seguindo com dossiê disponível): %s", job.id, drive_exc)
 
+        # 1b. Pré-requisito de Pedido Médico (varredura no Prontuário iGUT <= 30 dias + emissão 100% automática Dr. Marcondes)
+        if route.requires_medical_order_attachment:
+            job, medical_order_local_path = await self._ensure_medical_order_if_needed(
+                job=job,
+                route=route,
+                dossier=dossier,
+                medical_order_files=medical_order_files,
+                medical_order_local_path=medical_order_local_path,
+                headless_override=headless_override,
+            )
+
         # 2. Auditoria Anti-Glosa
         self.store.update_job(job.id, status=GuideJobStatus.ANTI_GLOSA_AUDIT)
         audit = self.auditor.audit(
@@ -347,7 +361,7 @@ class GuideOrchestrator:
             dossier,
             medical_order_files=medical_order_files,
         )
-        if audit.extracted_card_number and not job.card_number:
+        if audit.extracted_card_number and audit.extracted_card_number != job.card_number and audit.approved:
             job = self.store.update_job(job.id, card_number=audit.extracted_card_number) or job
 
         self.store.record_event(
@@ -379,6 +393,7 @@ class GuideOrchestrator:
                 status=GuideJobStatus.BLOCKED_MISSING_DOCS,
                 denial_reason=audit.alert_message,
             ) or job
+            self._record_audit_dashboard_alert(job, route, audit)
             await self.notifier.notify_anti_glosa_block(job, audit)
             return {"job": job.model_dump(), "audit": audit.model_dump(), "execution": None}
 
@@ -450,6 +465,7 @@ class GuideOrchestrator:
             exec_result = await self._execute_benner_wes(
                 job=job,
                 route=route,
+                medical_order_local_path=medical_order_local_path,
                 target_url_override=target_url_override,
                 portal_credentials_override=portal_credentials_override,
                 headless_override=headless_override,
@@ -459,7 +475,6 @@ class GuideOrchestrator:
         elif (
             route.portal_key == "gdf_saude"
             and route.motor == "MaidaGdfWorker"
-            and route.guide_type == "Consulta"
             and (
                 not target_url_override
                 or "maida.health" in target_url_override
@@ -469,6 +484,7 @@ class GuideOrchestrator:
             exec_result = await self._execute_maida_gdf(
                 job=job,
                 route=route,
+                medical_order_local_path=medical_order_local_path,
                 target_url_override=target_url_override,
                 portal_credentials_override=portal_credentials_override,
                 headless_override=headless_override,
@@ -506,10 +522,12 @@ class GuideOrchestrator:
             },
         )
 
-        # 5. Atualiza status e dispara ações pós-portal (Drive + iGUT + Notifier)
+        # 5. Atualiza status e dispara ações pós-portal (Drive + iGUT + Notifier + Dashboard Alerts)
         breaker_payload: dict[str, Any] | None = None
         if exec_result.final_status == "AUTHORIZED":
             self.store.close_portal_breaker(job.tenant_slug, route.portal_key)
+            self.store.auto_resolve_portal_alerts(job.tenant_slug, route.portal_key)
+            self.store.auto_resolve_job_alerts(job.id)
             drive_pdf_id: str | None = None
             drive_pdf_link: str | None = None
 
@@ -582,6 +600,19 @@ class GuideOrchestrator:
                     job.igut_appointment_id,
                     igut_close["errors"],
                 )
+                self.store.create_alert(
+                    job.tenant_slug,
+                    category="EXECUTION_ERROR",
+                    severity="WARNING",
+                    title=f"Guia autorizada, mas fechamento no iGUT falhou — {job.patient_name}",
+                    message="; ".join(str(e) for e in igut_close["errors"]),
+                    recommended_action="Abrir a guia autorizada no PDF e finalizar o status/anexo manualmente no iGUT.",
+                    job_id=job.id,
+                    portal_key=route.portal_key,
+                    patient_name=job.patient_name,
+                    insurance_name=job.insurance_name,
+                    screenshot_path=exec_result.screenshot_path,
+                )
 
             job = self.store.update_job(
                 job.id,
@@ -601,6 +632,7 @@ class GuideOrchestrator:
 
         elif exec_result.final_status == "IN_ANALYSIS":
             self.store.close_portal_breaker(job.tenant_slug, route.portal_key)
+            self.store.auto_resolve_portal_alerts(job.tenant_slug, route.portal_key)
             job = self.store.update_job(
                 job.id,
                 status=GuideJobStatus.IN_ANALYSIS,
@@ -610,13 +642,43 @@ class GuideOrchestrator:
             await self.notifier.notify_guide_in_analysis(job, exec_result)
 
         elif exec_result.final_status == "DENIED":
+            from core.orchestrator.insights import diagnose_glosa_causes
+
             self.store.close_portal_breaker(job.tenant_slug, route.portal_key)
+            self.store.auto_resolve_portal_alerts(job.tenant_slug, route.portal_key)
             job = self.store.update_job(
                 job.id,
                 status=GuideJobStatus.DENIED,
                 denial_reason=exec_result.denial_reason,
                 metadata_patch={"screenshot_path": exec_result.screenshot_path},
             ) or job
+            diag = diagnose_glosa_causes(
+                denial_reason=exec_result.denial_reason or "",
+                appointment_type=job.appointment_type,
+                procedure_codes=job.procedure_codes,
+                metadata=job.metadata,
+            )
+            causes_text = "\n".join(f"• {c}" for c in diag["probable_causes"])
+            self.store.create_alert(
+                job.tenant_slug,
+                category="GLOSA_DENIED",
+                severity="CRITICAL",
+                title=f"Guia negada / Glosa ({route.display_name}) — {job.patient_name}",
+                message=(
+                    f"Retorno do portal: {diag['original_reason']}\n\n"
+                    f"Possíveis causas analisadas pela IA:\n{causes_text}"
+                ),
+                recommended_action=(
+                    "Revisar as causas prováveis acima (validade do pedido ≤ 30d, cobertura parcial, "
+                    "procedimento/TUSS faltante ou carência) e tratar manualmente ou reenviar a guia."
+                ),
+                job_id=job.id,
+                portal_key=route.portal_key,
+                patient_name=job.patient_name,
+                insurance_name=job.insurance_name,
+                screenshot_path=exec_result.screenshot_path,
+                metadata={"glosa_diagnosis": diag},
+            )
             await self.notifier.notify_guide_denied(job, exec_result)
 
         elif exec_result.final_status == "PORTAL_UNSTABLE" or exec_result.portal_unstable:
@@ -661,6 +723,26 @@ class GuideOrchestrator:
                     "deferred_job_ids": deferred_ids,
                 },
             )
+            self.store.create_alert(
+                job.tenant_slug,
+                category="PORTAL_DOWN",
+                severity="CRITICAL",
+                title=f"Portal fora do ar: {route.display_name} ({len(deferred_ids) + 1} guia(s) em pausa)",
+                message=str(breaker_payload.get("reason") or defer_reason),
+                recommended_action=(
+                    f"A automação deste convênio foi pausada isoladamente e voltará a testar sozinha após {retry_after}. "
+                    "Demais convênios seguem operando normalmente."
+                ),
+                job_id=None,
+                portal_key=route.portal_key,
+                insurance_name=route.display_name,
+                screenshot_path=exec_result.screenshot_path,
+                requires_human_action=False,
+                metadata={
+                    "retry_after": retry_after,
+                    "deferred_count": len(deferred_ids) + 1,
+                },
+            )
             if not opened["already_open"]:
                 await self.notifier.notify_portal_circuit_opened(
                     portal_key=route.portal_key,
@@ -678,6 +760,19 @@ class GuideOrchestrator:
                 denial_reason=exec_result.denial_reason,
                 metadata_patch={"screenshot_path": exec_result.screenshot_path},
             ) or job
+            self.store.create_alert(
+                job.tenant_slug,
+                category="HUMAN_2FA_REQUIRED",
+                severity="CRITICAL",
+                title=f"CAPTCHA / 2FA exigido ({route.display_name}) — {job.patient_name}",
+                message=exec_result.denial_reason or "O portal exigiu verificação humana (CAPTCHA ou 2FA).",
+                recommended_action="Validar o 2FA/CAPTCHA ou realizar a emissão manual deste atendimento.",
+                job_id=job.id,
+                portal_key=route.portal_key,
+                patient_name=job.patient_name,
+                insurance_name=job.insurance_name,
+                screenshot_path=exec_result.screenshot_path,
+            )
             await self.notifier.notify_needs_human_2fa(job, exec_result)
 
         elif exec_result.final_status == "CREDENTIAL_LOCKED":
@@ -686,6 +781,19 @@ class GuideOrchestrator:
                 status=GuideJobStatus.CREDENTIAL_LOCKED,
                 denial_reason=exec_result.denial_reason,
             ) or job
+            self.store.create_alert(
+                job.tenant_slug,
+                category="EXECUTION_ERROR",
+                severity="CRITICAL",
+                title=f"Credencial bloqueada ou inválida ({route.display_name})",
+                message=exec_result.denial_reason or "O portal recusou as credenciais (guardrail impediu reset automático).",
+                recommended_action="Conferir usuário/senha do portal com a administração da clínica antes de tentar novamente.",
+                job_id=job.id,
+                portal_key=route.portal_key,
+                patient_name=job.patient_name,
+                insurance_name=job.insurance_name,
+                screenshot_path=exec_result.screenshot_path,
+            )
 
         else:
             job = self.store.update_job(
@@ -698,6 +806,19 @@ class GuideOrchestrator:
                     else None
                 ),
             ) or job
+            self.store.create_alert(
+                job.tenant_slug,
+                category="EXECUTION_ERROR",
+                severity="CRITICAL",
+                title=f"Erro na automação ({route.display_name}) — {job.patient_name}",
+                message=exec_result.denial_reason or "Falha inesperada durante a execução no portal.",
+                recommended_action="Consultar o print/timeline do job e finalizar manualmente ou acionar 'Tentar novamente'.",
+                job_id=job.id,
+                portal_key=route.portal_key,
+                patient_name=job.patient_name,
+                insurance_name=job.insurance_name,
+                screenshot_path=exec_result.screenshot_path,
+            )
 
         return {
             "job": job.model_dump(),
@@ -711,6 +832,7 @@ class GuideOrchestrator:
         *,
         job: GuideJob,
         route: PortalRoute,
+        medical_order_local_path: str | None = None,
         target_url_override: str | None = None,
         portal_credentials_override: dict[str, str] | None = None,
         headless_override: bool | None = None,
@@ -786,6 +908,7 @@ class GuideOrchestrator:
                     appointment_time=job.appointment_time or "09:00",
                     appointment_type=job.appointment_type or "Consulta",
                     cid=cid,
+                    medical_order_pdf_path=medical_order_local_path,
                     reuse_existing=False,
                 )
 
@@ -832,6 +955,7 @@ class GuideOrchestrator:
         *,
         job: GuideJob,
         route: PortalRoute,
+        medical_order_local_path: str | None = None,
         target_url_override: str | None = None,
         portal_credentials_override: dict[str, str] | None = None,
         headless_override: bool | None = None,
@@ -887,6 +1011,8 @@ class GuideOrchestrator:
                 appointment_date=job.appointment_date,
                 appointment_type=job.appointment_type or "Consulta",
                 cid=cid,
+                guide_type=route.guide_type,
+                medical_order_pdf_path=medical_order_local_path,
             )
 
         status = str(result.get("status") or "FAILED").upper()
@@ -1081,5 +1207,308 @@ class GuideOrchestrator:
             "total_deferred": len(deferred),
             "retried": sum(1 for r in results if not r["skipped"]),
             "skipped_open_breaker": skipped_open_breaker,
+            "results": results,
+        }
+
+    # ------------------------------------------------------------------
+    # Pedido Médico Automático (Varredura Prontuário iGUT <= 30d + Dr. Marcondes)
+    # ------------------------------------------------------------------
+
+    def _get_medical_order_client(
+        self,
+        *,
+        headless_override: bool | None = None,
+    ) -> IgutMedicalOrderClient | None:
+        if self.medical_order_client is not None:
+            return self.medical_order_client
+
+        admin_storage = Path(self.settings.storage_state_dir) / f"{self.settings.tenant_slug}_igut.json"
+        doctor_storage = Path(self.settings.storage_state_dir) / f"{self.settings.tenant_slug}_igut_doctor.json"
+        cdp_url = os.getenv("IGUT_CDP_URL", "")
+        doctor_cdp_url = os.getenv("IGUT_DOCTOR_CDP_URL", "")
+
+        has_any_igut_web = bool(
+            admin_storage.exists()
+            or doctor_storage.exists()
+            or cdp_url
+            or doctor_cdp_url
+            or (self.settings.igut_doctor_user and self.settings.igut_doctor_pass)
+        )
+        if not has_any_igut_web:
+            return None
+
+        issuer_cfg = (self.pack.config.get("medical_order_issuer") or {})
+        return IgutMedicalOrderClient(
+            base_url=self.settings.igut_web_url,
+            admin_storage_state_path=str(admin_storage),
+            doctor_storage_state_path=str(doctor_storage),
+            doctor_username=self.settings.igut_doctor_user,
+            doctor_password=self.settings.igut_doctor_pass,
+            doctor_name=str(issuer_cfg.get("doctor_name") or self.settings.igut_doctor_name),
+            default_unit=str(issuer_cfg.get("default_unit") or self.settings.igut_doctor_default_unit),
+            cdp_url=cdp_url or None,
+            doctor_cdp_url=doctor_cdp_url or None,
+            downloads_dir=self.settings.downloads_dir,
+            screenshots_dir=self.settings.screenshots_dir,
+            headless=self.settings.playwright_headless if headless_override is None else headless_override,
+            slow_mo=self.settings.browser_slow_mo_ms or 180,
+            dry_run=self.settings.automation_mode == "SHADOW",
+        )
+
+    def _has_valid_drive_order(
+        self,
+        job: GuideJob,
+        dossier: dict[str, Any],
+        medical_order_files: list[dict[str, Any]],
+        medical_order_local_path: str | None,
+    ) -> bool:
+        if medical_order_local_path:
+            return True
+        docs_info = dossier.get("documentos") or {}
+        order_doc = docs_info.get("pedido_medico") or dossier.get("pedido_medico") or {}
+        has_drive = bool(medical_order_files) or (
+            isinstance(order_doc, dict) and bool(order_doc.get("drive_file_id"))
+        )
+        if not has_drive:
+            return False
+        # Se tem data no dossiê e já está > 30 dias, consideramos vencido para buscar/emitir novo no iGUT
+        if isinstance(order_doc, dict):
+            from core.auditor.anti_glosa import _parse_date
+
+            raw_dt = order_doc.get("data_pedido") or order_doc.get("data_emissao")
+            parsed = _parse_date(raw_dt)
+            ref = _parse_date(job.appointment_date) or datetime.now(timezone.utc).date()
+            if parsed and (ref - parsed).days > self.auditor.max_medical_order_age_days:
+                return False
+        return True
+
+    async def _ensure_medical_order_if_needed(
+        self,
+        *,
+        job: GuideJob,
+        route: PortalRoute,
+        dossier: dict[str, Any],
+        medical_order_files: list[dict[str, Any]],
+        medical_order_local_path: str | None,
+        headless_override: bool | None = None,
+    ) -> tuple[GuideJob, str | None]:
+        """Garante pedido médico válido (<= 30 dias): checa Drive -> varre Prontuário iGUT -> emite via Dr. Marcondes."""
+        if self._has_valid_drive_order(job, dossier, medical_order_files, medical_order_local_path):
+            return job, medical_order_local_path
+
+        client = self._get_medical_order_client(headless_override=headless_override)
+        if client is None:
+            return job, medical_order_local_path
+
+        issuer_cfg = self.pack.config.get("medical_order_issuer") or {}
+        max_days = int(
+            issuer_cfg.get("validity_days")
+            or (self.pack.config.get("clinical_rules") or {}).get("max_medical_order_age_days")
+            or self.auditor.max_medical_order_age_days
+        )
+        search_tabs = list(issuer_cfg.get("search_tabs") or ["Exames", "Relatorios/Laudos", "Arquivos"])
+
+        from core.auditor.anti_glosa import _parse_date, validate_card_number
+
+        ref_date = _parse_date(job.appointment_date) or datetime.now(timezone.utc).date()
+
+        # 1. Varredura nas abas Exames e Relatorios/Laudos do Prontuário no iGUT
+        lookup: MedicalOrderLookupResult = await client.scan_patient_medical_orders(
+            patient_name=job.patient_name,
+            patient_cpf=job.patient_cpf,
+            patient_id=str((job.metadata or {}).get("patient_id") or ""),
+            procedure_name=job.appointment_type,
+            specialty=job.specialty,
+            procedure_codes=job.procedure_codes or route.procedure_codes,
+            appointment_id=job.igut_appointment_id,
+            reference_date=ref_date,
+            max_age_days=max_days,
+            search_tabs=search_tabs,
+        )
+
+        # Aproveita carteirinha do card do prontuário se a do job estiver vazia ou fake
+        if lookup.extracted_card_number:
+            cur_ok, _, _ = validate_card_number(job.card_number)
+            new_ok, _, _ = validate_card_number(lookup.extracted_card_number)
+            if not cur_ok and new_ok:
+                job = self.store.update_job(job.id, card_number=lookup.extracted_card_number) or job
+
+        if lookup.found:
+            self.store.record_event(
+                job.id,
+                "MEDICAL_ORDER_FOUND_IGUT",
+                f"Pedido médico válido encontrado no Prontuário iGUT (aba {lookup.tab}, data {lookup.order_date}, {lookup.age_days}d <= {max_days}d).",
+                lookup.to_dict(),
+            )
+            patch: dict[str, Any] = {"medical_order_resolved": lookup.to_dict()}
+            if lookup.pdf_local_path:
+                patch["medical_order_local_path"] = lookup.pdf_local_path
+                medical_order_local_path = lookup.pdf_local_path
+            job = self.store.update_job(job.id, metadata_patch=patch) or job
+            return job, medical_order_local_path
+
+        if lookup.expired_orders_found:
+            self.store.record_event(
+                job.id,
+                "MEDICAL_ORDER_EXPIRED_IN_IGUT",
+                f"Encontrados {len(lookup.expired_orders_found)} pedido(s) vencido(s) (> {max_days} dias) no iGUT — emitindo novo pedido.",
+                {"expired_orders": lookup.expired_orders_found},
+            )
+
+        # 2. Não existe pedido válido <= 30 dias -> Emissão 100% automática logado como Dr. Marcondes
+        auto_issue = bool(self.settings.auto_issue_medical_order and issuer_cfg.get("auto_issue", True))
+        if not auto_issue:
+            return job, medical_order_local_path
+
+        issued: MedicalOrderLookupResult = await client.issue_medical_order_as_doctor(
+            patient_name=job.patient_name,
+            patient_cpf=job.patient_cpf,
+            insurance_name=job.insurance_name,
+            appointment_type=job.appointment_type,
+            specialty=job.specialty,
+            procedure_codes=job.procedure_codes or route.procedure_codes,
+            procedures=(job.metadata or {}).get("procedures") or [],
+            unit_name=str((job.metadata or {}).get("unit") or ""),
+            cid=str((job.metadata or {}).get("cid") or ""),
+            appointment_id=job.igut_appointment_id,
+        )
+
+        if issued.found:
+            self.store.record_event(
+                job.id,
+                "MEDICAL_ORDER_AUTO_ISSUED",
+                f"Pedido médico emitido automaticamente no iGUT via {issued.doctor_name} ({issued.title}).",
+                issued.to_dict(),
+            )
+            patch = {"medical_order_resolved": issued.to_dict()}
+            if issued.pdf_local_path:
+                patch["medical_order_local_path"] = issued.pdf_local_path
+                medical_order_local_path = issued.pdf_local_path
+            job = self.store.update_job(job.id, metadata_patch=patch) or job
+            return job, medical_order_local_path
+
+        # Falha na emissão ou sessão do médico expirada -> registra aviso no Dashboard
+        alert_cat = "IGUT_SESSION_EXPIRED" if issued.session_expired else "MEDICAL_ORDER_ERROR"
+        self.store.record_event(
+            job.id,
+            "MEDICAL_ORDER_ISSUE_FAILED",
+            issued.error or "Falha ao emitir pedido médico automaticamente no iGUT.",
+            issued.to_dict(),
+        )
+        self.store.create_alert(
+            job.tenant_slug,
+            category=alert_cat,
+            severity="CRITICAL",
+            title=(
+                "Sessão do médico no iGUT expirada (Dr. Marcondes)"
+                if issued.session_expired
+                else f"Falha ao emitir pedido médico automático — {job.patient_name}"
+            ),
+            message=issued.error or "Não foi possível gerar o pedido médico no iGUT.",
+            recommended_action=(
+                "Renovar a sessão do login marcondes.junior no iGUT e reprocessar a fila."
+                if issued.session_expired
+                else "Emitir ou anexar o pedido médico manualmente no prontuário do paciente e clicar em 'Tentar novamente'."
+            ),
+            job_id=job.id,
+            portal_key=route.portal_key,
+            patient_name=job.patient_name,
+            insurance_name=job.insurance_name,
+            screenshot_path=issued.screenshot_path,
+        )
+        return job, medical_order_local_path
+
+    def _record_audit_dashboard_alert(
+        self,
+        job: GuideJob,
+        route: PortalRoute,
+        audit: Any,
+    ) -> None:
+        codes = {i.code for i in (audit.issues or [])}
+        if "FAKE_CARD_NUMBER" in codes or "MISSING_CARD_NUMBER" in codes:
+            category = "FAKE_OR_MISSING_CARD"
+            title = f"Carteirinha ausente/inválida — {job.patient_name} ({job.insurance_name})"
+            action = (
+                "Paciente pulado na fila do convênio sem travar os demais. "
+                "Solicitar a carteirinha real, corrigir no iGUT e clicar em 'Tentar novamente'."
+            )
+            severity = "WARNING"
+        elif codes.intersection({"MISSING_MEDICAL_ORDER", "EXPIRED_MEDICAL_ORDER", "INVALID_MEDICAL_ORDER"}):
+            category = "MEDICAL_ORDER_ERROR"
+            title = f"Pendência de pedido médico — {job.patient_name} ({job.insurance_name})"
+            action = "Conferir pedido médico no prontuário do iGUT (validade ≤ 30 dias) ou emitir manualmente."
+            severity = "WARNING"
+        else:
+            category = "ANTI_GLOSA_BLOCK"
+            title = f"Bloqueio Anti-Glosa — {job.patient_name} ({job.insurance_name})"
+            action = "Revisar a documentação pendente indicada abaixo e acionar 'Tentar novamente'."
+            severity = "WARNING"
+
+        self.store.create_alert(
+            job.tenant_slug,
+            category=category,
+            severity=severity,
+            title=title,
+            message=audit.alert_message or "; ".join(i.message for i in (audit.issues or [])),
+            recommended_action=action,
+            job_id=job.id,
+            portal_key=route.portal_key,
+            patient_name=job.patient_name,
+            insurance_name=job.insurance_name,
+            metadata={"issue_codes": sorted(codes), "card_number_found": job.card_number},
+        )
+
+    async def process_queue(
+        self,
+        *,
+        portal_key: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Processa a fila de guias pendentes por convênio.
+
+        - Carteirinha ausente/fake: pula o paciente, cria aviso no Dashboard e continua a fila.
+        - Portal fora do ar: pausa apenas aquele convênio e continua os demais convênios.
+        """
+        discovered = self.store.list_jobs(
+            tenant_slug=self.settings.tenant_slug,
+            status=GuideJobStatus.DISCOVERED,
+            limit=limit,
+        )
+        ready = self.store.list_jobs(
+            tenant_slug=self.settings.tenant_slug,
+            status=GuideJobStatus.READY_FOR_PORTAL,
+            limit=limit,
+        )
+        queue = discovered + ready
+        if portal_key:
+            queue = [j for j in queue if j.portal_key == portal_key]
+
+        results: list[dict[str, Any]] = []
+        skipped_fake_card = 0
+        deferred_portal = 0
+        processed = 0
+
+        for job in queue[:limit]:
+            # Se o portal daquele job abriu breaker durante este lote, adia sem travar outros convênios
+            if job.portal_key and self.store.is_portal_open(job.tenant_slug, job.portal_key):
+                res = await self.process_job(job.id)
+                deferred_portal += 1
+                results.append({"job_id": job.id, "portal_key": job.portal_key, "status": res["job"]["status"]})
+                continue
+
+            res = await self.process_job(job.id)
+            processed += 1
+            new_status = res["job"]["status"]
+            if new_status == GuideJobStatus.BLOCKED_MISSING_DOCS.value:
+                skipped_fake_card += 1
+            elif new_status == GuideJobStatus.PORTAL_UNSTABLE_DEFERRED.value:
+                deferred_portal += 1
+            results.append({"job_id": job.id, "portal_key": job.portal_key, "status": new_status})
+
+        return {
+            "total_in_queue": len(queue[:limit]),
+            "processed": processed,
+            "skipped_blocked_docs": skipped_fake_card,
+            "deferred_portal_unstable": deferred_portal,
             "results": results,
         }

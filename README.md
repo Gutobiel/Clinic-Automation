@@ -61,4 +61,14 @@ flowchart LR
 
 # 4. Assistir a demonstração VISUAL AO VIVO na tela (IA clicando, preenchendo e aguardando aprovação!)
 .\.venv\Scripts\python.exe scripts\demo_visual_guia.py --delay 6 --outcome authorized
+
+# 5. Abrir a Central de Operações (Dashboard White-Label da Clínica Nova Gesta)
+#    http://127.0.0.1:8000/dashboard  (ou clique duplo em 5_ABRIR_CENTRAL_DE_OPERACOES.bat)
+.\.venv\Scripts\uvicorn.exe core.api.app:app --reload --port 8000
 ```
+
+## 🖥️ Central de Operações & Pedido Médico Automático (Sprint 2)
+- **Pedido Médico 100% Automático (`core/connectors/igut_medical_order.py`)**: varre o prontuário no iGUT (abas `Exames`, `Relatorios/Laudos` e `Arquivos`) validando janela de **≤ 30 dias**. Se ausente ou vencido, emite pedido automaticamente na sessão dedicada do médico emissor (`IGUT_DOCTOR_USER`, calibrável via `scripts/calibrar_sessao_medico_igut.py`).
+- **Carteirinha Fake/Ausente (`core/auditor/anti_glosa.py`)**: bloqueia placeholders como `123456`, `000000`, `111111`, pula apenas aquele paciente na fila sem travar o convênio e gera aviso acionável na Central.
+- **Scheduler 24/7 (`core/orchestrator/scheduler.py`)**: retesta portais fora do ar sozinho até voltar ao ar, reconsulta guias `IN_ANALYSIS` após os 5 minutos iniciais e atualiza os **Insights de IA** no topo do painel.
+- **Central de Operações White-Label (`dashboard/` + `core/api/dashboard.py`)**: configurável por tenant em `tenants/<slug>/config.json` (paleta Nova Gesta `--vinho: #733938` e `--bege: #e0c5b5`), pronta para Nginx + Basic Auth (`infra/nginx-central-operacoes.conf`) e systemd 24/7 (`infra/clinic-automation.service`).

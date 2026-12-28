@@ -1,0 +1,17 @@
+[Unit]
+Description=AEGIS Clinic Automation API + Autonomous Scheduler + Central de Operacoes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/clinic-automation
+Environment=PYTHONUNBUFFERED=1
+Environment=SCHEDULER_ENABLED=true
+ExecStart=/opt/clinic-automation/.venv/bin/uvicorn core.api.app:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Central de Operações — Clínica Nova Gesta</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/dashboard/assets/css/styles.css?v=20261220-milvus" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Escura Estilo Milvus -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-header">
+        <div class="brand-mark" aria-hidden="true">NG</div>
+        <div class="brand-info">
+          <div class="brand-name" id="brandName">Clínica Nova Gesta</div>
+          <div class="brand-sub">Central de Operações IA</div>
+        </div>
+        <button class="icon-btn-dark mobile-only" id="closeSidebarBtn" aria-label="Fechar menu">✕</button>
+      </div>
+
+      <nav class="nav-menu" aria-label="Módulos da Central">
+        <div class="nav-section-label">Painel Executivo</div>
+        <button class="nav-item active" data-view="overview">
+          <span class="nav-icon">◫</span>
+          <span>Dashboard &amp; Gráficos</span>
+        </button>
+        <button class="nav-item nav-item-alert" data-view="alerts">
+          <span class="nav-icon">⚠</span>
+          <span>Avisos &amp; Ação Humana</span>
+          <span class="nav-badge hidden" id="navAlertsBadge">0</span>
+        </button>
+        <button class="nav-item" data-view="guides">
+          <span class="nav-icon">☰</span>
+          <span>Guias &amp; Pedidos</span>
+        </button>
+        <button class="nav-item" data-view="portals">
+          <span class="nav-icon">⚡</span>
+          <span>Convênios &amp; Rotinas</span>
+        </button>
+
+        <div class="nav-section-label">Ecossistema Hermes</div>
+        <button class="nav-item" data-view="hub">
+          <span class="nav-icon">✦</span>
+          <span>Central Hermes (Hub)</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="mode-pill">
+          <span class="live-dot" id="liveDot"></span>
+          <div>
+            <div class="mode-title" id="modeBadge">Carregando...</div>
+            <div class="mode-sub" id="schedulerBadge">Agendador verificando...</div>
+          </div>
+        </div>
+        <div class="issuer-box">
+          <div class="issuer-title">Pedido Médico 100% Auto</div>
+          <div class="issuer-meta" id="issuerMeta">Dr. Marcondes • Validade ≤ 30 dias</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Área Principal -->
+    <div class="main-area">
+      <!-- Topbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Abrir menu">☰</button>
+          <div>
+            <h1 class="page-title" id="centralTitle">Central de Operações — Nova Gesta</h1>
+            <p class="page-subtitle" id="centralSubtitle">Painel executivo de autorizações, filas por convênio e alertas em tempo real</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <!-- Filtro rápido Estilo Milvus: Dia / Semana / Mês / Tudo -->
+          <div class="period-segmented" role="group" aria-label="Filtro de período">
+            <button class="period-btn" data-period="day">Hoje</button>
+            <button class="period-btn" data-period="week">Semana</button>
+            <button class="period-btn" data-period="month">Mês</button>
+            <button class="period-btn active" data-period="all">Tudo</button>
+          </div>
+
+          <div class="filter-chip">
+            <label for="dateFilter">Data</label>
+            <input type="date" id="dateFilter" />
+          </div>
+
+          <button class="btn btn-secondary" id="refreshBtn" title="Atualizar agora">
+            <span>↻</span> Atualizar
+          </button>
+          <button class="btn btn-primary" id="runQueueBtn" title="Processar guias pendentes agora">
+            <span>▶</span> Processar Fila
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- Acordeão de Insights de IA (recolhido por padrão) -->
+        <section class="insights-accordion" id="insightsAccordion">
+          <button class="insights-header" id="insightsToggle" aria-expanded="false" aria-controls="insightsBody">
+            <div class="insights-header-left">
+              <span class="insights-spark">✦</span>
+              <div>
+                <div class="insights-title-row">
+                  <span class="insights-title">Insights Inteligentes da Operação (IA)</span>
+                  <span class="insights-count-pill" id="insightsCountPill">0 destaques</span>
+                  <span class="period-tag" id="activePeriodBadge">Todo o período</span>
+                </div>
+                <div class="insights-preview" id="insightsPreview">Clique para expandir diagnósticos automáticos, gargalos e ações recomendadas.</div>
+              </div>
+            </div>
+            <div class="insights-header-right">
+              <span class="insights-updated" id="insightsUpdatedAt">—</span>
+              <span class="insights-chevron" id="insightsChevron">▾</span>
+            </div>
+          </button>
+          <div class="insights-body hidden" id="insightsBody">
+            <div class="insights-toolbar">
+              <span class="muted-text">Análise compilada automaticamente com recomendações práticas para médicos, recepção e faturamento.</span>
+              <button class="btn btn-ghost btn-sm" id="refreshInsightsBtn">↻ Recalcular Insights</button>
+            </div>
+            <div class="insights-grid" id="insightsGrid"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 1: DASHBOARD EXECUTIVO COM KPIs COLORIDOS (MILVUS) + GRÁFICOS -->
+        <section class="view active" id="view-overview">
+          <!-- 5 Cards KPI Coloridos e Clicáveis (Padrão Milvus) -->
+          <div class="milvus-kpi-grid">
+            <button class="mkpi-card mkpi-green" data-kpi-jump="AUTHORIZED" type="button">
+              <div class="mkpi-top">
+                <span class="mkpi-label">Autorizadas / Feitas</span>
+                <span class="mkpi-icon">✓</span>
+              </div>
+              <div class="mkpi-value" id="kpiDone">0</div>
+              <div class="mkpi-foot">
+                <span id="kpiSuccessRate">0% de sucesso</span>
+                <span class="mkpi-cta">Ver guias →</span>
+              </div>
+            </button>
+
+            <button class="mkpi-card mkpi-blue" data-kpi-jump="PORTAL_RUNNING" type="button">
+              <div class="mkpi-top">
+                <span class="mkpi-label">Em Execução Agora</span>
+                <span class="mkpi-icon"><span class="pulse-dot"></span></span>
+              </div>
+              <div class="mkpi-value" id="kpiRunning">0</div>
+              <div class="mkpi-foot">
+                <span>IA operando nos portais</span>
+                <span class="mkpi-cta">Acompanhar →</span>
+              </div>
+            </button>
+
+            <button class="mkpi-card mkpi-amber" data-kpi-jump="DISCOVERED" type="button">
+              <div class="mkpi-top">
+                <span class="mkpi-label">Para Fazer (Na Fila)</span>
+                <span class="mkpi-icon">◷</span>
+              </div>
+              <div class="mkpi-value" id="kpiPending">0</div>
+              <div class="mkpi-foot">
+                <span>Aguardando envio ou retry</span>
+                <span class="mkpi-cta">Ver fila →</span>
+              </div>
+            </button>
+
+            <button class="mkpi-card mkpi-purple" data-kpi-jump="IN_ANALYSIS" type="button">
+              <div class="mkpi-top">
+                <span class="mkpi-label">Em Análise (Convênio)</span>
+                <span class="mkpi-icon">◎</span>
+              </div>
+              <div class="mkpi-value" id="kpiInAnalysis">0</div>
+              <div class="mkpi-foot">
+                <span>Monitoramento automático</span>
+                <span class="mkpi-cta">Consultar →</span>
+              </div>
+            </button>
+
+            <button class="mkpi-card mkpi-red" id="kpiRedCard" data-jump="alerts" type="button">
+              <div class="mkpi-top">
+                <span class="mkpi-label">Avisos / Ação Humana</span>
+                <span class="mkpi-icon">!</span>
+              </div>
+              <div class="mkpi-value" id="kpiAlerts">0</div>
+              <div class="mkpi-foot">
+                <span id="kpiAlertsSub">Erros, glosas ou carteirinhas</span>
+                <span class="mkpi-cta">Resolver agora →</span>
+              </div>
+            </button>
+          </div>
+
+          <!-- Faixa de Métricas Secundárias -->
+          <div class="mini-stats-bar">
+            <div class="mini-stat">
+              <span class="mini-stat-label">Total no Período</span>
+              <strong id="kpiTotalPeriod">0</strong>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Pedidos Auto (Dr. Marcondes)</span>
+              <strong id="kpiAutoOrders">0</strong>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Convênios Ativos</span>
+              <span class="status-pill pill-ok" id="portalsHealthPill">2/2 online</span>
+            </div>
+          </div>
+
+          <!-- Grade de Gráficos Interativos (Chart.js) -->
+          <div class="charts-grid">
+            <article class="chart-card chart-wide">
+              <div class="chart-header">
+                <div>
+                  <h3>Evolução das Autorizações</h3>
+                  <p class="muted-text">Volume diário separado por cor: Autorizadas, Em Execução, Na Fila, Em Análise e Atenção/Erro</p>
+                </div>
+                <span class="status-pill pill-info" id="chartPeriodTag">Todo o período</span>
+              </div>
+              <div class="chart-canvas-wrap">
+                <canvas id="timelineChart"></canvas>
+              </div>
+            </article>
+
+            <article class="chart-card">
+              <div class="chart-header">
+                <div>
+                  <h3>Distribuição por Status</h3>
+                  <p class="muted-text">Proporção visual das guias no período</p>
+                </div>
+              </div>
+              <div class="chart-canvas-wrap chart-donut-wrap">
+                <canvas id="statusDonutChart"></canvas>
+                <div class="donut-center">
+                  <strong id="donutCenterPct">0%</strong>
+                  <span>Autorizadas</span>
+                </div>
+              </div>
+            </article>
+
+            <article class="chart-card chart-full">
+              <div class="chart-header">
+                <div>
+                  <h3>Desempenho por Convênio Ativo</h3>
+                  <p class="muted-text">Comparativo em tempo real entre INAS — GDF Saúde e Saúde Caixa</p>
+                </div>
+              </div>
+              <div class="chart-canvas-wrap chart-bar-sm">
+                <canvas id="portalBarChart"></canvas>
+              </div>
+            </article>
+          </div>
+
+          <!-- Filas por Convênio -->
+          <div class="section-header">
+            <div>
+              <h2>Filas ao Vivo por Convênio</h2>
+              <p class="section-sub">Somente INAS — GDF Saúde e Saúde Caixa estão ativos nesta fase. Os demais convênios aparecem bloqueados como "Em breve".</p>
+            </div>
+          </div>
+          <div class="portals-grid" id="overviewPortalsGrid"></div>
+
+          <!-- Blocos Rápidos: Avisos Vermelhos + Últimas Guias -->
+          <div class="two-col-overview">
+            <div class="panel panel-danger-top">
+              <div class="panel-header">
+                <h3>🔴 Atenção Necessária (Ação Manual / Erros / Glosas)</h3>
+                <button class="btn-link" data-jump="alerts">Ver todos →</button>
+              </div>
+              <div id="overviewAlertsList" class="compact-list"></div>
+            </div>
+            <div class="panel panel-blue-top">
+              <div class="panel-header">
+                <h3>🔵 Últimas Atividades da IA</h3>
+                <button class="btn-link" data-jump="guides">Ver grade completa →</button>
+              </div>
+              <div id="overviewRecentJobs" class="compact-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: CENTRAL DE AVISOS, GLOSAS & AÇÃO HUMANA -->
+        <section class="view" id="view-alerts">
+          <div class="section-header">
+            <div>
+              <h2>Central de Avisos, Glosas &amp; Ação Humana</h2>
+              <p class="section-sub">Tudo que precisa de ação manual (carteirinha ausente/falsa, glosa/negativa, erro técnico, 2FA/CAPTCHA ou portal fora do ar com print).</p>
+            </div>
+          </div>
+
+          <div class="filters-bar">
+            <select id="alertStatusFilter" aria-label="Filtrar status do aviso">
+              <option value="OPEN" selected>Abertos (Pendentes)</option>
+              <option value="RESOLVED_MANUAL">Resolvidos Manualmente</option>
+              <option value="AUTO_RESOLVED">Resolvidos Automaticamente</option>
+              <option value="ALL">Todos</option>
+            </select>
+            <select id="alertCategoryFilter" aria-label="Filtrar categoria">
+              <option value="">Todas as categorias</option>
+              <option value="FAKE_OR_MISSING_CARD">Carteirinha Ausente / Falsa</option>
+              <option value="PORTAL_DOWN">Portal Fora do Ar</option>
+              <option value="GLOSA_DENIED">Glosa / Guia Negada</option>
+              <option value="HUMAN_2FA_REQUIRED">2FA / CAPTCHA</option>
+              <option value="IGUT_SESSION_EXPIRED">Sessão iGUT Expirada</option>
+              <option value="MEDICAL_ORDER_ERROR">Pedido Médico</option>
+              <option value="EXECUTION_ERROR">Erros de Execução</option>
+            </select>
+            <input type="search" id="alertSearchInput" placeholder="Buscar por paciente, convênio ou motivo..." />
+          </div>
+
+          <div class="alerts-list" id="alertsList"></div>
+        </section>
+
+        <!-- VIEW 3: GUIAS & PEDIDOS MÉDICOS -->
+        <section class="view" id="view-guides">
+          <div class="section-header">
+            <div>
+              <h2>Grade Completa de Guias &amp; Pedidos Médicos</h2>
+              <p class="section-sub">Ordenada da mais recente para a mais antiga. Clique em qualquer atendimento para abrir a timeline completa, print e PDFs.</p>
+            </div>
+          </div>
+
+          <div class="filters-bar">
+            <input type="search" id="jobSearchInput" placeholder="Buscar paciente, CPF, convênio ou nº guia..." />
+            <select id="jobPortalFilter" aria-label="Filtrar por convênio">
+              <option value="">Todos os convênios ativos</option>
+            </select>
+            <select id="jobStatusFilter" aria-label="Filtrar por status">
+              <option value="">Todos os status</option>
+              <option value="AUTHORIZED">Autorizada</option>
+              <option value="COMPLETED">Concluída (iGUT Fechado)</option>
+              <option value="PORTAL_RUNNING">Em Execução</option>
+              <option value="DISCOVERED">Na Fila / Descoberto</option>
+              <option value="READY_FOR_PORTAL">Pronto p/ Portal</option>
+              <option value="IN_ANALYSIS">Em Análise</option>
+              <option value="BLOCKED_MISSING_DOCS">Bloqueado (Carteirinha/Docs)</option>
+              <option value="PORTAL_UNSTABLE_DEFERRED">Adiado (Portal Fora do Ar)</option>
+              <option value="DENIED">Negada / Glosa</option>
+              <option value="AWAITING_HUMAN_2FA">Aguardando 2FA</option>
+              <option value="IGUT_CLOSE_FAILED">Erro / Falha</option>
+            </select>
+          </div>
+
+          <div class="table-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Agenda</th>
+                    <th>Paciente</th>
+                    <th>Convênio / Portal</th>
+                    <th>Procedimento</th>
+                    <th>Pedido Médico</th>
+                    <th>Status</th>
+                    <th>Guia / Senha</th>
+                    <th>Ações</th>
+                  </tr>
+                </thead>
+                <tbody id="jobsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: PORTAIS & ROTINAS (CRON JOBS) -->
+        <section class="view" id="view-portals">
+          <div class="section-header">
+            <div>
+              <h2>Saúde dos Convênios &amp; Rotinas Automáticas</h2>
+              <p class="section-sub">Monitoramento de Circuit Breakers, retomada automática sem clique humano e histórico de execuções agendadas.</p>
+            </div>
+            <div class="section-actions">
+              <button class="btn btn-secondary" id="recheckAnalysisBtn">↻ Reconsultar Em Análise</button>
+              <button class="btn btn-secondary" id="retryDeferredBtn">⚡ Retestar Portais Adiados</button>
+              <button class="btn btn-primary" id="scanIgutBtn">📅 Varrer Agenda iGUT (Hoje + 2d)</button>
+            </div>
+          </div>
+
+          <div class="portals-grid" id="portalsHealthGrid"></div>
+
+          <div class="panel" style="margin-top: 20px;">
+            <div class="panel-header">
+              <h3>Histórico de Rotinas &amp; Cron Jobs</h3>
+              <span class="muted-text">Mais recentes primeiro</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Rotina</th>
+                    <th>Status</th>
+                    <th>Resumo</th>
+                    <th>Duração</th>
+                    <th>Finalizada em</th>
+                  </tr>
+                </thead>
+                <tbody id="cronRunsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: CENTRAL HERMES (HUB EXTENSÍVEL DA CLÍNICA) -->
+        <section class="view" id="view-hub">
+          <div class="section-header">
+            <div>
+              <h2>Central Hermes — Hub Operacional da Clínica</h2>
+              <p class="section-sub">Módulo extensível para briefings diários, resumos de WhatsApp, relatórios gerenciais e novas automações do Hermes.</p>
+            </div>
+          </div>
+
+          <div class="filters-bar">
+            <input type="search" id="hubSearchInput" placeholder="Buscar por módulo, título ou assunto..." />
+            <select id="hubModuleFilter" aria-label="Filtrar módulo">
+              <option value="">Todos os módulos</option>
+            </select>
+          </div>
+
+          <div class="hub-grid" id="hubGrid"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Drawer de Detalhes da Guia -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+      <div class="drawer-header">
+        <div>
+          <h3 id="drawerTitle">Detalhes da Guia</h3>
+          <p class="muted-text" id="drawerSub">—</p>
+        </div>
+        <button class="icon-btn" id="closeDrawerBtn" aria-label="Fechar">✕</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </aside>
+  </div>
+
+  <!-- Lightbox de Print / Evidência -->
+  <div class="modal-backdrop hidden" id="lightboxBackdrop">
+    <div class="lightbox-card">
+      <div class="lightbox-header">
+        <span id="lightboxCaption">Evidência capturada</span>
+        <button class="icon-btn" id="closeLightboxBtn" aria-label="Fechar">✕</button>
+      </div>
+      <img id="lightboxImg" src="" alt="Print de evidência" />
+    </div>
+  </div>
+
+  <!-- Modal de Ação Rápida (Informar Carteirinha / Resolução Manual) -->
+  <div class="modal-backdrop hidden" id="actionModalBackdrop">
+    <div class="action-modal-card" role="dialog" aria-modal="true" aria-labelledby="actionModalTitle">
+      <div class="lightbox-header">
+        <span id="actionModalTitle">Ação Rápida</span>
+        <button class="icon-btn" id="closeActionModalBtn" aria-label="Fechar">✕</button>
+      </div>
+      <form id="actionModalForm" class="action-modal-body">
+        <p class="muted-text" id="actionModalDesc"></p>
+        <div id="actionModalFields"></div>
+        <div class="action-modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancelActionModalBtn">Cancelar</button>
+          <button type="submit" class="btn btn-primary" id="submitActionModalBtn">Confirmar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/dashboard/assets/js/app.js?v=20261220-milvus2"></script>
+</body>
+</html>

@@ -41,6 +41,29 @@ DEFAULT_AMHP_URL = "https://portal.amhp.com.br/"
 DEFAULT_SAUDE_CAIXA_URL = "https://portal.amhp.com.br/faturamento/convenios/25163"
 DEFAULT_CID = ""  # CID é opcional em consultas no Saúde Caixa (regra TISS/ANS)
 DEFAULT_CBO = "225250"
+MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024  # Limite Saúde Caixa / AMHP-DF: 3 MB
+ALLOWED_ATTACHMENT_EXTS = {".pdf", ".jpg", ".jpeg", ".png"}
+
+
+def validate_benner_attachment(file_path: str | Path) -> Path:
+    """Valida arquivo de pedido médico antes do upload no Saúde Caixa (Benner WES)."""
+    path = Path(file_path)
+    if not path.exists() or not path.is_file():
+        raise BennerWesError(f"Arquivo de pedido médico não encontrado: {path}")
+    ext = path.suffix.lower()
+    if ext not in ALLOWED_ATTACHMENT_EXTS:
+        raise BennerWesError(
+            f"Extensão '{ext}' não suportada pelo Saúde Caixa (use PDF, JPG ou PNG)."
+        )
+    size = path.stat().st_size
+    if size <= 0:
+        raise BennerWesError(f"Arquivo de pedido médico está vazio: {path}")
+    if size > MAX_ATTACHMENT_BYTES:
+        mb = size / (1024 * 1024)
+        raise BennerWesError(
+            f"Pedido médico ({mb:.2f} MB) excede o limite de 3 MB do portal Saúde Caixa."
+        )
+    return path
 
 
 class BennerWesError(RuntimeError):
@@ -873,6 +896,126 @@ class BennerWesConnector:
         # Depois de salvar o evento, a guia volta para o modo de edição.
         await self._wait_for_link("Validar", timeout_ms=20_000)
 
+    async def _upload_file_to_anexo_field(self, file_path: Path) -> None:
+        """Anexa o arquivo no campo Anexo do Benner WES (input direto, filechooser ou popup/iframe)."""
+        # 1. Input[type=file] já presente no DOM principal
+        direct_input = self._benner.locator('input[type="file"]').first
+        if await direct_input.count():
+            await direct_input.set_input_files(str(file_path))
+            await self._wait(1.5)
+            return
+
+        anexo_btn = self._benner.locator("#ANEXO_btn, img[title*='Procurar arquivo' i]").first
+        if not await anexo_btn.count():
+            raise BennerWesError("Botão de anexo (#ANEXO_btn / Procurar arquivo) não encontrado.")
+
+        # 2. Tenta FileChooser nativo ao clicar em #ANEXO_btn
+        try:
+            async with self._benner.expect_file_chooser(timeout=6_000) as fc_info:
+                await anexo_btn.click(timeout=self.timeout_ms)
+            file_chooser = await fc_info.value
+            await file_chooser.set_files(str(file_path))
+            await self._wait(2.0)
+            return
+        except Exception:
+            pass
+
+        # 3. Se abriu iframe/modal na mesma página ou nova aba popup após o clique
+        await self._wait(1.5)
+        for frame in self._benner.frames:
+            f_input = frame.locator('input[type="file"]').first
+            if await f_input.count():
+                await f_input.set_input_files(str(file_path))
+                await self._wait(1.2)
+                submit = frame.locator(
+                    'input[type="submit"], button[type="submit"], a:has-text("Enviar"), a:has-text("Confirmar"), a:has-text("OK")'
+                ).first
+                if await submit.count():
+                    try:
+                        await submit.click(timeout=10_000)
+                    except Exception:
+                        pass
+                await self._wait(2.0)
+                return
+
+        for page in list(self._context.pages):
+            if page is self._benner or page is self._amhp or page.is_closed():
+                continue
+            p_input = page.locator('input[type="file"]').first
+            if await p_input.count():
+                await p_input.set_input_files(str(file_path))
+                await page.wait_for_timeout(1200)
+                submit = page.locator(
+                    'input[type="submit"], button[type="submit"], a:has-text("Enviar"), a:has-text("Confirmar"), a:has-text("OK")'
+                ).first
+                if await submit.count():
+                    try:
+                        await submit.click(timeout=10_000)
+                    except Exception:
+                        pass
+                await self._wait(2.0)
+                return
+
+        raise BennerWesError(
+            "Não foi possível anexar o arquivo no campo Anexo (#ANEXO_btn não abriu filechooser nem input[type=file])."
+        )
+
+    async def attach_medical_order(
+        self,
+        pdf_path: str | Path,
+        *,
+        document_type_query: str = "SOLICITACAO",
+    ) -> dict[str, Any]:
+        """Anexa o PDF do pedido médico na guia atual via 'Inserir anexos' do Benner WES."""
+        file_path = validate_benner_attachment(pdf_path)
+
+        if not await self._click_link_exact("Inserir anexos"):
+            return {
+                "attached": False,
+                "skipped_reason": "Link 'Inserir anexos' não disponível na tela atual.",
+            }
+        await self._wait(3.5)
+        await self._check_portal_instability("abrir Inserir anexos")
+
+        chosen_type = ""
+        tipo_btn = self._benner.locator("#TIPODOCUMENTO_btn").first
+        if await tipo_btn.count():
+            try:
+                chosen_type = await self._lookup(
+                    "TIPODOCUMENTO_btn",
+                    search=document_type_query,
+                    contains="SOLICITACAO",
+                    label="TIPO DO DOCUMENTO",
+                    require_match=False,
+                )
+            except BennerLookupError:
+                chosen_type = await self._lookup(
+                    "TIPODOCUMENTO_btn",
+                    search="PEDIDO",
+                    contains="PEDIDO",
+                    label="TIPO DO DOCUMENTO (fallback)",
+                    require_match=False,
+                )
+
+        await self._upload_file_to_anexo_field(file_path)
+
+        if not await self._click_link_exact("Salvar"):
+            await self._check_portal_instability("salvar anexo do pedido médico")
+            raise BennerWesError("Link 'Salvar' da tela Inserir anexos não encontrado.")
+        await self._wait(4)
+        await self._check_portal_instability("após salvar anexo do pedido médico")
+
+        logger.info(
+            "Pedido médico '%s' anexado no Saúde Caixa (Tipo=%s).",
+            file_path.name,
+            chosen_type or document_type_query,
+        )
+        return {
+            "attached": True,
+            "file_name": file_path.name,
+            "document_type": chosen_type or document_type_query,
+        }
+
     async def _validate(self) -> dict[str, Any]:
         if not await self._click_link_exact("Validar"):
             raise BennerWesError("Link 'Validar' não encontrado.")
@@ -943,12 +1086,13 @@ class BennerWesConnector:
         cid: str = "",
         quantity: int = 1,
         pdf_dest: str | Path | None = None,
+        medical_order_pdf_path: str | Path | None = None,
         reuse_existing: bool = False,
     ) -> dict[str, Any]:
         """Emite (ou reutiliza) uma guia de consulta/SP-SADT no Saúde Caixa.
 
-        Retorna um dicionário com ``status``, ``authorization``, ``guide_number``,
-        ``auth_password``, ``validity_date``, ``value``, ``pdf_path`` etc.
+        Quando ``medical_order_pdf_path`` é informado, anexa automaticamente o
+        PDF do pedido médico via ``Inserir anexos`` (Tipo = SOLICITAÇÃO MÉDICA).
         """
         codes = [str(c) for c in (procedure_codes or ["10101012"]) if str(c).strip()]
         event_date, event_time = format_appointment(appointment_date, appointment_time)
@@ -963,9 +1107,14 @@ class BennerWesConnector:
             "guide_situation": "",
             "event_situation": "",
             "pdf_path": "",
+            "medical_order_attached": False,
             "steps": [],
             "errors": [],
         }
+
+        validated_order_pdf: Path | None = None
+        if medical_order_pdf_path:
+            validated_order_pdf = validate_benner_attachment(medical_order_pdf_path)
 
         if not str(card_number or "").strip() and not str(patient_name or "").strip():
             result["status"] = "FAILED"
@@ -976,9 +1125,10 @@ class BennerWesConnector:
 
         if self.dry_run:
             result["status"] = "DRY_RUN"
+            anexo_msg = f", anexo={validated_order_pdf.name}" if validated_order_pdf else ""
             result["message"] = (
                 f"[DRY RUN] Emitiria guia para {patient_name} (cartão {card_number}) "
-                f"em {event_date} {event_time}, TUSS {codes}, CBO {cbo}, CID {cid or self.default_cid}."
+                f"em {event_date} {event_time}, TUSS {codes}, CBO {cbo}, CID {cid or self.default_cid}{anexo_msg}."
             )
             return result
 
@@ -1027,9 +1177,34 @@ class BennerWesConnector:
                 )
                 result["steps"].append(f"Evento {code} inserido")
 
+            pending_attachment = False
+            if validated_order_pdf is not None:
+                att = await self.attach_medical_order(validated_order_pdf)
+                if att.get("attached"):
+                    result["medical_order_attached"] = True
+                    result["steps"].append(
+                        f"Pedido médico anexado ({validated_order_pdf.name} — {att.get('document_type')})"
+                    )
+                else:
+                    pending_attachment = True
+
             parsed = await self._validate()
             result.update(parsed)
             result["steps"].append(f"Validação: {parsed.get('status')}")
+
+            # Fallback: em alguns cenários do Benner WES, 'Inserir anexos' só aparece
+            # após Validar (quando a guia entra em Aguardando Documentação / Em Análise).
+            if pending_attachment and validated_order_pdf is not None:
+                att_after = await self.attach_medical_order(validated_order_pdf)
+                if att_after.get("attached"):
+                    result["medical_order_attached"] = True
+                    result["steps"].append(
+                        f"Pedido médico anexado pós-validação ({validated_order_pdf.name})"
+                    )
+                else:
+                    result["steps"].append(
+                        f"Aviso: pedido médico não anexado ({att_after.get('skipped_reason')})"
+                    )
 
             if parsed.get("status") == "AUTHORIZED" and parsed.get("authorization"):
                 dest = Path(pdf_dest) if pdf_dest else (

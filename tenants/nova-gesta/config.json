@@ -2,6 +2,35 @@
   "tenant_slug": "nova-gesta",
   "clinic_name": "Clínica Nova Gesta Ginecologia & Obstetrícia",
   "timezone": "America/Sao_Paulo",
+  "theme": {
+    "brand_name": "Clínica Nova Gesta",
+    "central_title": "Central de Operações — Nova Gesta",
+    "subtitle": "Painel Executivo de Autorizações, Filas por Convênio e Alertas em Tempo Real",
+    "preset": "milvus-executive",
+    "primary": "#2563eb",
+    "primary_dark": "#0f172a",
+    "primary_soft": "#eff6ff",
+    "accent": "#10b981",
+    "accent_soft": "#ecfdf5",
+    "surface": "#ffffff",
+    "background": "#f1f5f9",
+    "text": "#0f172a",
+    "muted": "#64748b"
+  },
+  "medical_order_issuer": {
+    "auto_issue": true,
+    "doctor_name": "Marcondes Carneiro Leite Junior",
+    "doctor_crm": "17641",
+    "doctor_uf": "DF",
+    "doctor_cbo": "225250",
+    "default_unit": "Unidade Asa Norte",
+    "validity_days": 30,
+    "search_tabs": [
+      "Exames",
+      "Relatorios/Laudos",
+      "Arquivos"
+    ]
+  },
   "providers": {
     "direct": {
       "razao_social": "NOVA GESTA GINECOLOGIA E OBSTETRICIA LTDA",

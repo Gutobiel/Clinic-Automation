@@ -48,6 +48,21 @@ class AppSettings(BaseModel):
     igut_web_url: str = "https://novagesta.igutclinicas.com.br"
     igut_web_user: str = ""
     igut_web_pass: str = ""
+    igut_doctor_user: str = ""
+    igut_doctor_pass: str = ""
+    igut_doctor_name: str = "MARCONDES CARNEIRO LEITE JUNIOR"
+    igut_doctor_default_unit: str = "Unidade Asa Norte"
+    auto_issue_medical_order: bool = True
+
+    # Scheduler autônomo 24/7 (habilitar na VPS com SCHEDULER_ENABLED=true)
+    scheduler_enabled: bool = False
+    scheduler_portal_retry_minutes: int = 15
+    scheduler_in_analysis_minutes: int = 15
+    scheduler_agenda_scan_minutes: int = 60
+
+    # Dashboard Basic Auth opcional no FastAPI (na VPS também usar Nginx Basic Auth)
+    dashboard_basic_auth_user: str = ""
+    dashboard_basic_auth_pass: str = ""
 
     # Google Drive
     google_drive_auth_mode: Literal["service_account", "oauth2"] = "service_account"
@@ -63,9 +78,12 @@ class AppSettings(BaseModel):
     telegram_bot_token: str = ""
     telegram_group_chat_id: str = ""
 
-    # Circuit Breaker por portal/convênio
-    circuit_breaker_cooldown_hours: float = 4.0
+    # Circuit Breaker por portal/convênio (padrão 1h para retestar várias vezes ao dia sozinho)
+    circuit_breaker_cooldown_hours: float = 1.0
     circuit_breaker_pause_until_next_day: bool = False
+
+    # URL privada noVNC via Tailscale na VPS para renovar sessão iGUT pelo celular
+    remote_vnc_url: str = ""
 
     # Espera para guias que ficam Em Análise antes de liberar para acompanhamento
     in_analysis_wait_seconds: int = 300
@@ -109,6 +127,17 @@ class AppSettings(BaseModel):
             igut_web_url=os.getenv("IGUT_WEB_URL", "https://novagesta.igutclinicas.com.br"),
             igut_web_user=os.getenv("IGUT_WEB_USER", ""),
             igut_web_pass=os.getenv("IGUT_WEB_PASS", ""),
+            igut_doctor_user=os.getenv("IGUT_DOCTOR_USER", ""),
+            igut_doctor_pass=os.getenv("IGUT_DOCTOR_PASS", ""),
+            igut_doctor_name=os.getenv("IGUT_DOCTOR_NAME", "MARCONDES CARNEIRO LEITE JUNIOR"),
+            igut_doctor_default_unit=os.getenv("IGUT_DOCTOR_DEFAULT_UNIT", "Unidade Asa Norte"),
+            auto_issue_medical_order=_bool("AUTO_ISSUE_MEDICAL_ORDER", True),
+            scheduler_enabled=_bool("SCHEDULER_ENABLED", False),
+            scheduler_portal_retry_minutes=int(os.getenv("SCHEDULER_PORTAL_RETRY_MINUTES", "15") or "15"),
+            scheduler_in_analysis_minutes=int(os.getenv("SCHEDULER_IN_ANALYSIS_MINUTES", "15") or "15"),
+            scheduler_agenda_scan_minutes=int(os.getenv("SCHEDULER_AGENDA_SCAN_MINUTES", "60") or "60"),
+            dashboard_basic_auth_user=os.getenv("DASHBOARD_BASIC_AUTH_USER", ""),
+            dashboard_basic_auth_pass=os.getenv("DASHBOARD_BASIC_AUTH_PASS", ""),
             google_drive_auth_mode=os.getenv("GOOGLE_DRIVE_AUTH_MODE", "service_account").lower(),  # type: ignore[arg-type]
             google_drive_root_folder_id=os.getenv("GOOGLE_DRIVE_ROOT_FOLDER_ID", ""),
             google_drive_service_account_path=os.getenv("GOOGLE_DRIVE_SERVICE_ACCOUNT_PATH", ""),
@@ -119,8 +148,9 @@ class AppSettings(BaseModel):
             notifier_webhook_url=os.getenv("NOTIFIER_WEBHOOK_URL", ""),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
             telegram_group_chat_id=os.getenv("TELEGRAM_GROUP_CHAT_ID", ""),
-            circuit_breaker_cooldown_hours=float(os.getenv("CIRCUIT_BREAKER_COOLDOWN_HOURS", "4.0") or "4.0"),
+            circuit_breaker_cooldown_hours=float(os.getenv("CIRCUIT_BREAKER_COOLDOWN_HOURS", "1.0") or "1.0"),
             circuit_breaker_pause_until_next_day=_bool("CIRCUIT_BREAKER_PAUSE_UNTIL_NEXT_DAY", False),
+            remote_vnc_url=os.getenv("REMOTE_VNC_URL", ""),
             in_analysis_wait_seconds=int(os.getenv("IN_ANALYSIS_WAIT_SECONDS", "300") or "300"),
             in_analysis_poll_interval_seconds=int(os.getenv("IN_ANALYSIS_POLL_INTERVAL_SECONDS", "20") or "20"),
         )

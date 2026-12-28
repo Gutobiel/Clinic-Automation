@@ -89,12 +89,85 @@ class JobStore:
                     PRIMARY KEY (tenant_slug, portal_key)
                 );
 
+                CREATE TABLE IF NOT EXISTS dashboard_alerts (
+                    id TEXT PRIMARY KEY,
+                    tenant_slug TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    severity TEXT NOT NULL DEFAULT 'WARNING',
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    recommended_action TEXT NOT NULL DEFAULT '',
+                    job_id TEXT,
+                    portal_key TEXT NOT NULL DEFAULT '',
+                    patient_name TEXT NOT NULL DEFAULT '',
+                    insurance_name TEXT NOT NULL DEFAULT '',
+                    screenshot_path TEXT,
+                    requires_human_action INTEGER NOT NULL DEFAULT 1,
+                    resolution_note TEXT NOT NULL DEFAULT '',
+                    resolved_by TEXT NOT NULL DEFAULT '',
+                    resolved_at TEXT,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS cron_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_slug TEXT NOT NULL,
+                    job_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS ai_insights (
+                    id TEXT PRIMARY KEY,
+                    tenant_slug TEXT NOT NULL,
+                    level TEXT NOT NULL DEFAULT 'info',
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    recommended_action TEXT NOT NULL DEFAULT '',
+                    metrics_json TEXT NOT NULL DEFAULT '{}',
+                    source TEXT NOT NULL DEFAULT 'auto',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS hub_publications (
+                    id TEXT PRIMARY KEY,
+                    tenant_slug TEXT NOT NULL,
+                    module_key TEXT NOT NULL,
+                    module_name TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    content_markdown TEXT NOT NULL DEFAULT '',
+                    thumbnail_url TEXT NOT NULL DEFAULT '',
+                    detail_url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'PUBLISHED',
+                    duration_seconds REAL,
+                    model_used TEXT NOT NULL DEFAULT '',
+                    tokens_estimated INTEGER,
+                    cost_usd REAL,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_jobs_tenant_status
                     ON guide_jobs(tenant_slug, status);
                 CREATE INDEX IF NOT EXISTS idx_jobs_date
                     ON guide_jobs(tenant_slug, appointment_date);
                 CREATE INDEX IF NOT EXISTS idx_events_job
                     ON job_events(job_id, id);
+                CREATE INDEX IF NOT EXISTS idx_alerts_tenant_status
+                    ON dashboard_alerts(tenant_slug, status, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_cron_runs_tenant
+                    ON cron_runs(tenant_slug, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_pubs_tenant
+                    ON hub_publications(tenant_slug, created_at DESC);
                 """
             )
 
@@ -531,3 +604,481 @@ class JobStore:
             )
             deferred_ids.append(jid)
         return deferred_ids
+
+    # ------------------------------------------------------------------
+    # Visão por convênio / portal (para filas da Central de Operações)
+    # ------------------------------------------------------------------
+
+    def summary_by_portal(
+        self,
+        tenant_slug: str,
+        *,
+        appointment_date: str | None = None,
+    ) -> dict[str, dict[str, int]]:
+        where = "WHERE tenant_slug = ?"
+        params: list[Any] = [tenant_slug]
+        if appointment_date:
+            where += " AND appointment_date = ?"
+            params.append(appointment_date)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT COALESCE(NULLIF(portal_key, ''), 'unmapped') AS pkey, status, COUNT(*) AS qtd
+                FROM guide_jobs
+                {where}
+                GROUP BY pkey, status
+                """,
+                params,
+            ).fetchall()
+        grouped: dict[str, dict[str, int]] = {}
+        for r in rows:
+            pkey = str(r["pkey"])
+            grouped.setdefault(pkey, {})[str(r["status"])] = int(r["qtd"])
+        return grouped
+
+    # ------------------------------------------------------------------
+    # Central de Avisos, Glosas & Ação Humana (dashboard_alerts)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_alert(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "tenant_slug": row["tenant_slug"],
+            "category": row["category"],
+            "severity": row["severity"],
+            "status": row["status"],
+            "title": row["title"],
+            "message": row["message"],
+            "recommended_action": row["recommended_action"],
+            "job_id": row["job_id"],
+            "portal_key": row["portal_key"],
+            "patient_name": row["patient_name"],
+            "insurance_name": row["insurance_name"],
+            "screenshot_path": row["screenshot_path"],
+            "requires_human_action": bool(row["requires_human_action"]),
+            "resolution_note": row["resolution_note"],
+            "resolved_by": row["resolved_by"],
+            "resolved_at": row["resolved_at"],
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def create_alert(
+        self,
+        tenant_slug: str,
+        *,
+        category: str,
+        title: str,
+        message: str,
+        severity: str = "WARNING",
+        recommended_action: str = "",
+        job_id: str | None = None,
+        portal_key: str = "",
+        patient_name: str = "",
+        insurance_name: str = "",
+        screenshot_path: str | None = None,
+        requires_human_action: bool = True,
+        metadata: dict[str, Any] | None = None,
+        dedupe_open: bool = True,
+    ) -> dict[str, Any]:
+        """Registra um alerta para o Dashboard, evitando duplicar alertas abertos idênticos."""
+        now = _utc_now()
+        with self._connect() as conn:
+            if dedupe_open:
+                if job_id:
+                    existing = conn.execute(
+                        """
+                        SELECT * FROM dashboard_alerts
+                        WHERE tenant_slug = ? AND category = ? AND job_id = ? AND status = 'OPEN'
+                        ORDER BY created_at DESC LIMIT 1
+                        """,
+                        (tenant_slug, category, job_id),
+                    ).fetchone()
+                elif portal_key:
+                    existing = conn.execute(
+                        """
+                        SELECT * FROM dashboard_alerts
+                        WHERE tenant_slug = ? AND category = ? AND portal_key = ? AND job_id IS NULL AND status = 'OPEN'
+                        ORDER BY created_at DESC LIMIT 1
+                        """,
+                        (tenant_slug, category, portal_key),
+                    ).fetchone()
+                else:
+                    existing = None
+
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE dashboard_alerts
+                        SET title = ?, message = ?, recommended_action = ?, severity = ?,
+                            screenshot_path = COALESCE(?, screenshot_path),
+                            metadata_json = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            title,
+                            message,
+                            recommended_action,
+                            severity,
+                            screenshot_path,
+                            json.dumps(metadata or {}, ensure_ascii=False),
+                            now,
+                            existing["id"],
+                        ),
+                    )
+                    refreshed = conn.execute("SELECT * FROM dashboard_alerts WHERE id = ?", (existing["id"],)).fetchone()
+                    return self._row_to_alert(refreshed)
+
+            alert_id = str(uuid.uuid4())
+            conn.execute(
+                """
+                INSERT INTO dashboard_alerts (
+                    id, tenant_slug, category, severity, status, title, message,
+                    recommended_action, job_id, portal_key, patient_name, insurance_name,
+                    screenshot_path, requires_human_action, metadata_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert_id,
+                    tenant_slug,
+                    category,
+                    severity,
+                    title,
+                    message,
+                    recommended_action,
+                    job_id,
+                    portal_key,
+                    patient_name,
+                    insurance_name,
+                    screenshot_path,
+                    1 if requires_human_action else 0,
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM dashboard_alerts WHERE id = ?", (alert_id,)).fetchone()
+            return self._row_to_alert(row)
+
+    def list_alerts(
+        self,
+        tenant_slug: str,
+        *,
+        status: str | None = None,
+        category: str | None = None,
+        portal_key: str | None = None,
+        limit: int = 150,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_slug = ?"]
+        params: list[Any] = [tenant_slug]
+        if status and status.upper() != "ALL":
+            clauses.append("status = ?")
+            params.append(status.upper())
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+        if portal_key:
+            clauses.append("portal_key = ?")
+            params.append(portal_key)
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM dashboard_alerts WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._row_to_alert(r) for r in rows]
+
+    def resolve_alert(
+        self,
+        alert_id: str,
+        *,
+        status: str = "RESOLVED_MANUAL",
+        resolution_note: str = "",
+        resolved_by: str = "equipe",
+    ) -> dict[str, Any] | None:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE dashboard_alerts
+                SET status = ?, resolution_note = ?, resolved_by = ?, resolved_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (status, resolution_note, resolved_by, now, now, alert_id),
+            )
+            row = conn.execute("SELECT * FROM dashboard_alerts WHERE id = ?", (alert_id,)).fetchone()
+            return self._row_to_alert(row) if row else None
+
+    def auto_resolve_portal_alerts(
+        self,
+        tenant_slug: str,
+        portal_key: str,
+        *,
+        note: str = "Portal restabelecido automaticamente.",
+    ) -> int:
+        now = _utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE dashboard_alerts
+                SET status = 'AUTO_RESOLVED', resolution_note = ?, resolved_by = 'scheduler',
+                    resolved_at = ?, updated_at = ?
+                WHERE tenant_slug = ? AND portal_key = ? AND category = 'PORTAL_DOWN' AND status = 'OPEN'
+                """,
+                (note, now, now, tenant_slug, portal_key),
+            )
+            return int(cur.rowcount or 0)
+
+    def auto_resolve_job_alerts(
+        self,
+        job_id: str,
+        *,
+        note: str = "Guia concluída / resolvida automaticamente.",
+    ) -> int:
+        now = _utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE dashboard_alerts
+                SET status = 'AUTO_RESOLVED', resolution_note = ?, resolved_by = 'system',
+                    resolved_at = ?, updated_at = ?
+                WHERE job_id = ? AND status = 'OPEN'
+                """,
+                (note, now, now, job_id),
+            )
+            return int(cur.rowcount or 0)
+
+    # ------------------------------------------------------------------
+    # Histórico de Cron Jobs / Rotinas (cron_runs)
+    # ------------------------------------------------------------------
+
+    def record_cron_run(
+        self,
+        tenant_slug: str,
+        *,
+        job_name: str,
+        status: str,
+        summary: str = "",
+        duration_ms: int = 0,
+        details: dict[str, Any] | None = None,
+        started_at: str | None = None,
+        finished_at: str | None = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        st = started_at or now
+        fn = finished_at or now
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO cron_runs (
+                    tenant_slug, job_name, status, summary, duration_ms, details_json, started_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tenant_slug,
+                    job_name,
+                    status,
+                    summary,
+                    int(duration_ms),
+                    json.dumps(details or {}, ensure_ascii=False),
+                    st,
+                    fn,
+                ),
+            )
+            row = conn.execute("SELECT * FROM cron_runs WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return {
+                "id": row["id"],
+                "tenant_slug": row["tenant_slug"],
+                "job_name": row["job_name"],
+                "status": row["status"],
+                "summary": row["summary"],
+                "duration_ms": int(row["duration_ms"]),
+                "details": json.loads(row["details_json"] or "{}"),
+                "started_at": row["started_at"],
+                "finished_at": row["finished_at"],
+            }
+
+    def list_cron_runs(self, tenant_slug: str, *, limit: int = 40) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM cron_runs WHERE tenant_slug = ? ORDER BY id DESC LIMIT ?",
+                (tenant_slug, limit),
+            ).fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "tenant_slug": r["tenant_slug"],
+                    "job_name": r["job_name"],
+                    "status": r["status"],
+                    "summary": r["summary"],
+                    "duration_ms": int(r["duration_ms"]),
+                    "details": json.loads(r["details_json"] or "{}"),
+                    "started_at": r["started_at"],
+                    "finished_at": r["finished_at"],
+                }
+                for r in rows
+            ]
+
+    # ------------------------------------------------------------------
+    # Insights de IA no topo do Dashboard (ai_insights)
+    # ------------------------------------------------------------------
+
+    def replace_ai_insights(
+        self,
+        tenant_slug: str,
+        insights: list[dict[str, Any]],
+        *,
+        source: str = "auto",
+    ) -> list[dict[str, Any]]:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM ai_insights WHERE tenant_slug = ?", (tenant_slug,))
+            for item in insights:
+                ins_id = str(item.get("id") or uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO ai_insights (
+                        id, tenant_slug, level, title, summary, recommended_action, metrics_json, source, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ins_id,
+                        tenant_slug,
+                        str(item.get("level") or "info"),
+                        str(item.get("title") or ""),
+                        str(item.get("summary") or ""),
+                        str(item.get("recommended_action") or ""),
+                        json.dumps(item.get("metrics") or {}, ensure_ascii=False),
+                        str(item.get("source") or source),
+                        now,
+                    ),
+                )
+        return self.list_ai_insights(tenant_slug)
+
+    def list_ai_insights(self, tenant_slug: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ai_insights WHERE tenant_slug = ? ORDER BY created_at DESC",
+                (tenant_slug,),
+            ).fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "tenant_slug": r["tenant_slug"],
+                    "level": r["level"],
+                    "title": r["title"],
+                    "summary": r["summary"],
+                    "recommended_action": r["recommended_action"],
+                    "metrics": json.loads(r["metrics_json"] or "{}"),
+                    "source": r["source"],
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+
+    # ------------------------------------------------------------------
+    # Publicações Modulares do Hub Hermes (hub_publications)
+    # ------------------------------------------------------------------
+
+    def create_publication(
+        self,
+        tenant_slug: str,
+        *,
+        module_key: str,
+        module_name: str,
+        title: str,
+        summary: str = "",
+        content_markdown: str = "",
+        thumbnail_url: str = "",
+        detail_url: str = "",
+        status: str = "PUBLISHED",
+        duration_seconds: float | None = None,
+        model_used: str = "",
+        tokens_estimated: int | None = None,
+        cost_usd: float | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        pub_id = str(uuid.uuid4())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO hub_publications (
+                    id, tenant_slug, module_key, module_name, title, summary,
+                    content_markdown, thumbnail_url, detail_url, status,
+                    duration_seconds, model_used, tokens_estimated, cost_usd,
+                    tags_json, metadata_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pub_id,
+                    tenant_slug,
+                    module_key,
+                    module_name,
+                    title,
+                    summary,
+                    content_markdown,
+                    thumbnail_url,
+                    detail_url,
+                    status,
+                    duration_seconds,
+                    model_used,
+                    tokens_estimated,
+                    cost_usd,
+                    json.dumps(tags or [], ensure_ascii=False),
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM hub_publications WHERE id = ?", (pub_id,)).fetchone()
+            return self._row_to_publication(row)
+
+    @staticmethod
+    def _row_to_publication(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "tenant_slug": row["tenant_slug"],
+            "module_key": row["module_key"],
+            "module_name": row["module_name"],
+            "title": row["title"],
+            "summary": row["summary"],
+            "content_markdown": row["content_markdown"],
+            "thumbnail_url": row["thumbnail_url"],
+            "detail_url": row["detail_url"],
+            "status": row["status"],
+            "duration_seconds": row["duration_seconds"],
+            "model_used": row["model_used"],
+            "tokens_estimated": row["tokens_estimated"],
+            "cost_usd": row["cost_usd"],
+            "tags": json.loads(row["tags_json"] or "[]"),
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "created_at": row["created_at"],
+        }
+
+    def list_publications(
+        self,
+        tenant_slug: str,
+        *,
+        module_key: str | None = None,
+        query: str | None = None,
+        limit: int = 80,
+    ) -> list[dict[str, Any]]:
+        clauses = ["tenant_slug = ?"]
+        params: list[Any] = [tenant_slug]
+        if module_key:
+            clauses.append("module_key = ?")
+            params.append(module_key)
+        if query:
+            clauses.append("(LOWER(title) LIKE ? OR LOWER(module_name) LIKE ? OR LOWER(summary) LIKE ?)")
+            like = f"%{query.strip().lower()}%"
+            params.extend([like, like, like])
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM hub_publications WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._row_to_publication(r) for r in rows]
