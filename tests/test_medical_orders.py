@@ -553,3 +553,19 @@ def test_leitura_de_cids_na_tela() -> None:
     assert find_cids("CID: Z34\nA 12 semanas") == ["Z34"] and find_cids("CID: E63.9 F41") == ["E639", "F41"]
     assert find_cids("Placa ABC 2026, sem código") == []
     assert dedupe_cids("CID: R060 CID: R06.0 exame de rotina") == "CID: R060 exame de rotina"
+
+
+def test_cid_da_triagem_sozinha_ou_junto_com_o_exame() -> None:
+    """Regra da equipe: triagem sozinha é R06.0; junto com transvaginal + doppler da mesma paciente no mesmo dia, Z01.4."""
+    def dia(*tipos: str) -> dict:
+        slots = [{**appt(t, conv="INAS - GDF", aid=str(100 + n)), "date": "2026-12-28"} for n, t in enumerate(tipos)]
+        return {p.appointment["appointment_type"]: p for p in EM_USO.plan_agenda(slots) if p.decisao == PREPARAR}
+
+    assert dia("Triagem")["Triagem"].cids == ["R06.0"]
+    junto = dia("Triagem", "Ecografia transvaginal com doppler")["Triagem"]
+    assert junto.cids == ["Z01.4"] and "sozinha seria R06.0" in " ".join(junto.avisos)
+    assert dia("Triagem", "US Obstétrica com Doppler")["Triagem"].cids == ["R06.0"]  # obstetrícia (Z34): não muda
+    outra = {**appt("Ecografia transvaginal com doppler", conv="INAS - GDF", aid="200"), "date": "2026-12-28",
+             "patient": {"id": "9", "name": "OUTRA PACIENTE", "cpf": "11144477735", "phone": ""}}
+    slots = [{**appt("Triagem", conv="INAS - GDF", aid="100"), "date": "2026-12-28"}, outra]
+    assert next(p for p in EM_USO.plan_agenda(slots) if "triagem" in p.regras).cids == ["R06.0"]  # exame de outra paciente não conta

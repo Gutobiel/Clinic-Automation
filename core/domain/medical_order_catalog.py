@@ -452,9 +452,22 @@ class MedicalOrderCatalog:
 
         # Paciente com horário próprio de triagem não recebe a triagem de novo pela consulta.
         own = {key(p) for p in plans if p.decisao == PREPARAR and "triagem" in p.regras and own_slot(p)}
-        return [
+        orders = [
             order for p in plans for order in self.orders(
                 p.appointment, incluir_particular=incluir_particular,
                 triagem_em_outro_horario="triagem" in p.regras and not own_slot(p) and key(p) in own,
             )
         ]
+        # Triagem junto com o exame da mesma paciente no mesmo dia leva o CID do exame (regra da equipe).
+        junto = self.data.get("triagem_junto") or {}
+        if junto.get("cid"):
+            for order in orders:
+                if order.decisao != PREPARAR or order.regras != ["triagem"]:
+                    continue
+                with_exam = [o for o in orders if o is not order and o.decisao == PREPARAR and "triagem" not in o.regras
+                             and key(o) == key(order) and set(o.cids) & set(junto.get("quando_o_exame_tem", []))]
+                if with_exam:
+                    for item in order.exames:
+                        item.cid = junto["cid"]
+                    order.avisos.append(f"CID {junto['cid']} na triagem porque ela vai junto com {with_exam[0].resumo()} (sozinha seria R06.0).")
+        return orders

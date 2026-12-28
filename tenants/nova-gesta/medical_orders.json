@@ -22,6 +22,11 @@
     "tipos": ["PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO"],
     "codigos": {"41301099": "COLETA DE PREVENTIVO"}
   },
+  "triagem_junto": {
+    "_": "Regra da equipe (27/12/2026): triagem sozinha é R06.0; junto com transvaginal + doppler da mesma paciente no mesmo dia, o CID da triagem é o do exame, Z01.4.",
+    "cid": "Z01.4",
+    "quando_o_exame_tem": ["Z01.4"]
+  },
   "secundarios": {
     "_": "O iGUT guarda, além do tipo, os tipos secundários do agendamento (ex.: 'Us obstétrica simples | Us Transvaginal'). Eles dizem o exame quando o tipo é genérico. Os genéricos abaixo não dizem nada e são ignorados.",
     "genericos": ["ECOGRAFIA AMBULATORIAL"]
