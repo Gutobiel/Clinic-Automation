@@ -193,6 +193,15 @@
       "exemplos": [
         "23/11 exames cardiológicos (GDF): 3 códigos numa guia"
       ]
+    },
+    {
+      "id": "guia-em-analise",
+      "tema": "Guia em análise",
+      "pergunta": "Quando a guia fica EM ANÁLISE no convênio (por exemplo, no GDF), o que vocês colocam no iGUT? Qual PDF vai para 'Arquivos e Imagens' (print da solicitação, protocolo, outro)? Vocês já preenchem 'Códigos e Guia' com o número e mudam o status para 'Em Análise'?",
+      "por_que": "Com a guia autorizada, o sistema já preenche 'Códigos e Guia', anexa o PDF da guia e muda o status para Autorizado. Com a guia em análise, hoje ele só guarda o número e acompanha até sair a resposta. No GDF, 'Capturar guia' só pode com a guia autorizada.",
+      "exemplos": [
+        "Lucas, 28/12/2026: o PDF do prontuário tem de ser o da guia autorizada ou em análise."
+      ]
     }
   ]
 }
