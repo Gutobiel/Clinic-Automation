@@ -22,7 +22,7 @@ PESSOAS = [
     ("ANA FICTICIA", "Triagem", "autorizada"), ("BIA FICTICIA", "Consulta - 20 min", "autorizada"),
     ("CARLA FICTICIA", "Triagem", "em_analise"), ("DORA FICTICIA", "US Transvaginal", "negada"),
     ("EVA FICTICIA", "Triagem", "erro"), ("FLORA FICTICIA", "Triagem", "pessoa"), ("GABI FICTICIA", "Exame qualquer", ""),
-    ("HELO FICTICIA", "Consulta - 20 min", "autorizada"),  # Saúde Caixa: convênio que o painel ainda não faz
+    ("HELO FICTICIA", "Consulta - 20 min", "autorizada"),  # Postal Saúde: convênio que o painel ainda não faz
 ]
 
 
@@ -37,7 +37,7 @@ def cpf(n: int) -> str:
 def agenda() -> list:
     plans = []
     for n, (nome, tipo, _) in enumerate(PESSOAS):
-        slot = {**appt(tipo, conv="SAUDE CAIXA" if nome == "HELO FICTICIA" else "INAS - GDF", aid=str(7000 + n)), "date": AMANHA, "time": f"08:{n:02d}"}
+        slot = {**appt(tipo, conv="POSTAL SAUDE (ECT)" if nome == "HELO FICTICIA" else "INAS - GDF", aid=str(7000 + n)), "date": AMANHA, "time": f"08:{n:02d}"}
         slot["patient"] = {"id": str(n), "name": nome, "cpf": cpf(n), "phone": ""}
         plans += EM_USO.orders(slot)
     return plans
@@ -61,7 +61,7 @@ class AutomacaoFalsa:
         def ag(n: int, dia: str, conv: str, status: str = "") -> dict:
             return {**appt("Consulta - 20 min", conv=conv, aid=str(9000 + n)), "date": dia, "status_avulso": status}
         return [ag(1, hoje, "INAS - GDF", "Autorizado"), ag(2, hoje, "INAS - GDF"), ag(3, amanha, "INAS - GDF", "Retorno"),
-                ag(4, amanha, "INAS - GDF"), ag(5, amanha, "INAS - GDF", "AUTORIZADO"), ag(6, amanha, "SAUDE CAIXA"),
+                ag(4, amanha, "INAS - GDF"), ag(5, amanha, "INAS - GDF", "AUTORIZADO"), ag(6, amanha, "POSTAL SAUDE (ECT)"),
                 ag(7, amanha, "PARTICULAR"), ag(8, (date.today() + timedelta(days=40)).isoformat(), "INAS - GDF")]
 
     async def igut(self) -> dict:
@@ -164,7 +164,7 @@ def test_lista_tirar_devolver_e_indicadores_reais(painel) -> None:
     assert cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).json() == {"atendimentos": 8, "automatizados": 7}
     dados = situacao(cliente)
     helo = next(i for i in dados["itens"] if i["paciente"] == "HELO FICTICIA")
-    assert not helo["automatizado"] and dados["indicadores"]["outros_convenios"] == 1 and dados["portais_ativos"] == ["gdf_saude"]
+    assert not helo["automatizado"] and dados["indicadores"]["outros_convenios"] == 1 and dados["portais_ativos"] == ["gdf_saude", "saude_caixa"]
     assert [i["paciente"] for i in dados["itens"]][:2] == ["ANA FICTICIA", "BIA FICTICIA"]
     assert all("cpf" not in i and "plano" not in i for i in dados["itens"])  # a tela não recebe o CPF
     gabi = next(i for i in dados["itens"] if i["paciente"] == "GABI FICTICIA")
@@ -179,7 +179,7 @@ def test_lista_tirar_devolver_e_indicadores_reais(painel) -> None:
     # Recarregar a agenda não devolve quem a equipe tirou.
     cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
     assert next(i for i in situacao(cliente)["itens"] if i["chave"] == bia)["removido"]
-    assert cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA}).json() == {"conferidos": 6}  # a Helo (Saúde Caixa) fica de fora
+    assert cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA}).json() == {"conferidos": 6}  # a Helo (Postal Saúde) fica de fora
     dados = situacao(cliente)
     ana = next(i for i in dados["itens"] if i["paciente"] == "ANA FICTICIA")
     assert ana["mensagem"].startswith("Conferido: faz o pedido") and ana["precisa_pedido"] == 1 and ana["situacao"] == "Aguardando"
@@ -469,11 +469,11 @@ def test_quadro_da_agenda_conta_sem_carregar_a_lista_e_so_o_que_o_sistema_faz(pa
     cliente, falsa, _ = painel
     entrar(cliente)
     r = cliente.get("/painel/api/agenda-resumo?dias=14").json()
-    # Só GDF (o convênio que o sistema faz), sem o particular, o Saúde Caixa e o dia fora do período.
+    # Só os convênios que o sistema faz (GDF e Saúde Caixa), sem o particular, o Postal Saúde e o dia fora do período.
     assert r["total"] == {"agendadas": 5, "autorizadas": 2, "faltam": 2, "avisos": 1}
     assert [(d["dia"], d["agendadas"], d["autorizadas"], d["faltam"], d["avisos"]) for d in r["dias"]] == [
         (date.today().isoformat(), 2, 1, 1, 0), (AMANHA, 3, 1, 1, 1)]
-    assert r["outros_convenios"] == 1 and r["portais"] == ["gdf_saude"]  # o Saúde Caixa (ainda não automatizado)
+    assert r["outros_convenios"] == 1 and r["portais"] == ["gdf_saude", "saude_caixa"]  # o Postal Saúde (ainda não automatizado)
     assert not situacao(cliente)["itens"]  # nada foi carregado na lista
     # Guardado por 10 minutos: abrir de novo não lê o iGUT; o botão Atualizar lê.
     cliente.get("/painel/api/agenda-resumo?dias=14")

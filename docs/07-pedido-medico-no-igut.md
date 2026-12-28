@@ -79,6 +79,25 @@ Uma regra só vale quando explica **todas** as palavras do agendamento. Palavra 
 
 As regras ficam em `tenants/nova-gesta/medical_orders.json`.
 
+### Quando o nome do agendamento não diz o exame
+
+- "Procedimento", "Procedimento - Ambulatório", "Rotina preventivo" e "Ecografia ambulatorial" (sem tipo secundário) não dizem o exame. O programa lê o que a equipe lançou em **Códigos e Guia**, com a quantidade, e só aceita códigos cujo nome não deixa dúvida (`pelo_codigo` no catálogo):
+  - 40901300 transvaginal; com um Doppler 40901386, transvaginal com doppler;
+  - 40901203 tireoide, com o seu Doppler (por isso a transvaginal e a tireoide juntas pedem Doppler x2);
+  - 40901211 x2 axilas; 40901114 mamas; 40901122 abdome total; 41301099 coleta de preventivo.
+- O mesmo vale para qualquer tipo que o catálogo não reconhece: se o exame está em Códigos e Guia, valem os códigos, e o aviso diz isso.
+- Código que o catálogo não sabe ler (ex.: colposcopia 41301544, Doppler que sobra, 40901211 com quantidade 1): uma pessoa, e a mensagem diz qual código.
+- Antes de mandar um caso para uma pessoa, a conferência olha Códigos e Guia: **se a equipe já lançou a guia, aparece "Autorizada (equipe)"**, e não "Para uma pessoa".
+
+### Fisioterapia no GDF: uma guia por mês
+
+Como a equipe sempre fez (histórico do GDF, set a dez/2026): **uma guia por paciente por mês**, com todas as sessões do mês como quantidade (`pacote_mensal` no catálogo).
+
+- A guia vai com a primeira sessão do mês de hoje em diante; as outras sessões aparecem como **"Na guia do mês"** e não pedem nada.
+- A quantidade é o número de sessões da paciente no mês, na agenda do iGUT.
+- Os códigos são copiados da **última guia de fisioterapia da paciente no GDF** (sessão 50000179 + eletroestimulação 20203020 + biofeedback 20103131 ou dinamometria 40104010). Sem guia anterior, a equipe decide.
+- Se o GDF já tem a guia de fisioterapia do mês (pedida a partir da última semana do mês anterior), o programa **não envia outra**: só acompanha a que existe.
+
 ## Quando o programa para
 
 Ele para, explica o motivo e não salva nada quando:
@@ -125,12 +144,14 @@ Nas guias que a equipe já autorizou, a consulta vai sozinha, e a triagem, a col
 
 | Convênio, quando há pedido | O que acontece hoje |
 | :--- | :--- |
-| Todos, inclusive Saúde Caixa e GDF Saúde | A IA entra no portal, anexa o PDF e pede a guia. Só termina bem com a guia **autorizada** ou **em análise**. Só foi testado em portal simulado: acompanhe na tela. |
+| GDF Saúde | O conector do GDF (sem IA) preenche a SP/SADT, anexa o PDF e envia uma vez. Testado no portal real. |
+| Saúde Caixa | O conector do Saúde Caixa (sem IA, desde 28/12/2026): cabeçalho, eventos com a quantidade do iGUT, **Inserir anexos > SOLICITAÇÃO MÉDICA**, Salvar e Validar. Telas do anexo vistas no portal real; o envio completo ainda não foi testado lá. |
+| Outros convênios | A IA entra no portal, anexa o PDF e pede a guia. Só foi testado em portal simulado. |
 | Consulta sem pedido | Continua igual. |
 
-- A IA **não consegue** clicar em Validar, Enviar ou Concluir antes de anexar o pedido. Se não achar onde anexar, para e avisa.
+- Saúde Caixa com pedido: antes de abrir a guia, o programa procura guias da paciente desde a data do pedido; se houver, **não pede outra**. O PDF tem de ter até 3 MB. O tipo de atendimento vem do código (`tipo_atendimento_com_pedido` em `portals.json`: exames → "Exames", nutrição → "Consulta"); código fora da tabela, CID ou código que não aparece exatamente na pesquisa do portal: para, sem enviar. Nunca escolhe "o primeiro da lista".
 - Solicitante: quem assinou o pedido. Executante: o médico da agenda.
-- É preciso ter a chave da OpenAI ou do Gemini no `.env`. Sem ela, nada é enviado.
+- Nos outros convênios, é preciso ter a chave da OpenAI ou do Gemini no `.env`.
 - O GDF aceita até 4 códigos por guia. O COMBO tem mais, e o sistema pede **duas guias**, divididas como a equipe sempre fez (histórico do GDF, set a dez/2026; regra em `tenants/nova-gesta/portals.json`, `guias_divididas`):
   - guia 1: transvaginal, mamas, doppler colorido e, com carótidas, doppler dos vasos cervicais;
   - guia 2: abdome total, tireoide e estruturas superficiais (axilas).

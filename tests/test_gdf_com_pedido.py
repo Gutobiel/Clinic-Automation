@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -326,3 +326,41 @@ def test_resumo_com_outra_quantidade_nao_libera(tmp_path) -> None:
     for errado in (("1", "1"), ("2", "2"), ("1", "2")):
         assert "a quantidade" in check_sp_sadt_summary(resumo(*errado), pedido2, REGRAS), errado
     assert "a quantidade" in check_sp_sadt_summary(resumo("2", "1"), pedido(tmp_path, codes=("40901211", "40901122")), REGRAS)
+
+
+FISIO = ("50000179", "20203020", "20103131")
+
+
+def mes_que_vem() -> str:
+    d = date.today().replace(day=1)
+    return (date(d.year + 1, 1, 1) if d.month == 12 else date(d.year, d.month + 1, 1)).isoformat()[:7]
+
+
+async def test_fisioterapia_pede_a_guia_do_mes_com_os_codigos_da_ultima(conector, tmp_path) -> None:
+    """Fisioterapia no GDF: uma guia por mês. Os códigos vêm da última guia de fisioterapia; a quantidade, das sessões."""
+    portal = Portal()
+    antes = (date.fromisoformat(HOJE) - timedelta(days=30)).isoformat()
+    portal.guia(codigo="50000179 20203020 40104010", situacao="EXECUTADA", dia=antes)  # a do mês passado, com dinamometria
+    mes = mes_que_vem()
+    r = await pede(conector, portal, tmp_path, codes=FISIO, package_month=mes, sessions=4, session_code="50000179")
+    assert r["status"] == "AUTHORIZED", (r.get("denial_reason"), r.get("errors"), r.get("steps"))
+    [enviado] = portal.enviados
+    assert [i[0] for i in enviado["itens"]] == ["50000179", "20203020", "40104010"]  # os da última guia, não os padrão
+    assert any(f"Pacote de {mes}: 4 sessões" in p for p in r["steps"])
+
+
+async def test_fisioterapia_com_a_guia_do_mes_ja_pedida_nao_envia_outra(conector, tmp_path) -> None:
+    portal = Portal()
+    mes = mes_que_vem()
+    portal.guia(codigo="50000179 20203020 20103131", situacao="AUTORIZADA", dia=f"{mes}-03")  # a equipe já pediu
+    r = await pede(conector, portal, tmp_path, codes=FISIO, package_month=mes, sessions=3, session_code="50000179")
+    assert portal.enviados == [] and r["guide_number"] == "13200001", r
+    assert any("já existe no GDF: nada foi enviado" in p for p in r["steps"])
+
+
+async def test_primeira_fisioterapia_da_paciente_fica_com_a_equipe(conector, tmp_path) -> None:
+    portal = Portal()
+    portal.guia(codigo="40901300", situacao="AUTORIZADA")  # só um exame, nenhuma fisioterapia antes
+    portal.guia(codigo="50000179 20203020", situacao="NEGADA")  # negada não serve de modelo
+    r = await pede(conector, portal, tmp_path, codes=FISIO, package_month=mes_que_vem(), sessions=4, session_code="50000179")
+    assert r["status"] == "NEEDS_PERSON" and "primeira guia de fisioterapia" in r["denial_reason"] and portal.enviados == []

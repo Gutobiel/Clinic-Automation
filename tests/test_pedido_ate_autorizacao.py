@@ -513,11 +513,9 @@ async def test_modo_benner_do_atalho_1_nao_pede_exame_sem_conferir_o_pedido(sett
     assert await atalho1.main() == 1 and "foram ocultados" in capsys.readouterr().out
 
 
-async def test_com_pedido_a_ia_opera_o_saude_caixa(drive, settings, monkeypatch) -> None:
-    """A clínica respondeu que é a IA que envia o pedido no portal; antes, o sistema parava e pedia para fazer à mão.
-
-    No GDF, desde 27/12/2026, quem envia é o conector, sem IA (os testes estão mais abaixo).
-    """
+async def test_com_pedido_o_conector_opera_o_saude_caixa(drive, settings, monkeypatch) -> None:
+    """Saúde Caixa com pedido: desde 28/12/2026 quem envia é o conector (cabeçalho, eventos, anexo e validação), sem IA,
+    como no GDF. Antes era a IA. Sem o CID do pedido, nada é enviado."""
     for name in ("PORTAL_AMHP_URL", "PORTAL_SAUDE_CAIXA_USER", "SAUDE_CAIXA_USER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
@@ -527,24 +525,23 @@ async def test_com_pedido_a_ia_opera_o_saude_caixa(drive, settings, monkeypatch)
     drive.inside(folder)["ficha_paciente.json"]["data"] = json.dumps({"documentos": [order]}).encode()
     settings.openai_api_key = "x"
     orch, used = orchestrator(settings)
-    caixa = await run(orch, id="a", insurance_name="Saúde Caixa", procedure_codes=[])
-    assert caixa["status"] == GuideJobStatus.IN_ANALYSIS and used == []
-    [call] = orch.browser_agent.calls
-    assert call["start_url"] == "https://portal.amhp.com.br/" and call["portal_credentials"]["username"] == "clinica"
-    assert call["job"].procedure_codes == ["40901300"] and call["job"].metadata["medical_order_doctor"] == MARCONDES
-    assert call["custom_goal"] is None and call["route"].requires_medical_order_attachment
-    assert Path(call["medical_order_local_path"]).read_bytes().startswith(b"%PDF")
+    sem_cid = await run(orch, id="a", insurance_name="Saúde Caixa", procedure_codes=[])
+    assert sem_cid["status"] == GuideJobStatus.AWAITING_HUMAN_2FA and "CID" in sem_cid["denial_reason"] and used == []
+    write_ficha(drive, folder, codigos_tuss=["40901300"], cids=["Z01.4"])
+    caixa = await run(orch, id="b", batch_index=1, insurance_name="Saúde Caixa", procedure_codes=[])
+    assert caixa["status"] == GuideJobStatus.IN_ANALYSIS and used == ["caixa ['40901300']"]
+    assert orch.browser_agent.calls == []  # nada de IA
     # Guia que alguém já autorizou à mão: o sistema só baixa, mesmo sem o código.
     await run(orch, id="c", batch_index=2, insurance_name="Saúde Caixa", procedure_codes=[], igut_appointment_id="778",
               metadata={"existing_authorization": "123", "medical_order_local_path": "x"})
-    assert used == ["caixa []"]
+    assert used[-1] == "caixa []"
 
 
 async def test_sem_ia_ou_com_codigos_demais_nada_vai_ao_convenio(drive, settings) -> None:
     drive.patient(f"PACIENTE - {CPF}", {}, {MEU: order_pdf()})
     orch, used = orchestrator(settings)
     settings.openai_api_key = settings.gemini_api_key = ""
-    sem_chave = await run(orch, id="a", insurance_name="Saúde Caixa")
+    sem_chave = await run(orch, id="a", insurance_name="Postal Saúde")  # convênio que ainda usa a IA para o pedido
     settings.openai_api_key = "x"
     muitos = await run(orch, id="b", batch_index=1, insurance_name="INAS - GDF Saúde", procedure_codes=[f"4090130{n}" for n in range(5)])
     for result, reason in ((sem_chave, "chave da IA"), (muitos, "aceita até 4")):
@@ -849,17 +846,36 @@ async def test_confere_todas_as_guias_em_analise_e_nao_so_as_mais_novas(settings
 
 
 async def test_cada_guia_leva_o_seu_pedido_ao_portal(drive, settings) -> None:
+    """Saúde Caixa: a consulta vai sem pedido; a triagem e a coleta, cada uma com o seu pedido (pelo conector, sem IA)."""
     orders = {order_file_name(HOJE, f"777-{g}"): order_pdf([*LINHAS[:2], g]) for g in ("triagem", "coleta")}
-    drive.patient(f"PACIENTE - {CPF}", {"documentos": []}, {DO_CRM: b"%PDF-crm", **orders})
+    folder = drive.patient(f"PACIENTE - {CPF}", {"documentos": []}, {DO_CRM: b"%PDF-crm", **orders})
+    files = drive.orders(folder)
+    docs = [
+        {"categoria": "pedido_medico", "drive_file_id": files[order_file_name(HOJE, f"777-{g}")]["id"],
+         "ocr_campos": {"codigos_tuss": [code], "medico": MARCONDES, "cids": [cid], "data_pedido": HOJE.isoformat()}}
+        for g, code, cid in (("triagem", "41401514", "R06.0"), ("coleta", "41301099", "Z01.4"))
+    ]
+    drive.inside(folder)["ficha_paciente.json"]["data"] = json.dumps({"documentos": docs}).encode()
     settings.openai_api_key = "x"
-    orch, used = orchestrator(settings)
+    orch, _ = orchestrator(settings)
+    sent: dict[str, tuple] = {}
+
+    async def caixa(**call) -> PortalExecutionResult:
+        order = call.get("order")
+        sent[call["job"].igut_appointment_id] = (call["job"].procedure_codes, Path(order["pdf"]).read_bytes() if order else None,
+                                                 order and order["cid"])
+        return PortalExecutionResult(final_status="IN_ANALYSIS", guide_number="1")
+
+    orch._execute_benner_wes = caixa
     slot = horario("Consulta com coleta de preventivo", date=HOJE.isoformat())
     for created in (await orch._create_jobs_from_appointments([slot]))["jobs"]:
         assert (await orch.process_job(created["id"]))["job"]["status"] == GuideJobStatus.IN_ANALYSIS
-    assert used == ["caixa ['10101012']"]  # a consulta, pelo mesmo caminho de antes e sem pedido
-    sent = {c["job"].igut_appointment_id: (c["job"].procedure_codes, Path(c["medical_order_local_path"]).read_bytes()) for c in orch.browser_agent.calls}
     triagem, coleta = orders.values()
-    assert sent == {"777-triagem": (["41401514"], triagem), "777-coleta": (["41301099"], coleta)}
+    assert sent == {
+        "777": (["10101012"], None, None),  # a consulta, pelo mesmo caminho de antes e sem pedido
+        "777-triagem": (["41401514"], triagem, "R06.0"), "777-coleta": (["41301099"], coleta, "Z01.4"),
+    }
+    assert orch.browser_agent.calls == []
 
 
 async def test_fechar_a_guia_separada_nao_mexe_na_da_consulta(settings, tmp_path) -> None:
@@ -2375,3 +2391,45 @@ async def test_para_uma_pessoa_com_guia_ja_lancada_no_igut_fica_como_ja_tem_guia
     assert out[plans[0].chave] == ("JÁ TEM GUIA", "Guia 777001 de 22/12/2026 em Códigos e Guia, no iGUT. Não pede outra.")
     assert out[plans[1].chave][0] == "PARA UMA PESSOA" and "Colposcopia" in out[plans[1].chave][1]
     assert igut.sent == [] and igut.finished == 0 and igut.status == {} and igut.uploads == []  # nada foi gravado
+
+
+async def test_saude_caixa_com_pedido_vai_pelo_conector_com_o_anexo_e_sem_ia(drive, settings) -> None:
+    """Saúde Caixa com pedido: o mesmo conector da consulta (sem IA), com o PDF do pedido, o CID e a data dele."""
+    right = order_pdf()
+    folder = drive.patient(f"PACIENTE - {CPF}", {"documentos": []}, {MEU: right, DE_OUTRO: b"%PDF-outro"})
+    write_ficha(drive, folder, codigos_tuss=["40901300"], cids=["Z01.4"])
+    orch = GuideOrchestrator(settings, browser_agent=FakePortal())
+    orch.order_catalog = CAT
+    seen: list[dict] = []
+
+    async def caixa(**call) -> PortalExecutionResult:
+        seen.append(call)
+        return PortalExecutionResult(final_status="AUTHORIZED", guide_number="94200520")
+
+    orch._execute_benner_wes = caixa
+    saved, _ = orch.store.upsert_job(job(insurance_name="Saúde Caixa", metadata={"quantidades": {"40901300": 1}}))
+    result = (await orch.process_job(saved.id))["job"]
+    assert result["status"] == GuideJobStatus.AUTHORIZED, result["denial_reason"]
+    [call] = seen
+    assert Path(call["order"]["pdf"]).read_bytes() == right  # o pedido deste atendimento, não o de outro
+    assert (call["order"]["cid"], call["order"]["date"]) == ("Z01.4", HOJE.isoformat())
+    assert orch.browser_agent.calls == []  # nada de IA
+
+
+async def test_saude_caixa_com_pedido_sem_tipo_de_atendimento_configurado_nao_envia(drive, settings) -> None:
+    folder = drive.patient(f"PACIENTE - {CPF}", {"documentos": []}, {MEU: order_pdf()})
+    write_ficha(drive, folder, codigos_tuss=["40901300"], cids=["Z01.4"])
+    orch = GuideOrchestrator(settings, browser_agent=FakePortal())
+    orch.order_catalog = CAT
+    orch.pack.portals["saude_caixa"] = {**orch.pack.portals["saude_caixa"], "tipo_atendimento_com_pedido": {"4130": "Exames"}}
+    called: list = []
+
+    async def caixa(**call) -> PortalExecutionResult:
+        called.append(call)
+        return PortalExecutionResult(final_status="AUTHORIZED", guide_number="1")
+
+    orch._execute_benner_wes = caixa
+    saved, _ = orch.store.upsert_job(job(insurance_name="Saúde Caixa"))
+    result = (await orch.process_job(saved.id))["job"]
+    # 40901300 (ecografia) não está na tabela deste teste: não chuta o tipo de atendimento
+    assert called == [] and "tipo de atendimento" in str(result["denial_reason"]) and "Nada foi enviado" in str(result["denial_reason"])

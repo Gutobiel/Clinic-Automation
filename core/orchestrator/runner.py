@@ -533,11 +533,12 @@ class GuideOrchestrator:
         if not start_url:
             raise ValueError(f"URL de portal não configurada para {route.portal_key}.")
 
-        # O conector do GDF pede consulta e guia com pedido, sem IA. O do Saúde Caixa só pede consulta: com pedido, quem opera é a IA.
+        # Os conectores do GDF e do Saúde Caixa pedem consulta e guia com pedido, sem IA: o caminho é sempre o mesmo.
         use_maida = gdf and (route.guide_type == "Consulta" or route.requires_medical_order_attachment or following)
         credentials = portal_credentials_override or self._portal_credentials(route.portal_key)
         cannot_send = ""
         order: SpSadtRequest | None = None
+        benner_order: dict[str, Any] | None = None
         if route.requires_medical_order_attachment and not guide_exists and not following:
             if wrong_order:
                 cannot_send = wrong_order
@@ -549,18 +550,22 @@ class GuideOrchestrator:
             elif use_maida:
                 order, cannot_send = self._gdf_order(job, audit, medical_order_local_path)
             elif use_benner:
-                if not self.settings.has_browser_ai:
-                    cannot_send = "Falta a chave da IA (OPENAI_API_KEY ou GEMINI_API_KEY) no arquivo .env."
-                elif not (medical_order_local_path and Path(medical_order_local_path).is_file()):
-                    cannot_send = "O PDF do pedido médico não chegou a este computador."
-                if not target_url_override:
-                    # O Saúde Caixa só abre por dentro do Portal do Associado AMHP.
-                    start_url = os.getenv("PORTAL_AMHP_URL") or DEFAULT_AMHP_URL
-                if not credentials.get("username"):
-                    credentials = self._portal_credentials("amhp")
-                max_steps_override = max(max_steps_override, 70)  # login, cabeçalho, eventos, anexo e validação
-                custom_goal = None  # o texto dos atalhos é para consulta sem anexo
-                use_benner = False
+                # Saúde Caixa com pedido: o mesmo conector da consulta, com eventos, anexo (SOLICITAÇÃO MÉDICA) e validação.
+                for ok, missing in (
+                    (medical_order_local_path and Path(medical_order_local_path).is_file(), "O PDF do pedido médico não chegou a este computador."),
+                    (audit.medical_order_cids, "Não sei o CID do pedido médico."),
+                    (audit.medical_order_date, "Não sei a data do pedido médico."),
+                    (job.procedure_codes, "Falta o código do exame."),
+                    (self._attendance_with_order(route.portal_key, job.procedure_codes),
+                     f"Não sei qual tipo de atendimento o Saúde Caixa usa para {', '.join(job.procedure_codes)} (portals.json)."),
+                ):
+                    if not ok:
+                        cannot_send = missing
+                        break
+                else:
+                    benner_order = {"pdf": str(medical_order_local_path), "cid": audit.medical_order_cids[0], "date": str(audit.medical_order_date)}
+            elif not self.settings.has_browser_ai:  # os outros convênios com pedido: quem opera o portal é a IA
+                cannot_send = "Falta a chave da IA (OPENAI_API_KEY ou GEMINI_API_KEY) no arquivo .env."
             if audit.medical_order_doctor:
                 job = self.store.update_job(job.id, metadata_patch={"medical_order_doctor": audit.medical_order_doctor}) or job
 
@@ -573,6 +578,7 @@ class GuideOrchestrator:
             exec_result = await self._execute_benner_wes(
                 job=job,
                 route=route,
+                order=benner_order,
                 target_url_override=target_url_override,
                 portal_credentials_override=portal_credentials_override,
                 headless_override=headless_override,
@@ -863,7 +869,27 @@ class GuideOrchestrator:
             specialty=job.specialty, codes=tuple(job.procedure_codes), cid=audit.medical_order_cids[0],
             order_pdf=Path(str(pdf)), order_date=str(audit.medical_order_date),
             quantities=tuple((c, quantities[c]) for c in job.procedure_codes if c in quantities),
+            **self._package_fields(job),
         ), ""
+
+    def _attendance_with_order(self, portal_key: str, codes: list[str]) -> str:
+        """Tipo de atendimento da guia com pedido, pelo começo dos códigos (portals.json). Códigos de tipos diferentes: nenhum."""
+        table = {k: v for k, v in (self.pack.portals.get(portal_key, {}).get("tipo_atendimento_com_pedido") or {}).items() if k != "_"}
+        found = set()
+        for code in codes:
+            match = max((k for k in table if str(code).startswith(k)), key=len, default="")
+            if not match:
+                return ""
+            found.add(table[match])
+        return found.pop() if len(found) == 1 else ""
+
+    @staticmethod
+    def _package_fields(job: GuideJob) -> dict[str, Any]:
+        """Fisioterapia no GDF: uma guia por mês. O mês, as sessões e o código da sessão vêm da lista do dia."""
+        pack = (job.metadata or {}).get("pacote_mensal") or {}
+        if not pack.get("mes"):
+            return {}
+        return {"package_month": str(pack["mes"]), "sessions": int(pack.get("sessoes") or 0), "session_code": str(pack.get("codigo_da_sessao") or "")}
 
     async def _execute_benner_wes(
         self,
@@ -875,6 +901,7 @@ class GuideOrchestrator:
         headless_override: bool | None = None,
         slow_mo_override: int | None = None,
         record_video_dir: str | None = None,
+        order: dict[str, Any] | None = None,
     ) -> PortalExecutionResult:
         """Executa o fluxo determinístico do Saúde Caixa/Benner WES.
 
@@ -902,7 +929,10 @@ class GuideOrchestrator:
             amhp_url = target_url_override
 
         codes = job.procedure_codes or route.procedure_codes or ["10101012"]
-        cid = str((job.metadata or {}).get("cid") or "")
+        cid = str((order or {}).get("cid") or (job.metadata or {}).get("cid") or "")
+        # Com pedido: o tipo de atendimento das guias de exame (portals.json) e a quantidade de cada código, a do iGUT.
+        attendance = self._attendance_with_order(route.portal_key, list(codes))
+        quantities = {str(c): int(n) for c, n in ((job.metadata or {}).get("quantidades") or {}).items() if str(n).isdigit() and int(n) > 0}
 
         connector = BennerWesConnector(
             amhp_url=amhp_url or None,
@@ -943,9 +973,12 @@ class GuideOrchestrator:
                     procedure_codes=list(codes),
                     appointment_date=job.appointment_date,
                     appointment_time=job.appointment_time or "09:00",
-                    appointment_type=job.appointment_type or "Consulta",
+                    appointment_type=attendance if order else (job.appointment_type or "Consulta"),
                     cid=cid,
                     reuse_existing=False,
+                    order_pdf=(order or {}).get("pdf"),
+                    order_date=(order or {}).get("date", ""),
+                    quantities=quantities if order else None,
                 )
 
         status = str(result.get("status") or "FAILED").upper()
@@ -956,8 +989,8 @@ class GuideOrchestrator:
             final_status = "AUTHORIZED"
         elif status == "DENIED":
             final_status = "DENIED"
-        elif status == "DRY_RUN":
-            final_status = "AWAITING_HUMAN_2FA"
+        elif status in ("DRY_RUN", "NEEDS_PERSON"):
+            final_status = "AWAITING_HUMAN_2FA"  # nada foi validado no portal: uma pessoa olha
         else:
             final_status = "IN_ANALYSIS" if status != "FAILED" else "FAILED"
 

@@ -67,9 +67,10 @@
     {
       "id": "exames-sem-codigo",
       "tema": "Exames",
-      "pergunta": "Cardiotocografia anteparto e ecografia obstétrica com doppler no GDF: qual código vocês usam? Em que momento colocam o código em Códigos no iGUT?",
-      "por_que": "Esses exames estavam sem código em Códigos, e o sistema não inventa código: para e espera.",
+      "pergunta": "Cardiotocografia anteparto, ecografia obstétrica com doppler e \"Obstétrica 1º trimestre endovaginal\" no GDF: qual código vocês usam? Na única endovaginal do histórico (14/10/2026), a guia foi com 40901300 (US transvaginal). É sempre esse?",
+      "por_que": "Esses exames estavam sem código em Códigos e Guia, e o sistema não inventa código: com só um caso no histórico, ainda não vira regra.",
       "exemplos": [
+        "07/01 13:00 (GDF): Obstétrica 1º trimestre endovaginal, sem código",
         "05/01 09:00 (GDF): cardiotocografia e obstétrica com doppler sem código",
         "29/12 12:00 (GDF): cardiotocografia sem código"
       ]
@@ -77,29 +78,30 @@
     {
       "id": "ecografia-generica",
       "tema": "Exames",
-      "pergunta": "Quando o agendamento diz só \"Ecografia ambulatorial - 15/30 min\", como vocês sabem qual exame é? Fica escrito em algum lugar (observação, anotação, pedido do médico)?",
-      "por_que": "Sem saber o exame, o sistema não faz o pedido nem a guia. Se houver um lugar onde a informação fica, ele pode ler.",
+      "pergunta": "Quando o agendamento diz só \"Ecografia ambulatorial - 30 min\", o sistema agora lê os códigos de Códigos e Guia (ex.: tireoide 40901203, axilas 40901211 x2, abdome total, transvaginal e o Doppler de cada um). Está certo ler assim? Tem algum código que vocês lançam ali que não é o exame feito?",
+      "por_que": "Antes o sistema deixava esses casos para uma pessoa. Agora ele lê os códigos que vocês lançam; se aparecer um código que ele não conhece, ainda para.",
       "exemplos": [
-        "29/12 08:45, 04/01 09:00, 04/01 16:15, 05/01 14:20 (GDF)"
+        "15/01 09:45 (GDF): tireoide, mamas, axilas x2, transvaginal e Doppler x2",
+        "15/01 10:30 (GDF): tireoide, abdome total, transvaginal e Doppler x2"
       ]
     },
     {
       "id": "consulta-semanal",
       "tema": "Terapias",
-      "pergunta": "O que é a \"Consulta Semanal\" (agenda da fisioterapia)? Precisa de pedido médico? Qual código vai na guia em cada convênio?",
-      "por_que": "O sistema não reconhece esse tipo e deixa para uma pessoa.",
+      "pergunta": "Fisioterapia no GDF (\"Consulta Semanal\"): o sistema agora faz como no histórico: UMA guia por mês para cada paciente, com todas as sessões do mês como quantidade e os mesmos códigos da última guia dela (sessão 50000179, eletroestimulação 20203020, biofeedback 20103131 ou dinamometria 40104010). Está certo? Pedem no começo do mês? E a primeira guia de uma paciente nova, quem decide os códigos?",
+      "por_que": "No histórico do GDF (set a dez/2026), as 4 pacientes de fisioterapia tiveram uma guia por mês, com 3 a 5 sessões. Se o GDF já tiver a guia do mês, o sistema não pede outra.",
       "exemplos": [
-        "28/12 08:30 e 09:30 (fisioterapia, GDF)",
-        "04/01 11:30 e 06/01 15:30 (GDF)"
+        "07/01 08:30 (GDF): 3 sessões em janeiro (07, 14 e 27/01)",
+        "06/01 15:30 e 07/01 13:30 (GDF): 1 sessão em janeiro"
       ]
     },
     {
       "id": "procedimento-generico",
       "tema": "Exames",
-      "pergunta": "Agendamentos com o tipo só \"Procedimento\" (sem dizer qual): o que costumam ser e como vocês decidem o que pedir?",
-      "por_que": "O sistema não sabe o que pedir e deixa para uma pessoa.",
+      "pergunta": "Agendamentos com o tipo só \"Procedimento\": o sistema agora lê o que vocês lançam em Códigos e Guia. Colposcopia por vídeo (41301544): precisa de pedido médico? Qual exame o médico marca no pedido do iGUT?",
+      "por_que": "A coleta (41301099) e as ecografias ele já sabe pedir pelo código. A colposcopia ainda não: fica para uma pessoa, a não ser que a guia já esteja lançada.",
       "exemplos": [
-        "06/01 10:40 (GDF)",
+        "06/01 10:40 (GDF): Procedimento com Colposcopia por vídeo, guia já lançada pela equipe",
         "25/11 \"Procedimento\" (GDF): autorizado com o código da coleta, 41301099"
       ]
     },

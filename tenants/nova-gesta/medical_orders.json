@@ -26,6 +26,13 @@
     "_pares": "Cada Doppler (40901386) vai com um exame: um com a transvaginal, outro com a tireoide. Quantidade 2 de Doppler cobre os dois.",
     "pares": {"40901300+40901386": "TRANSVAGINAL DOPPLER", "40901203+40901386": "ECOGRAFIA TIREOIDE DOPPLER"}
   },
+  "pacote_mensal": {
+    "_": "Fisioterapia no GDF: a equipe pede UMA guia por mês para cada paciente, com todas as sessões do mês como quantidade (visto no histórico do GDF de set a dez/2026: 50000179 sessão + 20203020 eletroestimulação + 20103131 biofeedback, às vezes 40104010 dinamometria, de 3 a 5). A guia vai com a primeira sessão do mês; os códigos são copiados da última guia de fisioterapia da paciente no GDF. Sem guia anterior, a equipe decide. Lucas, 28/12/2026.",
+    "regras": ["fisioterapia"],
+    "convenios": ["GDF"],
+    "codigo_da_sessao": "50000179",
+    "codigos": ["50000179", "20203020", "20103131"]
+  },
   "triagem_junto": {
     "_": "Regra da equipe (27/12/2026): triagem sozinha é R06.0; junto com transvaginal + doppler da mesma paciente no mesmo dia, o CID da triagem é o do exame, Z01.4.",
     "cid": "Z01.4",
@@ -134,7 +141,7 @@
     {"id": "fisioterapia", "termos": ["FISIO"], "aceita": ["PELVICA"], "filtro": "relatório clínico fisio", "modelo": "Relatório Clínico Fisioterapeutico", "cids": ["N80.0", "R10.2"], "cids_modo": "qualquer", "aviso": "O modelo traz justificativa de assoalho pélvico e 4 sessões. Confirme que é o caso."},
     {"id": "psicologia", "termos": [["PSICOLOG", "PSICOTERAP"]], "filtro": "psicólogo", "modelo": "Encaminho paciente para acompanhamento com psicólogo", "cids": ["F41"], "aviso": "O modelo traz CID F41 (ansiedade) e 10 sessões. Confirme que é o caso."}
   ],
-  "terapias_aceitam": ["SESSAO", "SESSOES", "CONSULTA", "AVALIACAO", "TERAPIA", "ATENDIMENTO", "ACOMPANHAMENTO", "ENCAMINHAMENTO", "PRIMEIRA", "1", "1A", "INDIVIDUAL", "CONSULTORIO"],
+  "terapias_aceitam": ["SEMANAL", "SESSAO", "SESSOES", "CONSULTA", "AVALIACAO", "TERAPIA", "ATENDIMENTO", "ACOMPANHAMENTO", "ENCAMINHAMENTO", "PRIMEIRA", "1", "1A", "INDIVIDUAL", "CONSULTORIO"],
   "nao_medicos": ["ENFERM", "TECNIC", "NUTRI", "FONO", "FISIO", "PSICOLOG", "PSICOTERAP"],
   "modelos_proibidos": [
     "Rotina para nutricionista", "Encaminhamento para nutricionista 3",

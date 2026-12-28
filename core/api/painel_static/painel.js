@@ -222,7 +222,7 @@ function desenharIndicadores(i) {
 }
 
 function classe(situacao) {
-  if (["Autorizada", "Autorizada (equipe)"].includes(situacao)) return "ok";
+  if (["Autorizada", "Autorizada (equipe)", "Na guia do mês"].includes(situacao)) return "ok";
   if (situacao === "Em análise") return "analise";
   if (["Negada", "Precisa de alguém"].includes(situacao)) return "ruim";
   if (situacao === "Em andamento") return "andamento";

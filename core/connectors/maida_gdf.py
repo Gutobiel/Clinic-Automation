@@ -28,7 +28,7 @@ import os
 import re
 import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -87,6 +87,10 @@ class SpSadtRequest:
     order_date: str  # AAAA-MM-DD
     # Quantidade de cada código, a de "Códigos e Guia" no iGUT (axilas bilaterais = 2). O que não estiver aqui vai com 1.
     quantities: tuple[tuple[str, int], ...] = ()
+    # Pacote do mês (fisioterapia): AAAA-MM, número de sessões e o código da sessão, que acha as guias de fisioterapia.
+    package_month: str = ""
+    sessions: int = 0
+    session_code: str = ""
 
     def quantity(self, code: str) -> int:
         return dict(self.quantities).get(code, 1)
@@ -1761,6 +1765,34 @@ class MaidaGdfConnector:
                 same.append(guide)
         return same
 
+    async def _package(self, request: SpSadtRequest) -> tuple[SpSadtRequest, dict[str, Any] | None]:
+        """Fisioterapia, uma guia por mês: a guia deste mês, se já existe; senão, os códigos da última guia de fisioterapia."""
+        start = date.fromisoformat(f"{request.package_month}-01")
+        guides = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf,
+                                           since=(start - timedelta(days=150)).isoformat())
+        physio: list[tuple[dict[str, Any], list[str]]] = []
+        for guide in sorted(guides, key=lambda g: str(g.get("data") or ""), reverse=True):
+            if guide.get("tipoGuia") != "SP_SADT":
+                continue
+            details = await self._read(f"{SP_SADT_API}/{guide['idGuia']}")
+            codes = list(dict.fromkeys(str(i.get("codigoProcedimento")) for i in details.get("procedimentosSolicitados") or []))
+            if request.session_code in codes:
+                physio.append((guide, codes))
+        valid = [(g, c) for g, c in physio if _norm(g.get("situacaoAtual")) not in ("CANCELADA", "NEGADA")]
+        # A guia do mês costuma ser pedida nos primeiros dias; uma pedida na última semana do mês anterior também vale.
+        floor = (start - timedelta(days=7)).isoformat()
+        month = [g for g, _ in valid if floor <= str(g.get("data") or "")[:10] and str(g.get("data") or "")[:7] <= request.package_month]
+        if month:
+            return request, month[0]
+        if not valid:
+            raise MaidaNeedsPersonError("É a primeira guia de fisioterapia desta paciente no GDF: a equipe diz quais códigos pedir.")
+        codes = tuple(valid[0][1])
+        if len(codes) > MAX_ITENS_GUIA:
+            raise MaidaNeedsPersonError(f"A última guia de fisioterapia tem {len(codes)} códigos; o GDF aceita até {MAX_ITENS_GUIA}.")
+        if request.sessions < 1:
+            raise MaidaNeedsPersonError("Não sei quantas sessões a paciente tem no mês.")
+        return replace(request, codes=codes, quantities=tuple((c, request.sessions) for c in codes)), None
+
     async def _new_guide(self, known: list[dict[str, Any]], request: SpSadtRequest) -> dict[str, Any]:
         """A guia que apareceu no histórico depois do envio."""
         before = {g["idGuia"] for g in known}
@@ -1800,6 +1832,15 @@ class MaidaGdfConnector:
         try:
             await self._login()
             result["steps"].append("Login no GDF")
+            if request.package_month:
+                request, month_guide = await self._package(request)
+                if month_guide:  # a guia do mês já existe: só acompanha, nunca pede outra
+                    result["steps"].append(f"A guia de fisioterapia de {request.package_month} já existe no GDF: nada foi enviado")
+                    await self._follow(month_guide, result, pdf_dest, card_number=request.card_number, patient_cpf=request.patient_cpf,
+                                       since=str(month_guide.get("data") or "")[:10] or request.order_date)
+                    return result
+                result["steps"].append(f"Pacote de {request.package_month}: {request.sessions} sessões, códigos da última guia de fisioterapia "
+                                       f"({', '.join(request.codes)})")
             known = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=request.order_date)
             same = await self._same_guides(known, request.codes)
             if same:

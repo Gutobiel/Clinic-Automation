@@ -47,6 +47,10 @@ class BennerWesError(RuntimeError):
     """Erro genérico no fluxo do Benner WES."""
 
 
+class BennerNeedsPersonError(BennerWesError):
+    """Algo não bate (guia que já existe, arquivo grande demais, opção que não existe): para sem enviar."""
+
+
 class BennerLookupError(BennerWesError):
     """Um popup de pesquisa não retornou o resultado esperado."""
 
@@ -545,6 +549,39 @@ class BennerWesConnector:
         logger.info("Lookup %s -> %s", label or button_id, chosen)
         return chosen
 
+    async def _lookup_row(self, button_id: str, value: str, *, label: str = "") -> str:
+        """Pesquisa `value` e escolhe só a linha em que alguma coluna é exatamente `value` (sem pontos). Nunca a primeira."""
+        trigger = self._benner.locator(f"#{button_id}").first
+        if not await trigger.count():
+            raise BennerWesError(f"Botão de lookup não encontrado: {button_id}")
+        popup = await self._open_popup(trigger)
+        await self._popup_search(popup, value)
+        wanted = re.sub(r"\W", "", value).upper()
+        index = await popup.evaluate(
+            """(wanted) => {
+                const rows = [...document.querySelectorAll('tr')].filter(tr => tr.querySelector('a'));
+                const clean = t => (t || '').replace(/\W/g, '').toUpperCase();
+                return rows.findIndex(tr => [...tr.querySelectorAll('td')].some(td => clean(td.innerText) === wanted));
+            }""",
+            wanted,
+        )
+        if index < 0:
+            seen = await popup.evaluate("() => [...document.querySelectorAll('tr')].map(tr => (tr.innerText||'').replace(/\\s+/g,' ').trim()).filter(Boolean).slice(0, 8)")
+            await popup.close()
+            raise BennerNeedsPersonError(f"No campo {label or button_id} do Saúde Caixa não há '{value}'. Opções: {seen}")
+        row = popup.locator("tr").filter(has=popup.locator("a")).nth(index)
+        text = re.sub(r"\s+", " ", await row.inner_text()).strip()
+        try:
+            async with popup.expect_event("close", timeout=4_000):
+                await row.locator("a").first.click(timeout=6_000)
+        except Exception:
+            pass
+        await self._wait(1.5)
+        if not popup.is_closed():
+            await popup.close()
+        logger.info("Lookup %s -> %s", label or button_id, text)
+        return text
+
     async def _click_link_exact(self, name: str, timeout_ms: int | None = None) -> bool:
         link = self._benner.get_by_role("link", name=name, exact=True).first
         if await link.count():
@@ -753,7 +790,9 @@ class BennerWesConnector:
         cbo: str,
         appointment_type: str,
         cid: str,
+        exact: bool = False,
     ) -> None:
+        """`exact` (guia com pedido médico): tipo de atendimento e CID têm de existir como estão; nunca o primeiro da lista."""
         card_clean = re.sub(r"\D", "", card_number or "") or (card_number or "").strip()
         beneficiario_found = False
         if card_clean:
@@ -792,14 +831,16 @@ class BennerWesConnector:
             "TIPOATENDIMENTO_btn",
             exact=appointment_type or "Consulta",
             label="TIPO DE ATENDIMENTO",
+            require_match=exact,
         )
-        effective_cid = (cid or self.default_cid or "").strip()
+        effective_cid = (cid or ("" if exact else self.default_cid) or "").strip()
+        if exact and not effective_cid:
+            raise BennerNeedsPersonError("Não sei o CID do pedido médico.")
         if effective_cid:
-            await self._lookup(
-                "CID_btn",
-                search=effective_cid,
-                label="CID",
-            )
+            if exact:  # com pedido, só a linha cujo código é o CID do pedido (o link mostra só a descrição)
+                await self._lookup_row("CID_btn", effective_cid, label="CID")
+            else:
+                await self._lookup("CID_btn", search=effective_cid, label="CID")
 
     async def _check_portal_instability(self, stage: str = "") -> None:
         """Detecta páginas de erro de WAF/portal (Azion Bad Request, 502/503/504, manutenção)."""
@@ -844,12 +885,16 @@ class BennerWesConnector:
         event_date: str,
         event_time: str,
         quantity: int = 1,
+        exact: bool = False,
     ) -> None:
         if not await self._click_link_exact("Inserir eventos"):
             await self._check_portal_instability("abrir Inserir eventos")
             raise BennerWesError("Link 'Inserir eventos' não encontrado.")
         await self._wait(3)
-        await self._lookup("EVENTO_btn", search=tuss_code, label="EVENTO")
+        if exact:  # com pedido, só a linha com o código do pedido
+            await self._lookup_row("EVENTO_btn", tuss_code, label="EVENTO")
+        else:
+            await self._lookup("EVENTO_btn", search=tuss_code, label="EVENTO")
         await self._lookup("CODIGOTABELA_btn", contains="TUSS", label="CÓDIGO TABELA")
 
         date_field = self._benner.locator("[name=DATA]").first
@@ -872,6 +917,67 @@ class BennerWesConnector:
         await self._check_portal_instability("após salvar evento")
         # Depois de salvar o evento, a guia volta para o modo de edição.
         await self._wait_for_link("Validar", timeout_ms=20_000)
+
+    async def _check_before_order(self, pdf: Path, patient_name: str, order_date: str) -> None:
+        """Antes de abrir uma guia com pedido: o PDF existe e cabe no portal, e não há guia da paciente desde o pedido."""
+        if not pdf.is_file():
+            raise BennerNeedsPersonError("O PDF do pedido médico não chegou a este computador.")
+        if pdf.stat().st_size > 3 * 1024 * 1024:
+            raise BennerNeedsPersonError("O PDF do pedido médico passa de 3 MB, o limite do Saúde Caixa.")
+        since = datetime.strptime(order_date[:10], "%Y-%m-%d").date() if order_date else None
+        if since is None:
+            raise BennerNeedsPersonError("Não sei a data do pedido médico.")
+        recent = []
+        for guide in await self.find_guides_by_patient(patient_name):
+            try:
+                day = datetime.strptime(guide.get("date", "")[:10], "%d/%m/%Y").date()
+            except ValueError:
+                continue
+            if day >= since:
+                recent.append(guide)
+        if recent:
+            numbers = ", ".join(f"{g['authorization']} de {g['date'][:10]}" for g in recent)
+            raise BennerNeedsPersonError(
+                f"O Saúde Caixa já tem guia desta paciente pedida depois do pedido médico ({numbers}). "
+                "Confira se é deste atendimento; o programa não pede outra."
+            )
+
+    async def _attach_order(self, pdf: Path) -> None:
+        """Anexa o pedido médico na guia: Inserir anexos > SOLICITAÇÃO MÉDICA > arquivo > Salvar (como no vídeo da equipe)."""
+        link = self._benner.locator("a", has_text="Inserir anexos").first
+        if not await link.count():
+            raise BennerWesError("Link 'Inserir anexos' não encontrado na guia.")
+        await link.click()
+        await self._wait(3)
+        chosen = await self._lookup("TIPODOCUMENTO_btn", exact="SOLICITAÇÃO MÉDICA", label="TIPO DO DOCUMENTO", require_match=True)
+        if _norm(chosen) != _norm("SOLICITAÇÃO MÉDICA"):
+            raise BennerWesError(f"Tipo do documento escolhido não é SOLICITAÇÃO MÉDICA: {chosen}")
+        upload = await self._open_popup(self._benner.locator("#ANEXO_btn").first)
+        await upload.locator("input[type=file][name=arquivo]").first.set_input_files(str(pdf))
+        try:
+            async with upload.expect_event("close", timeout=60_000):
+                await upload.locator("input[type=submit], input[type=button], button").filter(has_text="Enviar").first.click()
+        except Exception:
+            send = upload.locator("input[value='Enviar']").first
+            if not upload.is_closed() and await send.count():
+                await send.click()
+                await upload.wait_for_event("close", timeout=60_000)
+        await self._wait(2)
+        shown = await self._body_text()
+        if pdf.stem[:20] not in shown and pdf.name[:20] not in shown:
+            raise BennerWesError("O arquivo do pedido não apareceu no campo Anexo do Saúde Caixa.")
+        if not await self._click_link_exact("Salvar"):
+            raise BennerWesError("Link 'Salvar' do anexo não encontrado.")
+        await self._wait(4)
+        await self._check_portal_instability("após anexar o pedido")
+        if not await self._wait_for_link("Validar", timeout_ms=20_000):
+            # Depois do anexo, volta para a guia pelo número no caminho (SP/SADT Solicitadas > nº > ...).
+            crumbs = self._benner.locator("a").filter(has_text=re.compile(r"^\d{6,}$"))
+            if await crumbs.count():
+                await crumbs.first.click()
+                await self._wait(4)
+            if not await self._wait_for_link("Validar", timeout_ms=20_000):
+                raise BennerWesError("Depois do anexo, a guia não voltou para a tela com 'Validar'.")
 
     async def _validate(self) -> dict[str, Any]:
         if not await self._click_link_exact("Validar"):
@@ -944,6 +1050,9 @@ class BennerWesConnector:
         quantity: int = 1,
         pdf_dest: str | Path | None = None,
         reuse_existing: bool = False,
+        order_pdf: str | Path | None = None,
+        order_date: str = "",
+        quantities: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         """Emite (ou reutiliza) uma guia de consulta/SP-SADT no Saúde Caixa.
 
@@ -1003,6 +1112,9 @@ class BennerWesConnector:
                     logger.debug("Falha ao reutilizar guia %s: %s", auth, exc)
 
         try:
+            if order_pdf:
+                await self._check_before_order(Path(order_pdf), patient_name, order_date)
+                result["steps"].append("Sem guia do Saúde Caixa desde o pedido médico; PDF do pedido conferido")
             await self._open_new_guide()
             result["steps"].append("Nova guia aberta")
 
@@ -1012,6 +1124,7 @@ class BennerWesConnector:
                 cbo=cbo,
                 appointment_type=appointment_type,
                 cid=cid,
+                exact=bool(order_pdf),
             )
             result["steps"].append("Cabeçalho preenchido")
 
@@ -1019,13 +1132,19 @@ class BennerWesConnector:
             result["steps"].append("Cabeçalho salvo")
 
             for code in codes:
+                qty = int((quantities or {}).get(code) or quantity or 1)
                 await self._insert_event(
                     tuss_code=code,
                     event_date=event_date,
                     event_time=event_time,
-                    quantity=quantity,
+                    quantity=qty,
+                    exact=bool(order_pdf),
                 )
-                result["steps"].append(f"Evento {code} inserido")
+                result["steps"].append(f"Evento {code} inserido" + (f" (quantidade {qty})" if qty > 1 else ""))
+
+            if order_pdf:
+                await self._attach_order(Path(order_pdf))
+                result["steps"].append("Pedido médico anexado como SOLICITAÇÃO MÉDICA")
 
             parsed = await self._validate()
             result.update(parsed)
@@ -1046,6 +1165,11 @@ class BennerWesConnector:
                     result["errors"].append(msg)
             elif parsed.get("status") == "DENIED":
                 result["denial_reason"] = parsed.get("denial_reason") or "Guia negada pelo portal."
+        except BennerNeedsPersonError as exc:
+            result["status"] = "NEEDS_PERSON"
+            result["denial_reason"] = str(exc)
+            result["errors"].append(str(exc))
+            result["screenshot_path"] = await self._screenshot("benner_precisa_de_alguem")
         except BennerPortalInstabilityError as exc:
             logger.exception("Instabilidade de portal detectada no Benner WES")
             result["status"] = "FAILED"
