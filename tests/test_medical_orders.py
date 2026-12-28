@@ -615,3 +615,7 @@ def test_especialidade_informada_quando_o_cadastro_vem_vazio() -> None:
     assert EM_USO.plan_agenda([proprio])[0].appointment["professional"]["specialty"] == "Obstetra"
     outro = {**vazio, "appointment_id": "22", "professional": {"id": "999", "name": "OUTRA", "specialty": ""}}
     assert EM_USO.plan_agenda([outro])[0].decisao == CONFERIR
+    # A Thauana (208677) é mastologista (informado pelo Lucas em 28/12/2026): consulta dela não pede pedido médico.
+    masto = {**vazio, "appointment_id": "23", "professional": {"id": "208677", "name": "THAUANA DIAS DOS SANTOS", "specialty": ""}}
+    [plano] = EM_USO.plan_agenda([masto])
+    assert plano.appointment["professional"]["specialty"] == "Mastologista" and plano.decisao == PULAR, plano.motivo

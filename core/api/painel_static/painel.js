@@ -419,13 +419,11 @@ document.querySelectorAll(".aba").forEach((aba) => aba.addEventListener("click",
 
 // ------------------------------------------------------------------ menu escondido
 // Fica fora da tela; aparece ao chegar com o mouse na borda esquerda, ao clicar no botão do topo ou com o teclado.
-const lado = $("lado"), videoMarca = $("video-marca");
+const lado = $("lado");
 function menu(abrir) {
   if (!abrir && lado.contains(document.activeElement)) document.activeElement.blur();  // senão o foco o mantém aberto
   document.body.classList.toggle("menu-aberto", abrir);
   $("menu-abrir").setAttribute("aria-expanded", String(abrir));
-  if (!videoMarca || document.body.classList.contains("leve")) return;
-  if (abrir) videoMarca.play().catch(() => {}); else videoMarca.pause();
 }
 $("menu-abrir").addEventListener("click", (ev) => { ev.stopPropagation(); menu(!document.body.classList.contains("menu-aberto")); });
 document.querySelector(".lado-gatilho").addEventListener("mouseenter", () => menu(true));

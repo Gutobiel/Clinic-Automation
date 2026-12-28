@@ -20,7 +20,7 @@ button:disabled { cursor: not-allowed; opacity: .4; }
 input, select, textarea { font: inherit; border: 1px solid rgba(255, 255, 255, .9); border-radius: 12px; padding: 9px 12px; background: rgba(255, 255, 255, .55); color: var(--texto); box-shadow: inset 0 1px 3px rgba(20, 50, 30, .08); }
 input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--lima-2); outline-offset: 1px; }
 
-/* Fundo: degradê verde e limão e quadriculado fino. Tudo parado: o vidro desfoca uma imagem fixa. */
+/* Fundo: degradê verde e limão e um quadriculado bem leve. Tudo parado: o vidro desfoca uma imagem fixa. */
 .fundo { position: fixed; inset: 0; z-index: -1; overflow: hidden;
   background:
     radial-gradient(60% 55% at 8% 0%, #e6ff6a 0%, transparent 60%),
@@ -30,33 +30,39 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
     radial-gradient(35% 35% at 45% 45%, #ffffff 0%, transparent 70%),
     linear-gradient(160deg, #eef6e6 0%, #dcebdc 55%, #e8f2dc 100%); }
 .fundo .grade { position: absolute; inset: 0;
-  background-image: linear-gradient(rgba(20, 60, 30, .075) 1px, transparent 1px), linear-gradient(90deg, rgba(20, 60, 30, .075) 1px, transparent 1px);
-  background-size: 34px 34px;
-  -webkit-mask-image: radial-gradient(90% 80% at 50% 40%, #000 30%, transparent 85%); mask-image: radial-gradient(90% 80% at 50% 40%, #000 30%, transparent 85%); }
+  background-image: linear-gradient(rgba(20, 60, 30, .032) 1px, transparent 1px), linear-gradient(90deg, rgba(20, 60, 30, .032) 1px, transparent 1px);
+  background-size: 64px 64px;
+  -webkit-mask-image: radial-gradient(70% 60% at 50% 35%, #000 10%, transparent 75%); mask-image: radial-gradient(70% 60% at 50% 35%, #000 10%, transparent 75%); }
 .fundo .grao { position: absolute; inset: 0; opacity: .05;
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
 
-/* Vidro líquido (o mesmo do site da Vossi, versão clara): preenchimento translúcido em degradê, borda de luz
-   (branca no alto à esquerda, limão embaixo à direita), reflexo que segue o mouse e desfoque com saturação. */
+/* Vidro líquido (o mesmo do site da Vossi, versão clara, com mais brilho): preenchimento translúcido em degradê,
+   faixa de brilho no alto e um risco de luz na diagonal, borda de luz (branca no alto à esquerda, limão embaixo
+   à direita), reflexo que segue o mouse e desfoque com saturação. Só degradês: não pesa no computador. */
 .vidro {
-  --vidro-fundo: linear-gradient(160deg, rgba(255, 255, 255, .8), rgba(255, 255, 255, .5) 55%, rgba(237, 255, 140, .34));
-  --vidro-borda: linear-gradient(140deg, #fff, rgba(255, 255, 255, .4) 38%, rgba(0, 0, 0, .07) 64%, rgba(190, 236, 0, .85));
-  --vidro-brilho: rgba(255, 255, 255, .85);
-  --vidro-sombra: inset 0 1px 0 #fff, 0 26px 60px -26px rgba(40, 60, 0, .34), 0 2px 6px rgba(0, 0, 0, .05);
+  --vidro-fundo: linear-gradient(160deg, rgba(255, 255, 255, .8), rgba(255, 255, 255, .46) 55%, rgba(237, 255, 140, .38));
+  --vidro-lustro: linear-gradient(180deg, rgba(255, 255, 255, .95), rgba(255, 255, 255, .28) 55%, rgba(255, 255, 255, 0));
+  --vidro-risco: linear-gradient(112deg, transparent 22%, rgba(255, 255, 255, .5) 30%, rgba(255, 255, 255, .12) 36%, transparent 44%);
+  --vidro-borda: linear-gradient(140deg, #fff, rgba(255, 255, 255, .75) 28%, rgba(255, 255, 255, .25) 58%, rgba(195, 240, 0, .95));
+  --vidro-brilho: rgba(255, 255, 255, .95);
+  --vidro-sombra: inset 0 1px 0 #fff, inset 0 -1px 0 rgba(255, 255, 255, .7), inset 0 0 22px rgba(255, 255, 255, .35),
+    0 26px 60px -26px rgba(40, 60, 0, .34), 0 2px 6px rgba(0, 0, 0, .05);
   position: relative; isolation: isolate; border-radius: var(--raio);
-  background: var(--vidro-fundo); box-shadow: var(--vidro-sombra);
-  -webkit-backdrop-filter: blur(22px) saturate(1.7) brightness(1.06); backdrop-filter: blur(22px) saturate(1.7) brightness(1.06);
+  background: var(--vidro-lustro) top / 100% 64px no-repeat, var(--vidro-risco), var(--vidro-fundo); box-shadow: var(--vidro-sombra);
+  -webkit-backdrop-filter: blur(24px) saturate(1.9) brightness(1.08); backdrop-filter: blur(24px) saturate(1.9) brightness(1.08);
 }
-.vidro::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit; padding: 1.5px;
+.vidro::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit; padding: 1.75px;
   background: var(--vidro-borda);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
 .vidro::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit;
-  background: radial-gradient(320px 220px at var(--mx, 18%) var(--my, -10%), var(--vidro-brilho), transparent 70%); }
+  background: radial-gradient(420px 280px at var(--mx, 18%) var(--my, -10%), var(--vidro-brilho), transparent 70%); }
 .vidro-escuro {
   --vidro-fundo: linear-gradient(160deg, rgba(255, 255, 255, .15), rgba(255, 255, 255, .045) 42%, rgba(209, 255, 0, .06));
   --vidro-borda: linear-gradient(140deg, rgba(255, 255, 255, .78), rgba(255, 255, 255, .14) 26%, rgba(255, 255, 255, 0) 52%, rgba(209, 255, 0, .6));
-  --vidro-brilho: rgba(255, 255, 255, .17);
-  --vidro-sombra: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 0 42px rgba(209, 255, 0, .05), 0 30px 70px -32px rgba(0, 0, 0, .8);
+  --vidro-lustro: linear-gradient(180deg, rgba(255, 255, 255, .2), rgba(255, 255, 255, 0));
+  --vidro-risco: linear-gradient(112deg, transparent 22%, rgba(255, 255, 255, .1) 30%, transparent 40%);
+  --vidro-brilho: rgba(255, 255, 255, .2);
+  --vidro-sombra: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 0 42px rgba(209, 255, 0, .06), 0 30px 70px -32px rgba(0, 0, 0, .8);
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .vidro { --vidro-fundo: linear-gradient(160deg, #fff, #f3f8ea); } }
 .leve .vidro { -webkit-backdrop-filter: none; backdrop-filter: none; --vidro-fundo: linear-gradient(160deg, #fff, #f3f8ea); }
@@ -67,7 +73,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
    onda de onde se clicou, rodinha enquanto trabalham, verde quando dá certo e tremidinha no erro. */
 .botao { position: relative; overflow: hidden; isolation: isolate; border: 1px solid rgba(255, 255, 255, .85);
   background: linear-gradient(180deg, rgba(255, 255, 255, .9), rgba(255, 255, 255, .5)); color: var(--texto);
-  padding: 9px 16px; border-radius: 999px; font-weight: 600; box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(20, 50, 30, .08);
+  padding: 9px 16px; border-radius: 999px; font-weight: 600; box-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 rgba(255, 255, 255, .6), 0 2px 8px rgba(20, 50, 30, .08);
   transition: transform .35s var(--mola), box-shadow .25s ease, background-color .2s; }
 .botao:hover:not(:disabled) { transform: translateY(-2px); box-shadow: inset 0 1px 0 #fff, 0 10px 22px -6px rgba(17, 38, 24, .22); }
 .botao:active:not(:disabled) { transform: translateY(0) scale(.96); transition-duration: .08s; }
@@ -99,7 +105,8 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 @keyframes pulsar { 0%, 100% { box-shadow: 0 0 0 0 rgba(184, 230, 0, .8); } 50% { box-shadow: 0 0 0 8px rgba(184, 230, 0, 0); } }
 
 /* Selos */
-.selo { border-radius: 999px; padding: 6px 14px; font-weight: 700; font-size: 12px; background: #e3e9e1; color: #2c3a31; border: 0; }
+.selo { border-radius: 999px; padding: 6px 14px; font-weight: 700; font-size: 12px; background-color: #e3e9e1; color: #2c3a31; border: 0;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 60%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7); }
 .selo.rodando { background: var(--lima); color: #10200a; }
 .selo.pausada, .selo.pausando { background: #ffe58a; color: #3d2c00; }
 .selo.parando { background: #fde2df; color: var(--vermelho); }
@@ -112,7 +119,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 /* Entrada: o símbolo da Vossi em partículas no alto, o texto embaixo e dois balões como no site */
 .entrada { min-height: 100vh; display: grid; grid-template-columns: 1.2fr 1fr; }
 .entrada-marca { position: relative; overflow: hidden; color: #fff; display: flex; align-items: flex-end; padding: 56px;
-  background: linear-gradient(rgba(212, 255, 0, .04) 1px, transparent 1px) 0 0 / 38px 38px, linear-gradient(90deg, rgba(212, 255, 0, .04) 1px, transparent 1px) 0 0 / 38px 38px,
+  background: linear-gradient(rgba(212, 255, 0, .018) 1px, transparent 1px) 0 0 / 64px 64px, linear-gradient(90deg, rgba(212, 255, 0, .018) 1px, transparent 1px) 0 0 / 64px 64px,
     radial-gradient(60% 55% at 60% 34%, rgba(84, 160, 40, .45), transparent 70%), radial-gradient(130% 100% at 60% 30%, #12351c 0%, #071509 60%, #020603 100%); }
 .entrada-marca .particulas { position: absolute; left: 2%; top: 2%; height: 60%; width: 96%; }
 .entrada-texto { position: relative; max-width: 470px; }
@@ -173,13 +180,8 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .aba:hover .ic { transform: scale(1.15) rotate(-6deg); }
 .aba.ativa { background: linear-gradient(180deg, #1d4426, var(--verde-esc)); color: var(--lima); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .15), 0 6px 16px rgba(11, 31, 18, .3); }
 .contador { margin-left: auto; background: var(--laranja); color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 11px; font-weight: 700; }
-.celular-mini { margin-top: auto; align-self: center; width: 150px; aspect-ratio: 9 / 16.6; border-radius: 26px; padding: 5px; border: 2px solid transparent;
-  background: linear-gradient(#070707, #070707) padding-box,
-    conic-gradient(from 210deg, #5e5e5e, #f4f4f4 7%, #8c8c8c 14%, #262626 25%, #d6d6d6 37%, #4a4a4a 49%, #fafafa 61%, #343434 73%, #c2c2c2 86%, #5e5e5e) border-box;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), 0 30px 50px -24px rgba(120, 180, 0, .55), 0 20px 30px -20px rgba(0, 0, 0, .6); }
-.celular-mini video { width: 100%; height: 100%; object-fit: cover; border-radius: 21px; display: block; background: #050505; }
-.ng-redondo { display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .8);
-  background: rgba(255, 255, 255, .55); color: var(--texto); font-weight: 600; overflow: hidden; position: relative; transition: transform .35s var(--mola); }
+.ng-redondo { margin-top: auto; display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .9);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .92), rgba(255, 255, 255, .5)); box-shadow: inset 0 1px 0 #fff, 0 6px 16px -6px rgba(20, 50, 30, .2); color: var(--texto); font-weight: 600; overflow: hidden; position: relative; transition: transform .35s var(--mola); }
 .ng-redondo:hover { transform: translateY(-2px); }
 .ng-redondo img { width: 40px; height: 40px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 6px 14px rgba(255, 90, 140, .35); transition: transform .5s var(--mola); }
 .ng-redondo:hover img { transform: rotate(-12deg) scale(1.08); }
@@ -205,7 +207,8 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 
 /* Bloco escuro com a seta de partículas */
 .heroi { position: relative; overflow: hidden; border-radius: 22px; padding: 20px 24px; min-height: 172px; color: #fff;
-  background: linear-gradient(rgba(212, 255, 0, .05) 1px, transparent 1px) 0 0 / 28px 28px, linear-gradient(90deg, rgba(212, 255, 0, .05) 1px, transparent 1px) 0 0 / 28px 28px,
+  background: linear-gradient(180deg, rgba(255, 255, 255, .12), rgba(255, 255, 255, 0) 70px),
+    linear-gradient(112deg, transparent 30%, rgba(255, 255, 255, .06) 40%, transparent 52%),
     radial-gradient(110% 140% at 88% 50%, rgba(42, 107, 49, .92) 0%, rgba(19, 50, 28, .9) 45%, rgba(11, 31, 18, .94) 100%);
   border: 1px solid rgba(212, 255, 0, .22); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 18px 44px rgba(11, 31, 18, .3);
   backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
@@ -367,7 +370,8 @@ dialog label { display: grid; gap: 6px; }
 
 /* Perguntas para a equipe */
 .filtros-perguntas { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; }
-.chip { position: relative; overflow: hidden; border: 1px solid rgba(255, 255, 255, .85); background: rgba(255, 255, 255, .55); border-radius: 999px; padding: 7px 14px;
+.chip { position: relative; overflow: hidden; border: 1px solid rgba(255, 255, 255, .9); background: linear-gradient(180deg, rgba(255, 255, 255, .92), rgba(255, 255, 255, .5)); border-radius: 999px; padding: 7px 14px;
+  box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(20, 50, 30, .06);
   font-weight: 600; color: var(--suave); transition: transform .35s var(--mola), background-color .2s, color .2s; }
 .chip b { margin-left: 4px; padding: 0 7px; border-radius: 999px; background: rgba(20, 50, 30, .08); }
 .chip:hover { transform: translateY(-2px); color: var(--texto); }

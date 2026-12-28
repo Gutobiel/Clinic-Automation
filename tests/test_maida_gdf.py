@@ -160,3 +160,36 @@ def test_build_gdf_doctor_search_terms_handles_40_char_truncation_and_no_bare_su
     assert terms_no_crm[1] == "MARCIA MARIA HOLANDA RODRIGUES VASCONCEL"
     assert "MARCIA MARIA HOLANDA" in terms_no_crm
     assert "VASCONCELOS" not in terms_no_crm
+
+
+@pytest.mark.asyncio
+async def test_consulta_so_aceita_o_cbo_do_cadastro_no_executante() -> None:
+    """Caso real (28/12/2026): a Thauana é mastologista e não está no cadastro. Antes, sem o CBO certo na lista,
+    o programa pegava "ginecologista", "pediatra" ou o primeiro da lista, e a guia sairia com o CBO errado."""
+    pedidos: list[tuple[str, dict]] = []
+
+    class Parou(Exception):
+        pass
+
+    c = MaidaGdfConnector()
+
+    async def choose(label, wanted, accept, **kw):
+        return wanted
+
+    async def dropdown(label, **kw):
+        pedidos.append((label, kw))
+        if label == "Código CBO":
+            raise Parou
+        return "ok"
+
+    c._choose = choose
+    c._select_maida_dropdown = dropdown
+    with pytest.raises(Parou):
+        await c._fill_consultation_form(
+            doctor_name="THAUANA DIAS DOS SANTOS", doctor_crm="", cbo="225250", specialty="Mastologista",
+            appointment_date="04/01/2027", appointment_type="Consulta", tuss_code="10101012", cid="Z000",
+        )
+    label, kw = pedidos[-1]
+    assert kw["occurrence"] == 1 and kw["fallback_first"] is False and kw["required"] is True
+    assert kw["required_any_tokens"] == ["225250"], kw
+    assert not {"GINECOLOGISTA", "PEDIATRA", "999999"} & set(kw["preferred_tokens"]), kw

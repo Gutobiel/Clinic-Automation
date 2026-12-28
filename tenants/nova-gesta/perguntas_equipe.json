@@ -111,8 +111,8 @@
     {
       "id": "cadastro-especialidade",
       "tema": "Cadastro no iGUT",
-      "pergunta": "A Dra. Manuela Lago Miranda e a Thauana Dias dos Santos estão sem especialidade no cadastro do iGUT. Qual é a especialidade de cada uma? Alguém pode corrigir no iGUT?",
-      "por_que": "Sem especialidade, o sistema não sabe que consulta é e deixa para uma pessoa. A Dra. Manuela já é tratada como ginecologista (informado pelo Lucas), mas o certo é corrigir o cadastro.",
+      "pergunta": "A Dra. Manuela Lago Miranda (ginecologista) e a Thauana Dias dos Santos (mastologista) estão sem especialidade no cadastro do iGUT. Alguém pode corrigir no iGUT? E qual é o CRM e o CBO da Thauana no GDF, e qual CID a equipe usa na guia de consulta de mastologia?",
+      "por_que": "As duas já são tratadas pela especialidade que o Lucas informou, mas o certo é corrigir o cadastro. A Thauana ainda não está no cadastro de profissionais do sistema: sem o CRM e o CBO dela, a guia de consulta para e vai para uma pessoa, em vez de sair com o CBO de ginecologista. Sem a resposta do CID, o sistema usaria o Z00.0, que é só o padrão dele.",
       "exemplos": [
         "29/12: 16 atendimentos da Dra. Manuela",
         "26/11 e 03/12: atendimentos da Thauana (consulta, rotina preventivo, triagem)"
