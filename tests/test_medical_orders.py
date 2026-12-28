@@ -689,3 +689,17 @@ def test_tipo_desconhecido_usa_os_codigos_do_igut() -> None:
     assert any("valem os códigos lançados em Códigos e Guia" in a for a in com.avisos)
     estranho = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["41301544"], "igut_nomes": {"41301544": "Colposcopia por vídeo"}})
     assert estranho.decisao == CONFERIR and "Colposcopia por vídeo (41301544)" in estranho.motivo
+
+
+@pytest.mark.parametrize(("codigos", "trecho"), [
+    (["40901246"], "OBSTÉTRICA COM DOPPLERFLUXOMETRIA"),
+    (["40901238", "40901300"], "OBSTÉTRICA SIMPLES + TRANSVAGINAL"),
+    (["40901254"], "TRANSLUCÊNCIA NUCAL"),
+])
+def test_ecografia_obstetrica_pelo_codigo_do_igut(codigos: list[str], trecho: str) -> None:
+    plan = EM_USO.plan({**appt("ECOGRAFIA AMBULATORIAL - 15 MIN", esp="Ultrassonografia Obstétrica e Ginecológica", conv="SAUDE CAIXA"),
+                        "igut_codes": codigos})
+    assert plan.decisao == PREPARAR and trecho in plan.resumo() and plan.cids == ["Z34"], (plan.motivo, plan.resumo())
+    # A morfológica não diz o trimestre: uma pessoa.
+    morfo = EM_USO.plan({**appt("ECOGRAFIA AMBULATORIAL - 15 MIN", conv="SAUDE CAIXA"), "igut_codes": ["40901262"]})
+    assert morfo.decisao == CONFERIR and "(40901262)" in morfo.motivo
