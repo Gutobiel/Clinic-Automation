@@ -494,3 +494,10 @@ def test_quadro_da_agenda_avisa_quando_o_igut_nao_responde(painel) -> None:
     falsa.agenda = caiu
     r = cliente.get("/painel/api/agenda-resumo?dias=14")
     assert r.status_code == 502 and "Não consegui ler a agenda no iGUT: tempo esgotado" in r.json()["detail"]
+
+
+def test_erro_sem_texto_ganha_um_motivo() -> None:
+    from core.api.painel import _motivo
+    assert "demorou demais" in _motivo(TimeoutError())
+    assert "RuntimeError" in _motivo(RuntimeError())
+    assert _motivo(RuntimeError("sem login")) == "sem login"

@@ -39,6 +39,16 @@ TEMPO_INICIAL = {"pedido": 240.0, "guia": 120.0, "carregar": 150.0, "conferir": 
 AGENDA_VALIDA_SEGUNDOS = 600  # o resumo da agenda é lido de novo no iGUT depois de 10 minutos (ou no botão Atualizar)
 AVISOS_DA_AGENDA = {"RETORNO", "EM ANALISE", "CARTEIRINHA VENCIDA"}  # status da agenda que vão para uma pessoa
 
+def _motivo(exc: BaseException) -> str:
+    """O porquê de um erro, nunca em branco (o tempo esgotado do iGUT vem sem texto)."""
+    texto = str(exc).strip()
+    if texto:
+        return texto
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return "o iGUT demorou demais para responder. Tente de novo em alguns minutos."
+    return f"erro sem mensagem ({type(exc).__name__}). Tente de novo; se repetir, avise."
+
+
 # O que cada resultado vira na tela, e se é um problema que alguém precisa resolver.
 SITUACOES: dict[str, tuple[str, bool]] = {
     "autorizada": ("Autorizada", False),
@@ -357,8 +367,9 @@ class Painel:
         except HTTPException:
             raise
         except Exception as exc:
-            self.registrar(f"Não consegui carregar a lista: {exc}", "erro")
-            raise HTTPException(502, f"Não consegui carregar a lista de {date.fromisoformat(dia):%d/%m}: {exc}") from exc
+            motivo = _motivo(exc)
+            self.registrar(f"Não consegui carregar a lista: {motivo}", "erro")
+            raise HTTPException(502, f"Não consegui carregar a lista de {date.fromisoformat(dia):%d/%m}: {motivo}") from exc
 
     async def conferir_varios(self, dias: list[str]) -> int:
         """Só lê: diz o que a automação faria com cada atendimento, sem gravar nem enviar nada."""
