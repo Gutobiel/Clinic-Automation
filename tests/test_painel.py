@@ -351,3 +351,105 @@ def test_perguntas_nao_tem_dado_de_paciente() -> None:
     assert not re.search(r"\d{3}\.?\d{3}\.?\d{3}-?\d{2}", texto)  # CPF
     assert not re.search(r"\b\d{6}\b", texto)  # número de atendimento do iGUT (os códigos TUSS têm 8 dígitos)
     assert not re.search(r"\b\d{9,}\b", texto)  # carteirinha ou CPF sem pontos
+
+
+# ------------------------------------------------------------------ vários dias de uma vez
+
+DEPOIS = (date.today() + timedelta(days=2)).isoformat()
+
+
+def situacao_dias(cliente: TestClient, *dias: str) -> dict:
+    return cliente.get(f"/painel/api/situacao?dias={','.join(dias)}").json()
+
+
+def esperar_parar(cliente: TestClient, *dias: str, segundos: float = 10) -> dict:
+    fim = time.time() + segundos
+    while time.time() < fim:
+        dados = situacao_dias(cliente, *dias)
+        if dados["estado"] == "parada" and not dados["dias_em_execucao"]:
+            return dados
+        time.sleep(0.05)
+    raise AssertionError("A execução não terminou.")
+
+
+def test_varios_dias_carrega_confere_aprova_e_faz_um_dia_depois_do_outro(painel) -> None:
+    cliente, falsa, _ = painel
+    entrar(cliente)
+    um = cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA}).json()
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
+    so_um = situacao(cliente)["estimativa"]
+
+    # Os dois dias juntos: fora de ordem e repetido no pedido, em ordem e sem repetir na resposta.
+    dois = cliente.post("/painel/api/lista/carregar", json={"dias": [DEPOIS, AMANHA, DEPOIS]}).json()
+    assert dois == {"atendimentos": 2 * um["atendimentos"], "automatizados": 2 * um["automatizados"]}
+    dados = situacao_dias(cliente, AMANHA, DEPOIS)
+    assert dados["dias"] == [AMANHA, DEPOIS]
+    assert {i["dia"] for i in dados["itens"]} == {AMANHA, DEPOIS}  # cada linha diz de que dia é
+    assert dados["indicadores"]["total"] == 2 * um["automatizados"]
+
+    # O médico só aprova depois de conferir TODOS os dias, e cada dia guarda a sua aprovação.
+    entrar(cliente, "medico")
+    antes = cliente.post("/painel/api/lista/aprovar", json={"dias": [AMANHA, DEPOIS]})
+    assert antes.status_code == 400 and "falta conferir" in antes.json()["detail"]
+    assert cliente.post("/painel/api/lista/conferir", json={"dias": [AMANHA, DEPOIS]}).json()["conferidos"] == 2 * um["automatizados"]
+    assert situacao_dias(cliente, AMANHA, DEPOIS)["estimativa"]["pacientes"] == 2 * so_um["pacientes"]
+    assert cliente.post("/painel/api/lista/aprovar", json={"dias": [AMANHA, DEPOIS]}).json()["aprovados"] == 10
+    assert situacao(cliente)["aprovacao"]["chaves"] and situacao_dias(cliente, DEPOIS)["aprovacao"]["chaves"]
+
+    assert cliente.post("/painel/api/execucao/iniciar", json={"dias": [AMANHA, DEPOIS]}).status_code == 200
+    esperar_parar(cliente, AMANHA, DEPOIS)
+    execucoes = cliente.get("/painel/api/historico").json()["execucoes"]
+    assert [e["dia"] for e in reversed(execucoes)] == [AMANHA, DEPOIS]  # um dia depois do outro, cada um no histórico
+    assert all(e["estado"] == "concluida" for e in execucoes)
+    assert len(falsa.feitos) == 2 * len(set(falsa.feitos))  # cada dia fez a sua lista, uma vez
+    assert sum(bool(a) for a in falsa.aprovacoes) == 2 * sum(bool(a) for a in falsa.aprovacoes[: len(falsa.aprovacoes) // 2])
+    assert any(falsa.aprovacoes)  # os pedidos dos dois dias chegaram com a aprovação do médico daquele dia
+    depois = situacao_dias(cliente, AMANHA, DEPOIS)
+    assert depois["indicadores"]["pendentes"] == 0 and depois["estimativa"]["pacientes"] == 0
+
+
+def test_parar_no_primeiro_dia_nao_comeca_o_segundo(painel) -> None:
+    cliente, falsa, _ = painel
+    entrar(cliente)
+    cliente.post("/painel/api/lista/carregar", json={"dias": [AMANHA, DEPOIS]})
+    falsa.segurar.clear()
+    cliente.post("/painel/api/execucao/iniciar", json={"dias": [AMANHA, DEPOIS]})
+    assert falsa.entrou.wait(5)
+    rodando = situacao_dias(cliente, AMANHA, DEPOIS)
+    assert rodando["estado"] == "rodando" and rodando["dias_em_execucao"] == [AMANHA, DEPOIS]
+    assert situacao_dias(cliente, DEPOIS)["estado"] == "parada"  # olhando só o outro dia: este ainda não está rodando
+    cliente.post("/painel/api/execucao/parar", json={})
+    falsa.segurar.set()
+    esperar_parar(cliente, AMANHA, DEPOIS)
+    execucoes = cliente.get("/painel/api/historico").json()["execucoes"]
+    assert [e["dia"] for e in execucoes] == [AMANHA] and execucoes[0]["estado"] == "parada"
+    assert all(i["etapa"] == "na_lista" for i in situacao_dias(cliente, DEPOIS)["itens"])  # o segundo dia ficou intacto
+
+
+def test_tempo_estimado_comeca_pelo_manual_e_passa_a_usar_o_medido(painel) -> None:
+    cliente, _, _ = painel
+    entrar(cliente)
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
+    e = situacao(cliente)["estimativa"]
+    # Antes de medir: 4 min por paciente com pedido novo e 2 min só guia (o manual diz de 2 a 4 min).
+    assert e["medidas"] == 0 and e["por_paciente"] == {"pedido": 240, "guia": 120}
+    assert e["pacientes"] == e["com_pedido"] + e["so_guia"] > 0
+    assert e["segundos"] == e["com_pedido"] * 240 + e["so_guia"] * 120
+    entrar(cliente, "medico")
+    cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
+    cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA})
+    esperar_parar(cliente, AMANHA)
+    medido = situacao(cliente)["estimativa"]
+    assert medido["medidas"] > 0 and medido["por_paciente"]["guia"] < 120  # a automação de mentira é rápida
+    assert medido["pacientes"] == 0 and medido["segundos"] == 0  # nada pendente
+
+
+def test_no_maximo_31_dias_de_uma_vez(painel) -> None:
+    cliente, _, _ = painel
+    entrar(cliente)
+    muitos = [(date.today() + timedelta(days=n)).isoformat() for n in range(1, 33)]
+    r = cliente.post("/painel/api/lista/carregar", json={"dias": muitos})
+    assert r.status_code == 400 and "até 31 dias" in r.json()["detail"]
+    assert cliente.get(f"/painel/api/situacao?dias={','.join(muitos)}").status_code == 400
+    assert cliente.post("/painel/api/lista/carregar", json={"dias": []}).status_code == 400

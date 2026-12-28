@@ -15,7 +15,7 @@ O painel é a tela onde a equipe carrega a agenda do dia, o médico aprova os pe
 
 ## Rotina do dia
 
-1. **Escolha o dia** (o painel já abre no dia seguinte) e clique em **Carregar lista**. O painel lê a agenda no iGUT e mostra, para cada atendimento de convênio:
+1. **Escolha o dia ou os dias** no calendário (o painel já abre no dia seguinte; veja *Vários dias* abaixo) e clique em **Carregar lista**. O painel lê a agenda no iGUT e mostra, para cada atendimento de convênio:
    - **Pedido médico + guia**: o exame precisa de pedido; o programa faz o pedido e depois pede a guia;
    - **Só a guia**: consulta, sem pedido médico;
    - **Uma pessoa confere**: a agenda não diz com clareza o que fazer. O programa não mexe nesse atendimento.
@@ -24,6 +24,22 @@ O painel é a tela onde a equipe carrega a agenda do dia, o médico aprova os pe
 4. O **médico** entra e clica em **Aprovar pedidos**. A aprovação vale só para aquele dia e para aqueles pedidos: se um pedido mudar depois, ele não é feito sem nova aprovação.
 5. Abra o iGUT: clique no selo **iGUT** no alto da tela. Se o Chrome do iGUT estiver fechado, o painel abre. Entre com o login do médico. O selo fica **iGUT: pronto**.
 6. Clique em **Iniciar**. A automação faz uma paciente por vez: pedido assinado no iGUT, PDF no Drive, guia no convênio, PDF da guia no Drive e número no iGUT.
+
+## Vários dias
+
+Como na reserva de hotel: clique no primeiro dia e depois no último, e o painel escolhe todos os dias do meio. Também dá para ir clicando um por um (15, 16, 17...). Para recomeçar, clique num dia anterior ou dentro do intervalo. São até 31 dias de uma vez.
+
+- **Carregar**, **Conferir**, **Aprovar** e **Iniciar** valem para todos os dias escolhidos. Cada linha mostra a data.
+- Cada dia continua com a **sua** lista, a **sua** aprovação do médico e a **sua** execução no Histórico.
+- A automação faz **um dia depois do outro**. Se alguém clicar em **Parar** durante um dia, os dias seguintes não começam e ficam como estavam.
+
+## Tempo estimado
+
+No quadro **Progresso** aparece quanto falta para fazer os pendentes, e, durante a execução, a hora em que deve terminar. A conta é: cada paciente que falta vezes o tempo que uma paciente leva **neste computador**. Para isso, o painel guarda quanto cada paciente levou e usa a média das últimas. Paciente com pedido novo e paciente só com guia são contadas à parte. Antes da primeira execução, usa a estimativa do manual: 4 minutos com pedido novo e 2 minutos só com guia. Portal lento ou fora do ar aumenta o tempo.
+
+## Explicações na tela
+
+Passe o mouse sobre um botão, um número ou um passo para ver o que ele faz. Se o botão estiver desligado, a explicação diz também **por quê** (por exemplo: *"Clique em Conferir sem gravar antes"*).
 
 ## Filtros da lista
 

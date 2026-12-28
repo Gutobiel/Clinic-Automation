@@ -82,6 +82,12 @@ class PainelStore:
                     texto TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS painel_log_dia ON painel_log(dia, id);
+                CREATE TABLE IF NOT EXISTS painel_tempos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tipo TEXT NOT NULL,
+                    segundos REAL NOT NULL,
+                    em TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS painel_respostas (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     pergunta TEXT NOT NULL,
@@ -282,6 +288,26 @@ class PainelStore:
             for r in conn.execute("SELECT * FROM painel_respostas ORDER BY id").fetchall():
                 out.setdefault(r["pergunta"], []).append(dict(r))
         return out
+
+    # ------------------------------------------------------------------ quanto tempo cada etapa leva (para a estimativa)
+
+    def tempo(self, tipo: str, segundos: float) -> None:
+        """tipo: 'pedido' (paciente com pedido novo), 'guia' (só a guia), 'carregar' e 'conferir' (um dia)."""
+        if segundos < 0:
+            return
+        with self._connect() as conn:
+            conn.execute("INSERT INTO painel_tempos (tipo, segundos, em) VALUES (?, ?, ?)", (tipo, float(segundos), agora()))
+
+    def tempo_medio(self, tipo: str, ultimos: int = 30) -> tuple[float, int] | None:
+        """A mediana das últimas medições (uma paciente que travou não estraga a média) e quantas foram."""
+        with self._connect() as conn:
+            valores = sorted(r[0] for r in conn.execute(
+                "SELECT segundos FROM painel_tempos WHERE tipo = ? ORDER BY id DESC LIMIT ?", (tipo, ultimos)).fetchall())
+        if not valores:
+            return None
+        meio = len(valores) // 2
+        mediana = valores[meio] if len(valores) % 2 else (valores[meio - 1] + valores[meio]) / 2
+        return mediana, len(valores)
 
     # ------------------------------------------------------------------ registro do que acontece
 

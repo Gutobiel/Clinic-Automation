@@ -96,7 +96,7 @@
         <span class="selo-vossi"><img src="/painel/vossi.svg" alt=""> Automação Vossi IA</span>
         <p id="proximo" class="proximo"></p>
         <ol id="passos">
-          <li data-passo="1"><b>Carregar a lista</b><span>do dia escolhido</span></li>
+          <li data-passo="1"><b>Carregar a lista</b><span>dos dias escolhidos</span></li>
           <li data-passo="2"><b>Conferir</b><span>sem gravar nada</span></li>
           <li data-passo="3"><b>Aprovar</b><span>só o médico</span></li>
           <li data-passo="4"><b>iGUT pronto</b><span>login do médico</span></li>
@@ -137,8 +137,10 @@
           <b id="cal-mes"></b>
           <button id="cal-prox" class="cal-seta" aria-label="Próximo mês">›</button>
         </div>
-        <div id="calendario" class="calendario" aria-label="Escolha o dia da agenda"></div>
-        <label class="cal-data">Dia escolhido <input id="dia" type="date"></label>
+        <div id="calendario" class="calendario" aria-label="Escolha os dias da agenda"></div>
+        <p id="cal-escolha" class="cal-escolha" aria-live="polite"></p>
+        <p class="cal-ajuda">Clique num dia. Para vários, clique depois no último dia, ou em um por um, em seguida. Para recomeçar, clique num dia anterior.</p>
+        <label class="cal-data">Ir para o dia <input id="dia" type="date"></label>
       </div>
 
       <div class="indicadores" aria-label="Indicadores">
@@ -149,9 +151,18 @@
         <div class="ind vidro"><span>Pendentes</span><b id="i-pendentes">0</b></div>
         <div class="ind vidro laranja"><span>Problemas abertos</span><b id="i-problemas">0</b></div>
         <div class="ind vidro largo">
-          <span>Progresso</span>
-          <div class="barra"><div id="barra" style="width:0%"></div></div>
-          <small id="i-progresso">0 de 0 feitos</small>
+          <div class="largo-linha">
+            <div>
+              <span>Progresso</span>
+              <div class="barra"><div id="barra" style="width:0%"></div></div>
+              <small id="i-progresso">0 de 0 feitos</small>
+            </div>
+            <div id="tempo-caixa" class="tempo-estimado">
+              <span>Tempo estimado</span>
+              <b id="i-tempo">—</b>
+              <small id="i-tempo-det" class="detalhe"></small>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -276,6 +287,7 @@
   </form>
 </dialog>
 
+<div id="dica" class="dica" role="tooltip" hidden></div>
 <script src="/painel/painel.js"></script>
 </body>
 </html>

@@ -33,6 +33,9 @@ from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 
 STATIC = Path(__file__).with_name("painel_static")
+MAX_DIAS = 31  # quantos dias dá para escolher de uma vez no calendário
+# Enquanto o painel não mediu o próprio tempo (manual: 2 a 4 minutos por paciente), em segundos.
+TEMPO_INICIAL = {"pedido": 240.0, "guia": 120.0, "carregar": 150.0, "conferir": 90.0}
 
 # O que cada resultado vira na tela, e se é um problema que alguém precisa resolver.
 SITUACOES: dict[str, tuple[str, bool]] = {
@@ -243,6 +246,9 @@ class Painel:
         self._continuar.set()
         self._tarefa: asyncio.Task | None = None
         self.ocupado = ""  # carregando a lista ou conferindo: um de cada vez
+        self.ocupado_dia = ""  # o dia que está sendo carregado ou conferido
+        self.ocupado_conta = (0, 0)  # (dias prontos, total de dias) da carga ou da conferência
+        self.dias_execucao: list[str] = []  # os dias da execução atual, na ordem
         # Portais que o sistema já faz de verdade. Os outros convênios ficam com a equipe e fora da execução.
         self.portais = [p.strip() for p in (os.getenv("PAINEL_PORTAIS") or "gdf_saude").split(",") if p.strip()]
 
@@ -260,10 +266,33 @@ class Painel:
 
     # -------------------------------------------------------------- lista do dia
 
+    def _livre(self, o_que: str) -> None:
+        if self.estado != "parada":
+            raise HTTPException(409, f"A automação está rodando. Pare antes de {o_que}.")
+        if self.ocupado:
+            raise HTTPException(409, "Espere terminar: o painel ainda está " + ("carregando a lista." if self.ocupado == "carregando" else "conferindo."))
+
     async def carregar(self, dia: str) -> int:
-        if self.estado not in ("parada",):
-            raise HTTPException(409, "A automação está rodando. Pare antes de recarregar a lista.")
-        self.ocupado, self.dia = "carregando", dia
+        return (await self.carregar_varios([dia]))["atendimentos"]
+
+    async def carregar_varios(self, dias: list[str]) -> dict[str, int]:
+        """Lê a agenda de cada dia, um depois do outro. Cada dia continua com a sua lista, aprovação e execução."""
+        self._livre("recarregar a lista")
+        self.ocupado, self.ocupado_conta = "carregando", (0, len(dias))
+        total = automatizados = 0
+        try:
+            for n, dia in enumerate(dias):
+                self.ocupado_dia, self.ocupado_conta = dia, (n, len(dias))
+                inicio = time.perf_counter()
+                total += await self._carregar_um(dia)
+                self.store.tempo("carregar", time.perf_counter() - inicio)
+                automatizados += len(self.itens_ativos(dia))
+        finally:
+            self.ocupado, self.ocupado_dia, self.ocupado_conta = "", "", (0, 0)
+        return {"atendimentos": total, "automatizados": automatizados}
+
+    async def _carregar_um(self, dia: str) -> int:
+        self.dia = dia
         try:
             self.registrar(f"Lendo a agenda de {date.fromisoformat(dia):%d/%m/%Y} no iGUT...")
             plans = await self.automacao.lista(dia)
@@ -301,21 +330,65 @@ class Painel:
             raise
         except Exception as exc:
             self.registrar(f"Não consegui carregar a lista: {exc}", "erro")
-            raise HTTPException(502, f"Não consegui carregar a lista: {exc}") from exc
+            raise HTTPException(502, f"Não consegui carregar a lista de {date.fromisoformat(dia):%d/%m}: {exc}") from exc
+
+    async def conferir_varios(self, dias: list[str]) -> int:
+        """Só lê: diz o que a automação faria com cada atendimento, sem gravar nem enviar nada."""
+        self._livre("conferir")
+        from scripts.preparar_pedidos_medicos import plan_from_dict
+
+        self.ocupado, self.ocupado_conta = "conferindo", (0, len(dias))
+        conferidos = 0
+        try:
+            for n, dia in enumerate(dias):
+                self.ocupado_dia, self.ocupado_conta, self.dia = dia, (n, len(dias)), dia
+                itens = [i for i in self.itens_ativos(dia) if not i["removido"] and i["etapa"] == "na_lista"]
+                if not itens:
+                    continue
+                inicio = time.perf_counter()
+                try:
+                    out = await self.automacao.conferir([plan_from_dict(i["plano"]) for i in itens])
+                except Exception as exc:
+                    raise HTTPException(502, f"Não consegui conferir {date.fromisoformat(dia):%d/%m}: {exc}") from exc
+                self.store.tempo("conferir", time.perf_counter() - inicio)
+                # O que a conferência achou já aparece na situação da linha (a guia da equipe aparece como autorizada).
+                rotulos = {"O PROGRAMA FARIA": "Aguardando", "JÁ TEM GUIA": SITUACOES["ja_tem_guia"][0], "GUIA VENCIDA": "Guia vencida",
+                           "SEM LOGIN DO PORTAL": "Falta login do portal", "PARA UMA PESSOA": "Para uma pessoa", "SEM AUTORIZAÇÃO": "Convênio sem portal"}
+                for chave, (grupo, texto) in out.items():
+                    # Só "faz o pedido" pede a aprovação do médico; guia que já existe, pedido que já existe e dúvidas não.
+                    novo = grupo == "O PROGRAMA FARIA" and "faz o pedido" in texto
+                    self.store.previsao(dia, chave, f"Conferido: {texto}", novo, rotulos.get(grupo, ""))
+                self.registrar(f"Conferência sem gravar: {len(out)} atendimento(s) analisados.")
+                conferidos += len(out)
         finally:
-            self.ocupado = ""
+            self.ocupado, self.ocupado_dia, self.ocupado_conta = "", "", (0, 0)
+        return conferidos
+
+    def _pedidos(self, dia: str) -> list[dict[str, Any]]:
+        return [i for i in self.itens_ativos(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
 
     def aprovar(self, dia: str, por: str, chaves: list[str] | None) -> int:
-        """O médico aprova os pedidos da lista (todos, ou só os que ele escolher). Guarda o conteúdo de cada um:
-        se o pedido mudar depois, a aprovação não vale para ele."""
-        pedidos = [i for i in self.itens_ativos(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
-        if any(i["precisa_pedido"] == -1 for i in pedidos):
-            raise HTTPException(400, "Clique em 'Conferir sem gravar' antes: o médico aprova só os pedidos que vão ser feitos de verdade.")
-        itens = [i for i in pedidos if i["precisa_pedido"] == 1]
+        return self.aprovar_varios([dia], por, chaves)
+
+    def aprovar_varios(self, dias: list[str], por: str, chaves: list[str] | None) -> int:
+        """O médico aprova os pedidos novos dos dias escolhidos (todos, ou só os que ele escolher). Cada dia guarda a sua
+        aprovação, com o conteúdo de cada pedido: se o pedido mudar depois, a aprovação não vale para ele."""
+        sem_conferir = [d for d in dias if any(i["precisa_pedido"] == -1 for i in self._pedidos(d))]
+        if sem_conferir:
+            quais = ", ".join(f"{date.fromisoformat(d):%d/%m}" for d in sem_conferir)
+            raise HTTPException(400, "Clique em 'Conferir sem gravar' antes: o médico aprova só os pedidos que vão ser feitos de verdade"
+                                + (f" (falta conferir {quais})." if len(dias) > 1 else "."))
+        total = sum(self._aprovar_dia(dia, por, chaves) for dia in dias)
+        if not total:
+            raise HTTPException(400, "Não há pedido novo para aprovar: os outros já têm guia ou pedido, ou vão para uma pessoa.")
+        return total
+
+    def _aprovar_dia(self, dia: str, por: str, chaves: list[str] | None) -> int:
+        itens = [i for i in self._pedidos(dia) if i["precisa_pedido"] == 1]
         if chaves is not None:
             itens = [i for i in itens if i["chave"] in set(chaves)]
         if not itens:
-            raise HTTPException(400, "Não há pedido novo para aprovar: os outros já têm guia ou pedido, ou vão para uma pessoa.")
+            return 0
         from scripts.preparar_pedidos_medicos import plan_from_dict
 
         plans = [plan_from_dict(i["plano"]) for i in itens]
@@ -333,16 +406,25 @@ class Painel:
 
     # -------------------------------------------------------------- controle
 
-    def iniciar(self, dia: str, por: str) -> int:
+    def _fila(self, dia: str) -> list[dict[str, Any]]:
+        return [i for i in self.itens_ativos(dia) if not i["removido"] and i["etapa"] in ("na_lista", "interrompido")]
+
+    def iniciar(self, dias: str | list[str], por: str) -> int:
+        dias = [dias] if isinstance(dias, str) else list(dias)
         if self.estado != "parada":
             raise HTTPException(409, "A automação já está rodando.")
-        if not self.store.itens(dia):
+        if self.ocupado:
+            raise HTTPException(409, "Espere a lista terminar de carregar ou de ser conferida.")
+        com_lista = [d for d in dias if self.store.itens(d)]
+        if not com_lista:
             raise HTTPException(400, "Carregue a lista do dia antes de iniciar.")
-        self.dia, self.estado = dia, "rodando"
-        self.execucao = self.store.nova_execucao(dia, por)
+        # Um dia depois do outro, só os que ainda têm o que fazer (cada dia fica com a sua execução no histórico).
+        fila = [d for d in com_lista if self._fila(d)] or com_lista[:1]
+        self.dias_execucao, self.dia, self.estado = fila, fila[0], "rodando"
+        self.execucao = self.store.nova_execucao(fila[0], por)
         self._continuar.set()
-        self.registrar(f"Execução iniciada por {por}.")
-        self._tarefa = asyncio.create_task(self._rodar(dia))
+        self.registrar(f"Execução iniciada por {por}." + (f" Dias: {', '.join(f'{date.fromisoformat(d):%d/%m}' for d in fila)}." if len(fila) > 1 else ""))
+        self._tarefa = asyncio.create_task(self._rodar_dias(fila, por))
         return self.execucao
 
     def pausar(self) -> None:
@@ -352,7 +434,7 @@ class Painel:
         self._continuar.clear()
         self.registrar("Pausa pedida: termino a paciente atual e espero.")
 
-    def retomar(self, dia: str, por: str) -> int:
+    def retomar(self, dia: str | list[str], por: str) -> int:
         if self.estado in ("pausada", "pausando"):
             self.estado = "rodando"
             self.store.estado_execucao(self.execucao, "rodando")
@@ -379,11 +461,26 @@ class Painel:
         await self._continuar.wait()
         return self.estado == "rodando"
 
-    async def _rodar(self, dia: str) -> None:
+    async def _rodar_dias(self, dias: list[str], por: str) -> None:
+        try:
+            for n, dia in enumerate(dias):
+                if n:
+                    if self.estado == "parando":
+                        break
+                    self.dia, self.execucao = dia, self.store.nova_execucao(dia, por)
+                    self.registrar(f"Execução iniciada por {por} (dia {n + 1} de {len(dias)}).")
+                if await self._rodar(dia) != "concluida":
+                    break
+        finally:
+            self.atual, self.dias_execucao = {}, []
+            self.estado = "parada"
+            self._continuar.set()
+
+    async def _rodar(self, dia: str) -> str:
         final = "concluida"
         try:
             aprovacao = self.aprovacao(dia)
-            fila = [i for i in self.itens_ativos(dia) if not i["removido"] and i["etapa"] in ("na_lista", "interrompido")]
+            fila = self._fila(dia)
             # A mesma paciente (todas as guias dela) vai de uma vez, do começo ao fim.
             grupos: dict[str, list[dict[str, Any]]] = {}
             for item in fila:
@@ -408,9 +505,13 @@ class Painel:
                 plans = [plan_from_dict(i["plano"]) for i in fazer]
                 renew = {i["chave"] for i in fazer if i["nova_guia"]}
                 registro = _Registro(self)
+                inicio = time.perf_counter()
                 try:
                     with contextlib.redirect_stdout(registro):
                         results = await self.automacao.processar(plans, aprovacao, renew)
+                    # Quanto esta paciente levou: é a base do tempo estimado (com pedido novo e só guia à parte).
+                    self.store.tempo("pedido" if any(i["decisao"] == PREPARAR and i["precisa_pedido"] == 1 for i in fazer) else "guia",
+                                     time.perf_counter() - inicio)
                 except Exception as exc:  # um erro nesta paciente não para as outras
                     results = {i["chave"]: {"situacao": "pessoa", "mensagem": f"O programa parou nesta paciente: {exc}"} for i in fazer}
                 finally:
@@ -429,8 +530,7 @@ class Painel:
             self.store.fechar_execucao(self.execucao, final, self.indicadores(dia))
             self.registrar({"concluida": "Execução concluída.", "parada": "Execução parada. Retome quando quiser: continua de onde parou.",
                             "erro": "Execução interrompida por erro."}[final], "erro" if final == "erro" else "info")
-            self.estado = "parada"
-            self._continuar.set()
+        return final
 
     def _resultado(self, dia: str, item: dict[str, Any], res: dict[str, str]) -> None:
         situacao = res.get("situacao") or "pessoa"
@@ -492,6 +592,65 @@ class Painel:
             "log": self.store.logs(dia, desde=desde),
         }
 
+    def situacao_varios(self, dias: list[str], *, desde: int = 0) -> dict[str, Any]:
+        """Os dias escolhidos no calendário, juntos: a lista, os números, os problemas e o registro de todos eles."""
+        partes = [self.situacao(d, desde=desde) for d in dias]
+        somas = ("total", "removidos", "outros_convenios", "autorizadas", "ja_tinham_guia", "em_analise", "negadas", "pendentes", "problemas", "feitos")
+        ind = {k: sum(p["indicadores"][k] for p in partes) for k in somas}
+        ind["progresso"] = round(100 * ind["feitos"] / ind["total"]) if ind["total"] else 0
+        aprovadas = [p["aprovacao"] for p in partes if p["aprovacao"]]
+        ultima = max(aprovadas, key=lambda a: a["em"]) if aprovadas else None
+        rodando = self.estado != "parada" and self.dia in dias
+        conta = self.ocupado_conta
+        return {
+            "dia": dias[0], "dias": dias,
+            "estado": self.estado if rodando else "parada",
+            "dia_em_execucao": self.dia if self.estado != "parada" else "",
+            "dias_em_execucao": self.dias_execucao,
+            "ocupado": self.ocupado, "ocupado_dia": self.ocupado_dia,
+            "ocupado_conta": {"prontos": conta[0], "total": conta[1]},
+            "atual": self.atual if rodando else {},
+            "execucao": self.execucao,
+            "aprovacao": ultima and {"por": ultima["por"], "em": ultima["em"], "chaves": [c for a in aprovadas for c in a["chaves"]],
+                                     "dias": len(aprovadas)},
+            "indicadores": ind,
+            "itens": [{**i, "dia": p["dia"]} for p in partes for i in p["itens"]],
+            "portais_ativos": self.portais,
+            "problemas": sorted((pr for p in partes for pr in p["problemas"]), key=lambda pr: (pr["resolvido_em"] != "", -pr["id"])),
+            "log": sorted((linha for p in partes for linha in p["log"]), key=lambda linha: linha["id"])[-300:],
+            "estimativa": self.estimativa(dias),
+        }
+
+    def _media(self, tipo: str) -> tuple[float, int]:
+        medido = self.store.tempo_medio(tipo)
+        return medido if medido else (TEMPO_INICIAL[tipo], 0)
+
+    def estimativa(self, dias: list[str]) -> dict[str, Any]:
+        """Quanto falta, em segundos: cada paciente que ainda vai ser feita vezes o tempo que uma paciente leva aqui
+        (a mediana das últimas; antes de medir, o do manual). Paciente com pedido novo demora mais que só guia."""
+        com_pedido: set[tuple[str, str]] = set()
+        so_guia: set[tuple[str, str]] = set()
+        equipe = SITUACOES["ja_tem_guia"][0]
+        for dia in dias:
+            for i in self.itens_ativos(dia):
+                if i["removido"] or i["decisao"] == CONFERIR or i["etapa"] not in ("na_lista", "interrompido", "processando"):
+                    continue
+                if i["situacao"] == equipe:  # a equipe já autorizou: nada a fazer
+                    continue
+                quem = (dia, i["cpf"] or i["chave"])  # a mesma paciente faz todas as guias de uma vez
+                (com_pedido if i["decisao"] == PREPARAR and i["precisa_pedido"] != 0 else so_guia).add(quem)
+        so_guia -= com_pedido
+        (pedido, n_pedido), (guia, n_guia) = self._media("pedido"), self._media("guia")
+        carregar, n_carregar = self._media("carregar")
+        conferir, _ = self._media("conferir")
+        return {
+            "pacientes": len(com_pedido) + len(so_guia), "com_pedido": len(com_pedido), "so_guia": len(so_guia),
+            "segundos": round(len(com_pedido) * pedido + len(so_guia) * guia),
+            "por_paciente": {"pedido": round(pedido), "guia": round(guia)},
+            "medidas": n_pedido + n_guia,  # 0 = ainda é a estimativa do manual
+            "carregar_dia": round(carregar + conferir), "medidas_carregar": n_carregar,
+        }
+
 
 # ---------------------------------------------------------------------- rotas
 
@@ -503,11 +662,13 @@ class Entrada(BaseModel):
 
 
 class Dia(BaseModel):
-    dia: str
+    dia: str = ""
+    dias: list[str] | None = None  # vários dias escolhidos no calendário
 
 
 class Aprovacao(BaseModel):
-    dia: str
+    dia: str = ""
+    dias: list[str] | None = None
     chaves: list[str] | None = None
 
 
@@ -547,6 +708,15 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(400, "Data inválida.") from exc
 
+    def dias_validos(dados: Dia | Aprovacao) -> list[str]:
+        """Um dia (`dia`) ou vários (`dias`), sem repetir e em ordem."""
+        dias = sorted({dia_valido(d) for d in (dados.dias or ([dados.dia] if dados.dia else []))})
+        if not dias:
+            raise HTTPException(400, "Escolha o dia no calendário.")
+        if len(dias) > MAX_DIAS:
+            raise HTTPException(400, f"Escolha até {MAX_DIAS} dias de uma vez.")
+        return dias
+
     @rotas.get("/painel")
     async def pagina() -> FileResponse:
         return FileResponse(STATIC / "index.html")
@@ -581,10 +751,14 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
         return {"perfil": quem["perfil"], "nome": quem["nome"]}
 
     @rotas.get("/painel/api/situacao")
-    async def situacao(dia: str, desde: int = 0, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
-        dia = dia_valido(dia)
-        dados = painel.situacao(dia, desde=desde)
-        dados["guias_no_sistema"] = guide_summary(dia) if guide_summary else {}
+    async def situacao(dia: str = "", dias: str = "", desde: int = 0, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
+        escolhidos = dias_validos(Dia(dia=dia, dias=[d for d in dias.split(",") if d] or None))
+        dados = painel.situacao_varios(escolhidos, desde=desde)
+        guias: dict[str, int] = {}
+        for d in escolhidos if guide_summary else []:
+            for k, v in (guide_summary(d) or {}).items():
+                guias[k] = guias.get(k, 0) + v
+        dados["guias_no_sistema"] = guias
         return dados
 
     @rotas.get("/painel/api/dias")
@@ -629,9 +803,7 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
 
     @rotas.post("/painel/api/lista/carregar")
     async def carregar(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
-        dia = dia_valido(dados.dia)
-        total = await painel.carregar(dia)
-        return {"atendimentos": total, "automatizados": len(painel.itens_ativos(dia))}
+        return await painel.carregar_varios(dias_validos(dados))
 
     @rotas.post("/painel/api/lista/remover")
     async def remover(dados: Item, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
@@ -661,37 +833,16 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
 
     @rotas.post("/painel/api/lista/aprovar")
     async def aprovar(dados: Aprovacao, quem: dict[str, Any] = Depends(medico)) -> dict[str, Any]:
-        return {"aprovados": painel.aprovar(dia_valido(dados.dia), quem["nome"], dados.chaves)}
+        return {"aprovados": painel.aprovar_varios(dias_validos(dados), quem["nome"], dados.chaves)}
 
     @rotas.post("/painel/api/lista/conferir")
     async def conferir(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
         """Só lê: diz o que a automação faria com cada atendimento, sem gravar nem enviar nada."""
-        dia = dia_valido(dados.dia)
-        if painel.estado != "parada" or painel.ocupado:
-            raise HTTPException(409, "Espere a automação terminar.")
-        from scripts.preparar_pedidos_medicos import plan_from_dict
-
-        itens = [i for i in painel.itens_ativos(dia) if not i["removido"] and i["etapa"] == "na_lista"]
-        painel.ocupado, painel.dia = "conferindo", dia
-        try:
-            out = await painel.automacao.conferir([plan_from_dict(i["plano"]) for i in itens])
-        except Exception as exc:
-            raise HTTPException(502, f"Não consegui conferir: {exc}") from exc
-        finally:
-            painel.ocupado = ""
-        # O que a conferência achou já aparece na situação da linha (a guia da equipe aparece como autorizada).
-        rotulos = {"O PROGRAMA FARIA": "Aguardando", "JÁ TEM GUIA": SITUACOES["ja_tem_guia"][0], "GUIA VENCIDA": "Guia vencida",
-                   "SEM LOGIN DO PORTAL": "Falta login do portal", "PARA UMA PESSOA": "Para uma pessoa", "SEM AUTORIZAÇÃO": "Convênio sem portal"}
-        for chave, (grupo, texto) in out.items():
-            # Só "faz o pedido" pede a aprovação do médico; guia que já existe, pedido que já existe e dúvidas não.
-            novo = grupo == "O PROGRAMA FARIA" and "faz o pedido" in texto
-            painel.store.previsao(dia, chave, f"Conferido: {texto}", novo, rotulos.get(grupo, ""))
-        painel.registrar(f"Conferência sem gravar: {len(out)} atendimento(s) analisados.")
-        return {"conferidos": len(out)}
+        return {"conferidos": await painel.conferir_varios(dias_validos(dados))}
 
     @rotas.post("/painel/api/execucao/iniciar")
     async def iniciar(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
-        return {"execucao": painel.iniciar(dia_valido(dados.dia), quem["nome"])}
+        return {"execucao": painel.iniciar(dias_validos(dados), quem["nome"])}
 
     @rotas.post("/painel/api/execucao/pausar")
     async def pausar(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
@@ -700,7 +851,7 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
 
     @rotas.post("/painel/api/execucao/retomar")
     async def retomar(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
-        return {"execucao": painel.retomar(dia_valido(dados.dia), quem["nome"])}
+        return {"execucao": painel.retomar(dias_validos(dados), quem["nome"])}
 
     @rotas.post("/painel/api/execucao/parar")
     async def parar(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:

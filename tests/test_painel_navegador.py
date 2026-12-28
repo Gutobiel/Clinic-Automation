@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import threading
 import time
@@ -206,4 +207,64 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         respondida = page.locator("#lista-perguntas article[data-id=retorno]")
         await expect(respondida).to_contain_text("Retorno até 30 dias não tem guia nova no GDF.")
         await expect(respondida).to_contain_text("DR. FICTICIO")
+        await browser.close()
+
+
+async def test_calendario_escolhe_varios_dias_e_explica_os_botoes(servidor) -> None:
+    from datetime import date, timedelta
+
+    from playwright.async_api import async_playwright, expect
+
+    url, _ = servidor
+    # Três dias seguidos dentro do mesmo mês (para não depender de virar o mês na tela).
+    base = date.today() + timedelta(days=1)
+    if base.day > 25:
+        base = (base.replace(day=1) + timedelta(days=32)).replace(day=5)
+    d1, d2, d3 = (base + timedelta(days=n) for n in range(3))
+    iso = [d.isoformat() for d in (d1, d2, d3)]
+    curta = lambda d: f"{d.day:02d}/{d.month:02d}"  # noqa: E731
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        page = await browser.new_page(viewport={"width": 1400, "height": 900})
+        page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        await page.goto(f"{url}/painel")
+        await page.fill("#nome", "Ana da Recepção")
+        await page.fill("#senha", "senha-da-equipe")
+        await page.click("#form-entrada button[type=submit]")
+        await expect(page.locator("#app")).to_be_visible()
+        await page.fill("#dia", iso[0])
+        await page.dispatch_event("#dia", "change")
+
+        # Um por um: 1º, 2º e 3º dia -> o intervalo vai até o último clicado.
+        for dia in iso:
+            await page.click(f'#calendario button[data-dia="{dia}"]')
+        await expect(page.locator("#cal-escolha")).to_contain_text(f"{curta(d1)} a {curta(d3)} · 3 dias")
+        await expect(page.locator("#calendario button.no-intervalo")).to_have_count(3)
+        await expect(page.locator("#carregar")).to_have_text("Carregar 3 dias")
+        # Clicar num dia anterior recomeça: um dia só.
+        await page.click(f'#calendario button[data-dia="{iso[1]}"]')
+        await expect(page.locator("#cal-escolha")).to_contain_text(f"Escolhido: ")
+        await expect(page.locator("#calendario button.no-intervalo")).to_have_count(0)
+        # Primeiro e último, sem o do meio: o do meio entra junto (como hotel).
+        await page.click(f'#calendario button[data-dia="{iso[0]}"]')
+        await page.click(f'#calendario button[data-dia="{iso[2]}"]')
+        await expect(page.locator("#cal-escolha")).to_contain_text("3 dias")
+
+        await page.click("#carregar")
+        await expect(page.locator("#aviso")).to_contain_text("Lista carregada (3 dias)")
+        await expect(page.locator("#tabela tbody tr")).to_have_count(21)  # 7 por dia
+        await expect(page.locator("#tabela tbody tr").first.locator(".dia-linha")).to_have_text(curta(d1))
+        await expect(page.locator("#i-tempo")).to_have_text(re.compile(r"^~\d+ (h|min)"))
+        await expect(page.locator("#i-tempo-det")).to_contain_text("paciente(s)")
+
+        # Passar o mouse: a explicação aparece; num botão desligado, diz também o porquê.
+        await page.hover("#conferir")
+        await expect(page.locator("#dica")).to_be_visible()
+        await expect(page.locator("#dica")).to_contain_text("Não grava nem envia nada")
+        await page.hover("#pausar")
+        await expect(page.locator("#dica")).to_contain_text("Agora está desligado: Só dá para pausar enquanto a automação está rodando.")
+        await page.hover("#carregar")
+        await expect(page.locator("#dica")).to_contain_text("para os 3 dias")
+        await page.mouse.move(5, 890)
+        await expect(page.locator("#dica")).to_be_hidden()
         await browser.close()

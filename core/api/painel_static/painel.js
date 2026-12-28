@@ -2,7 +2,8 @@
 // Painel de guias: tudo o que aparece vem do servidor (/painel/api); nada é inventado na tela.
 
 const $ = (id) => document.getElementById(id);
-const estado = { eu: null, dia: "", ultimo: 0, dados: null, aba: "lista", timer: null, igut: null, mes: null, voltas: 0 };
+const estado = { eu: null, dia: "", dias: [], sel: { ini: "", fim: "", aberta: false }, ultimo: 0, dados: null, aba: "lista", timer: null, igut: null, mes: null, voltas: 0 };
+const MAX_DIAS = 31;  // o mesmo limite do servidor
 
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
@@ -84,7 +85,7 @@ function abrir() {
   $("app").hidden = false;
   $("quem").textContent = `${estado.eu.nome} · ${estado.eu.perfil === "medico" ? "Médico" : "Equipe"}`;
   $("aprovar").hidden = estado.eu.perfil !== "medico";
-  if (!estado.dia) { estado.dia = amanha(); $("dia").value = estado.dia; }
+  if (!estado.dia) escolher(amanha(), amanha(), false);  // amanhã já vem escolhido; o primeiro clique começa outra escolha
   $("hoje").textContent = maiuscula(new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }));
   estado.mes = null; desenharCalendario();
   estado.ultimo = 0; $("registro").innerHTML = "";
@@ -102,13 +103,16 @@ function abrir() {
 async function atualizar() {
   if ($("app").hidden) return;
   let d;
-  try { d = await api(`situacao?dia=${estado.dia}&desde=${estado.ultimo}`); } catch { return; }
+  const pedidos = estado.dias.join(",");
+  try { d = await api(`situacao?dias=${pedidos}&desde=${estado.ultimo}`); } catch { return; }
+  if (pedidos !== estado.dias.join(",")) return;  // a pessoa mudou os dias enquanto chegava a resposta
   // O painel trabalha só com os convênios que o sistema já faz; os outros só aparecem se a pessoa pedir.
   d.todos = d.itens;
   d.itens = d.todos.filter((i) => i.automatizado);
   estado.dados = d;
   desenharEstado(d);
   desenharIndicadores(d.indicadores);
+  desenharTempo(d);
   desenharRosca(d.indicadores);
   desenharLista(d);
   desenharProblemas(d.problemas);
@@ -126,12 +130,16 @@ function desenharEstado(d) {
   const tem = d.itens.length > 0, livre = d.estado === "parada" && !d.ocupado;
   const pend = d.indicadores.pendentes;
   $("carregar").disabled = !livre;
-  $("carregar").textContent = d.ocupado === "carregando" ? "Carregando…" : "Carregar lista";
+  const varios = estado.dias.length > 1;
+  $("carregar").textContent = d.ocupado === "carregando" ? "Carregando…" : varios ? `Carregar ${estado.dias.length} dias` : "Carregar lista";
   $("conferir").disabled = !livre || !tem;
   $("conferir").textContent = d.ocupado === "conferindo" ? "Conferindo…" : "Conferir sem gravar";
   $("iniciar").disabled = !livre || !tem || pend === 0;
   $("pausar").disabled = d.estado !== "rodando";
-  $("retomar").disabled = !(["pausada", "pausando"].includes(d.estado) || (livre && pend > 0 && d.indicadores.feitos > 0));
+  // Retomar: depois de uma pausa, ou quando o próprio sistema já começou a lista e parou no meio
+  // (o que a equipe autorizou antes não conta como começado).
+  const comecou = d.itens.some((i) => !i.removido && ["concluido", "interrompido"].includes(i.etapa));
+  $("retomar").disabled = !(["pausada", "pausando"].includes(d.estado) || (livre && pend > 0 && comecou));
   $("parar").disabled = !["rodando", "pausada", "pausando"].includes(d.estado);
   // Só pedido NOVO precisa da aprovação: o que já tem guia ou pedido não. Quem diz é a conferência.
   const pedidos = d.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista");
@@ -144,20 +152,27 @@ function desenharEstado(d) {
   $("aprovacao").textContent = d.aprovacao ? `Aprovado por ${d.aprovacao.por} em ${dataHora(d.aprovacao.em)} (${d.aprovacao.chaves.length} pedido(s))`
     : semConferir ? "" : faltam.length ? `${faltam.length} pedido(s) novo(s) aguardando a aprovação do médico` : "";
   desenharPassos(d, { semConferir, faltam: faltam.length, livre });
-  desenharCarregando(d.ocupado);
+  desenharCarregando(d);
+  explicarBotoes(d, { tem, livre, pend, semConferir, faltam: faltam.length, jaAprovados: jaAprovados.size });
   const a = d.atual || {};
   $("agora").textContent = d.estado === "parada" ? (d.ocupado ? (d.ocupado === "carregando" ? "Lendo a agenda no iGUT…" : "Conferindo, sem gravar…") : "Parada.")
     : a.paciente ? `${NOMES_ESTADO[d.estado]}: ${a.horario} ${a.paciente} — ${a.tipo}` : NOMES_ESTADO[d.estado];
 }
 
 // Enquanto lê a agenda ou confere: rodinha, o que está fazendo e há quanto tempo.
-function desenharCarregando(ocupado) {
-  const caixa = $("carregando");
+function desenharCarregando(d) {
+  const caixa = $("carregando"), ocupado = d.ocupado;
   if (!ocupado) { estado.desde = 0; caixa.hidden = true; document.body.classList.remove("ocupado"); return; }
   if (!estado.desde) estado.desde = Date.now();
   const s = Math.round((Date.now() - estado.desde) / 1000);
-  $("carregando-texto").textContent = ocupado === "carregando" ? "Lendo a agenda do dia no iGUT…" : "Conferindo no iGUT quem já tem guia, sem gravar nada…";
-  $("carregando-tempo").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const conta = d.ocupado_conta || { prontos: 0, total: 0 };
+  const qual = d.ocupado_dia ? ` de ${curta(d.ocupado_dia)}` : "";
+  const parte = conta.total > 1 ? ` (dia ${conta.prontos + 1} de ${conta.total})` : "";
+  $("carregando-texto").textContent = (ocupado === "carregando" ? `Lendo a agenda${qual} no iGUT…` : `Conferindo${qual} no iGUT quem já tem guia, sem gravar nada…`) + parte;
+  // Quanto falta: os dias que ainda faltam vezes o tempo que um dia costuma levar aqui.
+  const porDia = (d.estimativa && d.estimativa.carregar_dia) || 240;
+  const falta = conta.total > 1 ? Math.max(0, (conta.total - conta.prontos) * porDia - s) : 0;
+  $("carregando-tempo").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` + (falta > 60 ? ` · faltam ${duracao(falta)}` : "");
   caixa.hidden = false; document.body.classList.add("ocupado");
 }
 
@@ -173,7 +188,7 @@ function desenharPassos(d, { semConferir, faltam, livre }) {
   });
   const medico = estado.eu && estado.eu.perfil === "medico";
   const texto = {
-    1: "Escolha o dia no calendário e clique em Carregar lista. O painel lê a agenda no iGUT e já confere quem tem guia, sem gravar nada (leva alguns minutos).",
+    1: "Escolha o dia (ou vários) no calendário e clique em Carregar lista. O painel lê a agenda no iGUT e já confere quem tem guia, sem gravar nada (leva alguns minutos por dia).",
     2: "Clique em Conferir sem gravar. Cada linha vai mostrar o que o sistema faria. Nada é salvo nem enviado.",
     3: medico ? `Confira a lista e clique em "Aprovar ${faltam} pedido(s) novo(s)". O sistema vai assiná-los com o seu certificado.`
       : `Há ${faltam} pedido(s) novo(s). O médico precisa entrar no painel (botão Sair > perfil Médico) e clicar em Aprovar.`,
@@ -240,12 +255,13 @@ function desenharLista(d) {
   const livre = d.estado === "parada" && !d.ocupado;
   corpo.innerHTML = linhas.map((i) => {
     const podeTirar = livre && i.etapa === "na_lista";
+    const quando = estado.dias.length > 1 ? `<small class="dia-linha">${esc(curta(i.dia))}</small>${esc(i.horario)}` : esc(i.horario);
     if (!i.automatizado) {
-      return `<tr data-chave="${esc(i.chave)}" class="manual"><td>${esc(i.horario)}</td><td><b>${esc(i.paciente)}</b></td><td>${esc(i.tipo)}</td>
+      return `<tr data-chave="${esc(i.chave)}" data-dia="${esc(i.dia)}" class="manual"><td>${quando}</td><td><b>${esc(i.paciente)}</b></td><td>${esc(i.tipo)}</td>
         <td>${esc(i.convenio)}</td><td>—</td><td><span class="etiqueta">Com a equipe</span><span class="msg">Convênio ainda não automatizado: a equipe autoriza como sempre.</span></td><td></td><td></td></tr>`;
     }
-    return `<tr data-chave="${esc(i.chave)}" class="${i.removido ? "removido" : ""} ${i.etapa === "processando" ? "atual" : ""}">
-      <td>${esc(i.horario)}</td>
+    return `<tr data-chave="${esc(i.chave)}" data-dia="${esc(i.dia)}" class="${i.removido ? "removido" : ""} ${i.etapa === "processando" ? "atual" : ""}">
+      <td>${quando}</td>
       <td><b>${esc(i.paciente)}</b><span class="msg">${esc(i.profissional)}</span></td>
       <td>${esc(i.tipo)}</td>
       <td>${esc(i.convenio)}</td>
@@ -253,14 +269,14 @@ function desenharLista(d) {
       <td><span class="etiqueta ${classe(i.situacao)}">${esc(i.removido ? "Tirado da lista" : i.situacao)}</span>${i.mensagem ? `<span class="msg">${esc(i.mensagem)}</span>` : ""}</td>
       <td>${esc(i.guia)}</td>
       <td><div class="acoes-linha">
-        <button class="botao pequeno" data-acao="ver">Ver</button>
-        ${podeTirar ? `<button class="botao pequeno" data-acao="${i.removido ? "devolver" : "remover"}">${i.removido ? "Devolver" : "Tirar"}</button>` : ""}
-        ${livre && i.situacao === "Guia vencida" ? `<button class="botao pequeno" data-acao="nova-guia" title="A equipe confirma que precisa de guia nova">Pedir guia nova</button>` : ""}
+        <button class="botao pequeno" data-acao="ver" data-dica="${esc(DICAS_LINHA.ver)}">Ver</button>
+        ${podeTirar ? `<button class="botao pequeno" data-acao="${i.removido ? "devolver" : "remover"}" data-dica="${esc(i.removido ? DICAS_LINHA.devolver : DICAS_LINHA.remover)}">${i.removido ? "Devolver" : "Tirar"}</button>` : ""}
+        ${livre && i.situacao === "Guia vencida" ? `<button class="botao pequeno" data-acao="nova-guia" data-dica="${esc(DICAS_LINHA.novaGuia)}">Pedir guia nova</button>` : ""}
       </div></td></tr>`;
   }).join("");
   $("vazio").hidden = base.length > 0;
   $("vazio").textContent = base.length ? "" : d.todos.length ? "Nenhum atendimento de convênio que o sistema já faz neste dia."
-    : "Nenhuma lista carregada para este dia. Escolha o dia e clique em Carregar lista.";
+    : estado.dias.length > 1 ? "Nenhuma lista carregada para estes dias. Clique em Carregar lista." : "Nenhuma lista carregada para este dia. Escolha o dia e clique em Carregar lista.";
 }
 
 // Preenche um filtro com os valores da lista do dia, mantendo o que a pessoa escolheu.
@@ -300,7 +316,7 @@ function desenharProblemas(problemas) {
   $("sem-problemas").hidden = problemas.length > 0;
   $("lista-problemas").innerHTML = problemas.map((p) => `
     <li class="${p.resolvido_em ? "resolvido" : ""}">
-      <div><b>${esc(p.horario || "")} ${esc(p.paciente || p.chave)}</b> · ${esc(p.tipo || "")} · ${esc(p.convenio || "")}
+      <div><b>${estado.dias.length > 1 ? `${esc(curta(p.dia))} · ` : ""}${esc(p.horario || "")} ${esc(p.paciente || p.chave)}</b> · ${esc(p.tipo || "")} · ${esc(p.convenio || "")}
         <small>${esc(p.mensagem)}</small>
         <small>Aberto em ${dataHora(p.criado_em)}${p.resolvido_em ? ` · Resolvido por ${esc(p.resolvido_por)} em ${dataHora(p.resolvido_em)}${p.nota ? `: ${esc(p.nota)}` : ""}` : ""}</small>
       </div>
@@ -328,9 +344,39 @@ async function desenharHistorico() {
 
 // ------------------------------------------------------------------ ações
 
+// Os dias escolhidos: sempre um intervalo seguido, do primeiro ao último.
+function listaDias(ini, fim) {
+  const out = [];
+  for (let d = deIso(ini); isoDia(d) <= fim; d.setDate(d.getDate() + 1)) out.push(isoDia(d));
+  return out;
+}
+const curta = (dia) => (dia ? dia.split("-").reverse().slice(0, 2).join("/") : "");
+
+function escolher(ini, fim, aberta) {
+  estado.sel = { ini, fim, aberta };
+  estado.dias = listaDias(ini, fim);
+  estado.dia = ini; $("dia").value = ini; estado.ultimo = 0; $("registro").innerHTML = "";
+  const semana = (dia) => deIso(dia).toLocaleDateString("pt-BR", { weekday: "short" }).replace(".", "");
+  $("cal-escolha").innerHTML = estado.dias.length === 1 ? `Escolhido: <b>${semana(ini)}, ${curta(ini)}</b>`
+    : `Escolhidos: <b>${curta(ini)} a ${curta(fim)}</b> · ${estado.dias.length} dias`;
+}
+
+// Como hotel e passagem: clique num dia; depois, num dia à frente, e o intervalo vai até ele (dá para ir
+// clicando um por um: 15, 16, 17). Um clique num dia anterior (ou dentro do intervalo) recomeça a escolha.
+function clicarDia(dia) {
+  const s = estado.sel;
+  if (s.aberta && dia > s.fim) {
+    if (listaDias(s.ini, dia).length > MAX_DIAS) return aviso(`Escolha até ${MAX_DIAS} dias de uma vez.`, true);
+    escolher(s.ini, dia, true);
+  } else {
+    escolher(dia, dia, true);
+  }
+  desenharCalendario(); atualizar();
+}
+
 function mudarDia(dia) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dia || "")) return;
-  estado.dia = dia; $("dia").value = dia; estado.ultimo = 0; $("registro").innerHTML = "";
+  escolher(dia, dia, false);  // digitou uma data: um dia só; o próximo clique começa outra escolha
   estado.mes = null; desenharCalendario(); atualizar();
 }
 $("dia").addEventListener("change", () => mudarDia($("dia").value));
@@ -342,25 +388,31 @@ $("f-profissional").addEventListener("change", () => estado.dados && desenharLis
 
 // Carregar já confere em seguida (só lendo): assim quem já tem guia aparece como autorizado na hora.
 $("carregar").addEventListener("click", (e) => acao(e.target, async () => {
-  const r = await api("lista/carregar", { dia: estado.dia });
+  const dias = [...estado.dias];
+  const r = await api("lista/carregar", { dias });
   await atualizar();
-  try { r.conferidos = (await api("lista/conferir", { dia: estado.dia })).conferidos; } catch (err) { r.erroConferir = err.message; }
+  try { r.conferidos = (await api("lista/conferir", { dias })).conferidos; } catch (err) { r.erroConferir = err.message; }
+  r.dias = dias.length;
   return r;
-}, (r) => `Lista carregada: ${r.automatizados} atendimento(s) de convênios que o sistema faz` + (r.atendimentos > r.automatizados ? ` (e ${r.atendimentos - r.automatizados} de outros convênios, que ficam com a equipe).` : ".")
+}, (r) => `Lista carregada${r.dias > 1 ? ` (${r.dias} dias)` : ""}: ${r.automatizados} atendimento(s) de convênios que o sistema faz` + (r.atendimentos > r.automatizados ? ` (e ${r.atendimentos - r.automatizados} de outros convênios, que ficam com a equipe).` : ".")
   + (r.erroConferir ? ` Não consegui conferir agora (${r.erroConferir}); clique em Conferir sem gravar.` : " Já conferida no iGUT, sem gravar nada.")));
-$("conferir").addEventListener("click", (e) => acao(e.target, () => api("lista/conferir", { dia: estado.dia }), (r) => `Conferido sem gravar: ${r.conferidos} atendimento(s). Veja a previsão em cada linha.`));
+$("conferir").addEventListener("click", (e) => acao(e.target, () => api("lista/conferir", { dias: estado.dias }), (r) => `Conferido sem gravar: ${r.conferidos} atendimento(s). Veja a previsão em cada linha.`));
 $("aprovar").addEventListener("click", (e) => {
   const jaAprovados = new Set(estado.dados.aprovacao ? estado.dados.aprovacao.chaves : []);
   const n = estado.dados.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista" && i.precisa_pedido === 1 && !jaAprovados.has(i.chave)).length;
-  if (!confirm(`Aprovar ${n} pedido(s) médico(s) novo(s)? O programa vai salvar cada um no iGUT com a sua assinatura digital e finalizar.`)) return;
-  acao(e.target, () => api("lista/aprovar", { dia: estado.dia }), (r) => `${r.aprovados} pedido(s) aprovados.`);
+  const quando = estado.dias.length > 1 ? ` de ${curta(estado.dias[0])} a ${curta(estado.dias[estado.dias.length - 1])}` : "";
+  if (!confirm(`Aprovar ${n} pedido(s) médico(s) novo(s)${quando}? O programa vai salvar cada um no iGUT com a sua assinatura digital e finalizar.`)) return;
+  acao(e.target, () => api("lista/aprovar", { dias: estado.dias }), (r) => `${r.aprovados} pedido(s) aprovados.`);
 });
 $("iniciar").addEventListener("click", (e) => {
-  if (!confirm("Iniciar a automação para a lista deste dia? Ela faz os pedidos aprovados e pede as guias aos convênios, uma paciente por vez.")) return;
-  acao(e.target, () => api("execucao/iniciar", { dia: estado.dia }), "Automação iniciada.");
+  const est = estado.dados && estado.dados.estimativa;
+  const dias = estado.dias.length > 1 ? `os ${estado.dias.length} dias escolhidos (um dia depois do outro)` : "a lista deste dia";
+  const tempo = est && est.pacientes ? ` Tempo estimado: ${duracao(est.segundos)}.` : "";
+  if (!confirm(`Iniciar a automação para ${dias}? Ela faz os pedidos aprovados e pede as guias aos convênios, uma paciente por vez.${tempo}`)) return;
+  acao(e.target, () => api("execucao/iniciar", { dias: estado.dias }), "Automação iniciada.");
 });
 $("pausar").addEventListener("click", (e) => acao(e.target, () => api("execucao/pausar", {}), "Pausa pedida: termina a paciente atual e espera."));
-$("retomar").addEventListener("click", (e) => acao(e.target, () => api("execucao/retomar", { dia: estado.dia }), "Retomado: continua de onde parou."));
+$("retomar").addEventListener("click", (e) => acao(e.target, () => api("execucao/retomar", { dias: estado.dias }), "Retomado: continua de onde parou."));
 $("parar").addEventListener("click", (e) => {
   if (!confirm("Parar a automação? Ela termina a paciente atual e para. Nada fica pela metade.")) return;
   acao(e.target, () => api("execucao/parar", {}), "Parada pedida.");
@@ -369,17 +421,18 @@ $("parar").addEventListener("click", (e) => {
 $("tabela").addEventListener("click", (ev) => {
   const botao = ev.target.closest("button[data-acao]");
   if (!botao) return;
-  const chave = botao.closest("tr").dataset.chave;
-  const item = estado.dados.itens.find((i) => i.chave === chave);
+  const { chave, dia } = botao.closest("tr").dataset;
+  const item = estado.dados.todos.find((i) => i.chave === chave && i.dia === dia);
   if (botao.dataset.acao === "ver") return detalhe(item);
   if (botao.dataset.acao === "nova-guia" && !confirm("Confirma que este atendimento precisa de uma guia nova? A antiga venceu.")) return;
-  acao(botao, () => api(`lista/${botao.dataset.acao}`, { dia: estado.dia, chave }), {
+  esconderDica();
+  acao(botao, () => api(`lista/${botao.dataset.acao}`, { dia, chave }), {
     remover: "Tirado da lista: não será feito.", devolver: "Devolvido para a lista.", "nova-guia": "Marcado: na próxima execução, pede guia nova.",
   }[botao.dataset.acao]);
 });
 
 async function detalhe(item) {
-  $("d-titulo").textContent = `${item.horario} ${item.paciente}`;
+  $("d-titulo").textContent = `${estado.dias.length > 1 ? `${curta(item.dia)} ` : ""}${item.horario} ${item.paciente}`;
   const campos = [["Atendimento", `${item.tipo} (nº ${item.atendimento})`], ["Convênio", item.convenio], ["Profissional", item.profissional],
     ["O que faz", item.decisao === "PREPARAR" ? `Pedido médico: ${item.resumo}` : item.decisao === "PULAR" ? "Só a guia" : "Uma pessoa confere"],
     ["Situação", item.removido ? `Tirado da lista por ${item.removido_por}` : item.situacao], ["Mensagem", item.mensagem || "—"], ["Guia", item.guia || "—"]];
@@ -387,7 +440,7 @@ async function detalhe(item) {
   $("d-registro").innerHTML = "<li>Carregando…</li>";
   $("detalhe").showModal();
   try {
-    const r = await api(`registro?dia=${estado.dia}&chave=${encodeURIComponent(item.chave)}`);
+    const r = await api(`registro?dia=${item.dia}&chave=${encodeURIComponent(item.chave)}`);
     $("d-registro").innerHTML = r.log.length ? r.log.map((l) => `<li class="${l.nivel === "erro" ? "erro" : tom(l.texto)}"><time>${hora(l.momento)}</time>${esc(l.texto)}</li>`).join("") : "<li>Ainda não foi processado.</li>";
   } catch (e) { $("d-registro").innerHTML = `<li class="erro">${esc(e.message)}</li>`; }
 }
@@ -546,13 +599,15 @@ async function desenharCalendario() {
   let html = ["D", "S", "T", "Q", "Q", "S", "S"].map((s) => `<span class="sem">${s}</span>`).join("");
   for (let n = 0; n < 42; n++) {
     const d = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate() + n), dia = isoDia(d), p = pontos[dia];
-    const classes = [d.getMonth() !== primeiro.getMonth() && "fora", dia === hoje && "hoje", dia === estado.dia && "escolhido"].filter(Boolean).join(" ");
+    const { ini, fim } = estado.sel, dentro = dia >= ini && dia <= fim, varios = ini !== fim;
+    const classes = [d.getMonth() !== primeiro.getMonth() && "fora", dia === hoje && "hoje", (dia === ini || dia === fim) && "escolhido",
+      dentro && varios && "no-intervalo", varios && dia === ini && "ini", varios && dia === fim && "fim"].filter(Boolean).join(" ");
     const titulo = p ? `${p.total} atendimento(s) na lista, ${p.feitos} feito(s)` : "Sem lista carregada";
     html += `<button type="button" data-dia="${dia}" class="${classes}" title="${titulo}">${d.getDate()}${p ? `<span class="ponto ${p.feitos >= p.total ? "cheio" : ""}"></span>` : ""}</button>`;
   }
   $("calendario").innerHTML = html;
 }
-$("calendario").addEventListener("click", (ev) => { const b = ev.target.closest("button[data-dia]"); if (b) mudarDia(b.dataset.dia); });
+$("calendario").addEventListener("click", (ev) => { const b = ev.target.closest("button[data-dia]"); if (b) clicarDia(b.dataset.dia); });
 $("cal-ant").addEventListener("click", () => { estado.mes = new Date(estado.mes.getFullYear(), estado.mes.getMonth() - 1, 1); desenharCalendario(); });
 $("cal-prox").addEventListener("click", () => { estado.mes = new Date(estado.mes.getFullYear(), estado.mes.getMonth() + 1, 1); desenharCalendario(); });
 
@@ -797,6 +852,153 @@ const Particulas = (() => {
   setTimeout(() => { h.classList.add("abertura-sai"); Particulas.reiniciar(); }, document.body.classList.contains("leve") ? 500 : 1100);
   setTimeout(() => h.classList.add("sem-abertura"), 2000);
 })();
+
+// ------------------------------------------------------------------ tempo estimado
+
+// 75 s -> "1 min"; 3900 s -> "1 h 5 min"
+function duracao(seg) {
+  const min = Math.max(1, Math.round(seg / 60));
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+}
+
+function desenharTempo(d) {
+  const e = d.estimativa;
+  if (!e || !e.pacientes) {
+    $("i-tempo").textContent = "—";
+    $("i-tempo-det").textContent = d.todos.length ? "nada pendente" : "carregue a lista";
+    return;
+  }
+  $("i-tempo").textContent = `~${duracao(e.segundos)}`;
+  const partes = [e.com_pedido && `${e.com_pedido} com pedido novo`, e.so_guia && `${e.so_guia} só guia`].filter(Boolean).join(", ");
+  const fim = new Date(Date.now() + e.segundos * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  $("i-tempo-det").textContent = `${e.pacientes} paciente(s): ${partes}` + (d.estado === "rodando" ? ` · termina por volta de ${fim}` : "");
+  $("tempo-caixa").dataset.dica = `Tempo estimado|Quanto falta para fazer os pendentes: cada paciente vezes o tempo que uma paciente leva neste computador. `
+    + `Com pedido novo: ${duracao(e.por_paciente.pedido)} por paciente; só a guia: ${duracao(e.por_paciente.guia)}. `
+    + (e.medidas ? `Conta feita com as últimas ${e.medidas} paciente(s) feitas aqui.` : "Ainda é a estimativa inicial (2 a 4 min por paciente); fica mais certa a cada paciente feita.")
+    + " O portal do convênio lento ou fora do ar aumenta o tempo.";
+}
+
+// ------------------------------------------------------------------ explicações ao passar o mouse
+// Cada explicação é "Título|texto". Quando o botão está desligado, aparece também o porquê.
+
+const DICAS = {
+  carregar: "Carregar lista|Lê no iGUT a agenda dos dias escolhidos no calendário e monta a lista dos atendimentos de convênio. Logo em seguida confere sozinho quem já tem guia ou pedido. Só lê: nada é gravado no iGUT nem enviado ao convênio.",
+  conferir: "Conferir sem gravar|Olha, para cada atendimento da lista, se o iGUT ou o portal já têm guia ou pedido médico, e escreve na linha o que o sistema faria: fazer o pedido, só pedir a guia ou deixar para uma pessoa. Não grava nem envia nada. Use depois de mexer na agenda ou de tirar alguém da lista.",
+  aprovar: "Aprovar pedidos (só o médico)|Autoriza o sistema a salvar no iGUT, com o certificado digital do médico, os pedidos médicos NOVOS da lista (os que a conferência marcou como \"faz o pedido\"). Vale só para esses pedidos e esses dias: se um pedido mudar, precisa aprovar de novo.",
+  iniciar: "Iniciar|Começa a fazer a lista: uma paciente por vez, do começo ao fim (pedido assinado, PDF no Drive, guia no convênio, PDF da guia no Drive e no iGUT). Com vários dias, faz um dia depois do outro. Quem já tem guia é pulado.",
+  pausar: "Pausar|Termina a paciente atual e espera. Nunca para no meio de um salvamento no iGUT nem de um envio ao convênio.",
+  retomar: "Retomar|Continua de onde parou, sem refazer quem já foi feito.",
+  parar: "Parar|Termina a paciente atual e encerra. Nada fica pela metade: o que faltou continua como Aguardando para a próxima vez.",
+  "ver-igut": "iGUT|Mostra se o Chrome do iGUT está aberto e com o login do médico. O sistema trabalha nessa janela. Clique para conferir; se estiver fechado, o painel abre o Chrome para você entrar.",
+  sair: "Sair|Sai do painel. Para aprovar pedidos, saia e entre de novo com o perfil Médico.",
+  estado: "Situação da automação|Parada, Rodando, Pausada... É o que o sistema está fazendo agora.",
+  busca: "Procurar|Escreva parte do nome da paciente, do convênio ou do tipo de atendimento.",
+  filtro: "Situação|Mostra só os atendimentos numa situação: aguardando, autorizados, com problema, tirados da lista...",
+  "f-especialidade": "Especialidade|Mostra só os atendimentos dos profissionais desta especialidade.",
+  "f-profissional": "Profissional|Mostra só os atendimentos deste profissional.",
+  calendario: "Calendário|Clique num dia para escolhê-lo. Para vários dias, clique depois no último (ou vá clicando um por um). Um clique num dia anterior recomeça. Bolinha: o dia já tem lista; bolinha cheia: tudo feito.",
+};
+const DICAS_IND = {
+  "i-total": "Na lista|Atendimentos de convênio dos dias escolhidos que o sistema já sabe fazer (hoje, o GDF). Não conta os tirados da lista.",
+  "i-autorizadas": "Autorizadas|Guias autorizadas pelo sistema mais as que a equipe já tinha autorizado (embaixo aparece quantas foram da equipe).",
+  "i-analise": "Em análise|O convênio ainda está analisando. O sistema só acompanha pelo número; nunca pede outra guia.",
+  "i-negadas": "Negadas|O convênio negou. Cada uma vai para a aba Problemas, com o motivo.",
+  "i-pendentes": "Pendentes|Ainda não foram feitos. Entram quando você clicar em Iniciar.",
+  "i-problemas": "Problemas abertos|Precisam de uma pessoa. Ficam abertos até alguém clicar em Marcar como resolvido, na aba Problemas.",
+  "i-progresso": "Progresso|Quantos atendimentos da lista já foram feitos (pelo sistema ou pela equipe).",
+};
+const DICAS_LINHA = {
+  ver: "Ver|Mostra o atendimento e o passo a passo do que o sistema fez com ele.",
+  remover: "Tirar da lista|O sistema não faz este atendimento. Dá para devolver depois.",
+  devolver: "Devolver|Volta para a lista: o sistema faz na próxima execução.",
+  novaGuia: "Pedir guia nova|A guia que o iGUT tem venceu. Use só quando a equipe confirmar que precisa de outra.",
+};
+const DICAS_PASSO = {
+  1: "1. Carregar a lista|Escolha os dias no calendário e clique em Carregar lista.",
+  2: "2. Conferir|O sistema olha quem já tem guia ou pedido, sem gravar nada.",
+  3: "3. Aprovar|O médico entra no painel e aprova os pedidos novos, que serão assinados com o certificado dele.",
+  4: "4. iGUT pronto|O Chrome do iGUT aberto e com o login do médico (selo verde lá em cima).",
+  5: "5. Iniciar|O sistema faz uma paciente por vez e mostra tudo no registro.",
+};
+
+function prepararDicas() {
+  for (const [id, texto] of Object.entries(DICAS)) if ($(id)) { $(id).dataset.dica = texto; $(id).removeAttribute("title"); }
+  for (const [id, texto] of Object.entries(DICAS_IND)) { const c = $(id) && $(id).closest(".ind"); if (c) c.dataset.dica = texto; }
+  document.querySelectorAll("#passos li").forEach((li) => (li.dataset.dica = DICAS_PASSO[li.dataset.passo] || ""));
+  const todos = $("todos").closest("label");
+  if (todos) todos.dataset.dica = "Outros convênios|Mostra também os atendimentos de convênios que o sistema ainda não faz. Esses ficam com a equipe, como sempre.";
+}
+
+// O porquê de cada botão desligado, para ninguém ficar sem saber o que fazer.
+function explicarBotoes(d, { tem, livre, pend, semConferir, faltam, jaAprovados }) {
+  const ocupado = d.ocupado ? "Espere terminar: o painel está " + (d.ocupado === "carregando" ? "carregando a lista." : "conferindo.") : "";
+  const rodando = d.estado !== "parada" ? "A automação está rodando. Pause ou pare antes." : "";
+  const semLista = !tem ? "Carregue a lista antes." : "";
+  const est = d.estimativa || {};
+  const porque = {
+    carregar: rodando || ocupado,
+    conferir: rodando || ocupado || semLista,
+    aprovar: rodando || ocupado || semLista || (semConferir ? "Clique em Conferir sem gravar antes: o médico aprova só os pedidos que vão ser feitos." : "")
+      || (!faltam ? (jaAprovados ? "Os pedidos novos destes dias já foram aprovados." : "Não há pedido novo: os outros já têm guia ou pedido, ou vão para uma pessoa.") : ""),
+    iniciar: rodando || ocupado || semLista || (pend === 0 ? "Nada pendente: tudo já foi feito ou está com a equipe." : ""),
+    pausar: d.estado !== "rodando" ? "Só dá para pausar enquanto a automação está rodando." : "",
+    retomar: "Só depois de uma pausa, ou para continuar uma lista que o sistema já começou e parou no meio. Para começar, use Iniciar.",
+    parar: ["rodando", "pausada", "pausando"].includes(d.estado) ? "" : "A automação já está parada.",
+  };
+  const extra = {
+    carregar: `Leva cerca de ${duracao((est.carregar_dia || 240) * estado.dias.length)} para ${estado.dias.length > 1 ? `os ${estado.dias.length} dias` : "o dia"}.`,
+    iniciar: est.pacientes ? `Tempo estimado: ${duracao(est.segundos)} para ${est.pacientes} paciente(s).` : "",
+  };
+  for (const [id, texto] of Object.entries(porque)) {
+    const b = $(id);
+    if (!b) continue;
+    b.dataset.porque = b.disabled ? texto : "";
+    b.dataset.extra = extra[id] || "";
+  }
+}
+
+const dica = $("dica");
+let dicaAlvo = null, dicaTimer = 0;
+function esconderDica() {
+  clearTimeout(dicaTimer);
+  dicaAlvo = null;
+  dica.classList.remove("visivel");
+  dica.hidden = true;
+}
+function mostrarDica(alvo) {
+  const [titulo, texto] = (alvo.dataset.dica || "").split("|");
+  if (!titulo) return;
+  const porque = alvo.dataset.porque, extra = alvo.dataset.extra;
+  dica.innerHTML = `<b>${esc(texto ? titulo : "")}</b>${esc(texto || titulo)}${extra ? `<span class="dica-extra">${esc(extra)}</span>` : ""}`
+    + (porque ? `<span class="dica-porque">Agora está desligado: ${esc(porque)}</span>` : "");
+  dica.hidden = false;
+  // Embaixo do elemento; em cima, se não couber. Nunca sai da tela.
+  const r = alvo.getBoundingClientRect(), w = dica.offsetWidth, h = dica.offsetHeight;
+  const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8);
+  const top = r.bottom + 10 + h < innerHeight ? r.bottom + 10 : Math.max(8, r.top - h - 10);
+  dica.style.left = `${left}px`; dica.style.top = `${top}px`;
+  requestAnimationFrame(() => dica.classList.add("visivel"));
+}
+// Eventos de ponteiro chegam também nos botões desligados (os de mouse, não), então dá para explicar o porquê.
+document.addEventListener("pointerover", (ev) => {
+  const alvo = ev.target.closest && ev.target.closest("[data-dica]");
+  if (alvo === dicaAlvo) return;
+  esconderDica();
+  if (!alvo || ev.pointerType === "touch") return;
+  dicaAlvo = alvo;
+  dicaTimer = setTimeout(() => dicaAlvo === alvo && mostrarDica(alvo), 350);
+});
+document.addEventListener("pointerout", (ev) => {
+  if (dicaAlvo && !dicaAlvo.contains(ev.relatedTarget)) esconderDica();
+});
+document.addEventListener("focusin", (ev) => {
+  const alvo = ev.target.closest && ev.target.closest("[data-dica]");
+  if (alvo && ev.target.matches(":focus-visible")) { esconderDica(); dicaAlvo = alvo; mostrarDica(alvo); }
+});
+document.addEventListener("focusout", () => esconderDica());
+for (const tipo of ["scroll", "pointerdown", "keydown"]) document.addEventListener(tipo, () => dicaAlvo && esconderDica(), { passive: true, capture: true });
+prepararDicas();
 
 // Começo: já entrou antes? (o cookie dura 12 horas)
 api("eu").then((eu) => { estado.eu = eu; abrir(); }).catch(() => mostrarEntrada());
