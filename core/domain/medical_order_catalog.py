@@ -52,6 +52,7 @@ class ReportItem:
     cids: list[str]
     cids_modo: str = "todos"
     repetido_igual: bool = False  # há modelos de mesmo nome e mesmo texto; qualquer um serve
+    codigos_junto: list[str] = field(default_factory=list)  # vão na guia junto do código de "Códigos", se o convênio aceita
 
 
 @dataclass
@@ -377,7 +378,7 @@ class MedicalOrderCatalog:
                 PREPARAR,
                 relatorio=ReportItem(
                     rule["filtro"], rule["modelo"], list(rule["cids"]), rule.get("cids_modo", "todos"),
-                    bool(rule.get("repetido_igual")),
+                    bool(rule.get("repetido_igual")), list(rule.get("codigos_junto", [])),
                 ),
                 regras=[rule["id"]],
             )

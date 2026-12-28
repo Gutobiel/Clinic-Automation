@@ -187,6 +187,16 @@ class IgutRecords:
             raise OrderPreparationError("O iGUT não mostrou a guia do atendimento.")
         return found
 
+    async def insurance_codes(self, appointment_id: str) -> set[str]:
+        """Os códigos que o convênio do atendimento aceita ("Códigos para Atendimento", a tabela do convênio no iGUT)."""
+        _, html = await self._get(f"/convenios/codigosatendimento/{appointment_id}/1/", "os códigos do convênio")
+        firsts = await self.page.evaluate(
+            """html => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('tr')]
+                .map(r => [...r.cells].map(c => c.textContent.trim()).find(Boolean) || '')""",
+            html,
+        )
+        return {cell for cell in firsts if re.fullmatch(r"\d{8}", cell)}
+
     async def codes(self, appointment_id: str, *, linked: bool = False) -> list[tuple[str, str]]:
         """Código e nome de cada linha de "Códigos e Guia" do atendimento e, com `linked`, das guias vinculadas a ele."""
         if not str(appointment_id).isdigit():

@@ -1026,6 +1026,10 @@ class FakeIgut:
         self.orders: dict[str, dict] = {}
         self.off: dict[str, dict] = {}
         self.codes: dict[str, list[tuple[str, str]]] = {}
+        # "Códigos para Atendimento" do convênio, como no GDF real (28/12/2026): código, nome, valor e tabela
+        self.insurance_codes = [("50000560", "CONSULTA AMBULATORIAL POR NUTRICIONISTA"), ("20101090", "Avaliaçao da Composiçao Corporal Por Antropometria"),
+                                ("20101104", "Avaliaçao da Composiçao Corporal Por Bioimpedanciometria"), ("41301048", "Bioimpedanciometria (ambulatorial) Exame"),
+                                ("40901300", "US - Transvaginal")]
         self.linked: dict[str, list[str]] = {}  # guias vinculadas a cada atendimento
         self.guides: dict[str, dict[str, str]] = {}  # "Códigos e Guia" de cada atendimento
         self.owner = {"777": "2"}  # de quem é cada horário
@@ -1091,6 +1095,9 @@ class FakeIgut:
             self.status[match[1]] = body
             self.slots[match[1]] = {"Consulta": {"consultaestadoavulso_id": parse_qs(body)["estado"][0]}}
             return 200, html, b"OUTROSAGENDAMENTOS" if self.same_day else b"1", {}
+        if path.startswith("/convenios/codigosatendimento/"):
+            rows = "".join(f"<tr><td>{code}</td><td>{name}</td><td>10,00</td><td>22</td></tr>" for code, name in self.insurance_codes)
+            return 200, html, f"<table><tr><th>Código</th><th>Nome</th></tr>{rows}</table>".encode(), {}
         if path.startswith("/consultas/replicarstatus/"):
             self.replicated += 1
             return 200, html, b"{}", {}
@@ -2202,4 +2209,28 @@ async def test_simulacao_para_quando_ja_ha_pedido_da_mesma_terapia_com_duvida(te
     out: dict = {}
     await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
     assert out[plan.chave][0] == "PARA UMA PESSOA" and "parecido, mas com dúvida" in out[plan.chave][1], out
+    assert igut.sent == [] and igut.finished == 0 and igut.uploads == []
+
+
+async def test_nutricao_leva_antropometria_e_bioimpedancia_que_o_convenio_aceita(tela, settings, igut, monkeypatch) -> None:
+    """Lucas, 28/12/2026: na guia de nutrição vão a antropometria (20101090) e a bioimpedância (20101104 e 41301048),
+    como a equipe fez no GDF em 06/11. Só os que o convênio aceita; sem o código da consulta em "Códigos", nada."""
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    person = {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}
+    [plan] = EM_USO.orders(horario("Consulta 30 MIN", aid="797", conv="GDF Saúde", esp="Nutricionista"))
+    assert plan.relatorio and plan.relatorio.codigos_junto == ["20101090", "20101104", "41301048"]
+    igut.slots["797"] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+    igut.codes["797"] = [("50000560", "CONSULTA AMBULATORIAL POR NUTRICIONISTA")]
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    out: dict = {}
+    await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
+    assert "pede a guia com o código 50000560, 20101090, 20101104, 41301048" in out[plan.chave][1], out
+    # O convênio que não tem o 41301048 na tabela: vai sem ele.
+    igut.insurance_codes = [c for c in igut.insurance_codes if c[0] != "41301048"]
+    await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
+    assert "pede a guia com o código 50000560, 20101090, 20101104." in out[plan.chave][1], out
+    # Sem o código da consulta em "Códigos": não inventa a guia com os outros; vai para uma pessoa.
+    igut.codes["797"] = []
+    await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
+    assert out[plan.chave][0] == "PARA UMA PESSOA", out
     assert igut.sent == [] and igut.finished == 0 and igut.uploads == []

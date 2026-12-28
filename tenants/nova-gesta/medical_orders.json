@@ -122,7 +122,9 @@
     {"id": "triagem", "guia": "triagem", "termos": [["TRIAGEM", "OXIMETRIA"]], "aceita": ["NAO", "INVASIVA"], "grupo": "Ecografia", "subgrupo": "SEM CATEGORIA", "marcar": ["TRIAGEM", "OXIMETRIA NÃO INVASIVA"], "no_pdf": ["OXIMETRIA NÃO INVASIVA"], "cid": "R06.0"}
   ],
   "relatorios": [
-    {"id": "nutricao", "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"]},
+    {"id": "nutricao", "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"],
+     "codigos_junto": ["20101090", "20101104", "41301048"],
+     "_codigos_junto": "Antropometria (20101090) e bioimpedância (20101104 e 41301048) vão na guia junto da consulta de nutrição, como a equipe fez (GDF, 06/11/2026) e o modelo pede. Lucas, 28/12/2026. Só os que o convênio aceita."},
     {"id": "fonoaudiologia", "termos": ["FONO"], "filtro": "sessão fono", "modelo": "SESSÃO FONO", "cids": ["P92.5", "N64.0"]},
     {"id": "fisioterapia", "termos": ["FISIO"], "aceita": ["PELVICA"], "filtro": "relatório clínico fisio", "modelo": "Relatório Clínico Fisioterapeutico", "cids": ["N80.0", "R10.2"], "cids_modo": "qualquer", "aviso": "O modelo traz justificativa de assoalho pélvico e 4 sessões. Confirme que é o caso."},
     {"id": "psicologia", "termos": [["PSICOLOG", "PSICOTERAP"]], "filtro": "psicólogo", "modelo": "Encaminho paciente para acompanhamento com psicólogo", "cids": ["F41"], "aviso": "O modelo traz CID F41 (ansiedade) e 10 sessões. Confirme que é o caso."}

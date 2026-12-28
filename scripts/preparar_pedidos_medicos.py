@@ -288,6 +288,20 @@ def useful_codes(rows: list[tuple[str, str]], router: PortalRouter, plan: OrderP
     ]
 
 
+async def with_extra_codes(records: IgutRecords, plan: OrderPlan, codes: list[str]) -> list[str]:
+    """Junta os códigos que a regra manda ir com a terapia (nutrição: antropometria e bioimpedância), só os que o
+    convênio aceita. Sem o código da terapia em "Códigos", não junta nada: aí a guia já vai para uma pessoa."""
+    extra = plan.relatorio.codigos_junto if plan.relatorio else []
+    if not codes or not extra:
+        return codes
+    try:
+        accepted = await records.insurance_codes(str(plan.appointment["appointment_id"]))
+    except (OrderPreparationError, PlaywrightError) as exc:
+        print(f"  Não consegui ler os códigos do convênio no iGUT ({str(exc).splitlines()[0]}): a guia vai sem {', '.join(extra)}.")
+        return codes
+    return list(dict.fromkeys([*codes, *(c for c in extra if c in accepted)]))
+
+
 async def order_codes(page: Any, router: PortalRouter, plan: OrderPlan) -> list[str]:
     """Códigos do pedido: o que a regra já traz ou os de "Códigos e Guia". O da consulta não serve para exame nem para terapia."""
     if plan.codigos:
@@ -302,7 +316,11 @@ async def order_codes(page: Any, router: PortalRouter, plan: OrderPlan) -> list[
         print("  Códigos no iGUT: " + "; ".join(f"{code} {name}" for code, name in useful))
     else:
         print("  ATENÇÃO: em 'Códigos' deste atendimento não há o código do exame ou da terapia. Coloque lá antes de autorizar.")
-    return list(dict.fromkeys(code for code, _ in useful))
+    base = list(dict.fromkeys(code for code, _ in useful))
+    codes = await with_extra_codes(IgutRecords(page), plan, base)
+    if codes != base:
+        print(f"  Junto, como a equipe faz: {', '.join(codes[len(base):])}")
+    return codes
 
 
 async def insurance_card(page: Any, plan: OrderPlan) -> tuple[str, str]:
@@ -824,7 +842,7 @@ async def simulate(
             if plan.decisao == PREPARAR:
                 # A mesma escolha da autorização (order_codes): o código da consulta não serve para exame nem terapia.
                 rows = [] if plan.codigos else await records.codes(str(a["appointment_id"]), linked=plan.guia == "exame")
-                codes = plan.codigos or list(dict.fromkeys(code for code, _ in useful_codes(rows, router, plan)))
+                codes = plan.codigos or await with_extra_codes(records, plan, list(dict.fromkeys(code for code, _ in useful_codes(rows, router, plan))))
                 if not codes:
                     so_consulta = [f"{code} ({name})" for code, name in rows]
                     put("PARA UMA PESSOA", f"{plan.resumo()}: sem o código do exame em Códigos, no iGUT."
