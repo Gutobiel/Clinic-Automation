@@ -263,6 +263,10 @@ class _Registro(io.TextIOBase):
         self.resto = ""
 
 
+DEMONSTRACAO = ("Este computador está em modo demonstração: carrega e confere as listas, mas não faz pedidos nem envia guias. "
+                "Para trabalhar de verdade, feche o painel, rode CONFIGURAR_ACESSOS.bat e responda S na última pergunta.")
+
+
 class Painel:
     def __init__(self, settings: AppSettings, automacao: Automacao | None = None, *, medico: str = "") -> None:
         self.settings = settings
@@ -451,6 +455,8 @@ class Painel:
 
     def iniciar(self, dias: str | list[str], por: str) -> int:
         dias = [dias] if isinstance(dias, str) else list(dias)
+        if self.settings.automation_mode == "SHADOW":
+            raise HTTPException(409, DEMONSTRACAO)
         if self.estado != "parada":
             raise HTTPException(409, "A automação já está rodando.")
         if self.ocupado:
@@ -842,7 +848,7 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
 
     @rotas.get("/painel/api/eu")
     async def eu(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
-        return {"perfil": quem["perfil"], "nome": quem["nome"]}
+        return {"perfil": quem["perfil"], "nome": quem["nome"], "modo": painel.settings.automation_mode}
 
     @rotas.get("/painel/api/situacao")
     async def situacao(dia: str = "", dias: str = "", desde: int = 0, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:

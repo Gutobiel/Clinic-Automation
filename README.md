@@ -25,8 +25,8 @@ flowchart LR
 
 Para a equipe da clínica, o sistema se usa pelo **Painel de guias**, que abre no navegador deste computador:
 
-1. Na primeira vez, rode `0_INSTALAR_AMBIENTE.bat` e copie `tenants\nova-gesta\.env` para a pasta (veja o [guia de instalação](docs/09-instalacao-em-outro-computador.md)).
-2. Rode `CRIAR_ATALHO_PAINEL.bat` uma vez e abra o atalho **Painel de guias**, ou rode `INICIAR_PAINEL.bat`.
+1. **Computador novo, só com o link:** baixe o ZIP desta versão em https://github.com/Gutobiel/Clinic-Automation/archive/refs/heads/feat/pedido-medico-igut-v2.zip, extraia e dê dois cliques em `INICIAR_PAINEL.bat`. Na primeira vez ele instala tudo (inclusive o Python, se faltar) e pergunta os acessos da clínica, que nunca vão para o GitHub. Passo a passo no [guia de instalação](docs/09-instalacao-em-outro-computador.md).
+2. Depois, abra sempre pelo `INICIAR_PAINEL.bat` (ou rode `CRIAR_ATALHO_PAINEL.bat` uma vez e use o atalho **Painel de guias**). Para trocar uma senha: `CONFIGURAR_ACESSOS.bat`.
 3. Siga o [manual do painel](docs/08-painel-operacional.md): carregar a lista do dia, o médico aprova, iniciar, acompanhar, resolver problemas.
 
 O painel usa a mesma automação e o mesmo banco que a API (`/api/v1/jobs`, `/api/v1/summary`). Abre só em `127.0.0.1` e exige senha (perfis médico e equipe).
@@ -65,7 +65,8 @@ Também há um **painel no navegador** para a equipe operar tudo sem terminal.
 **Rodar e testar:**
 
 ```powershell
-0_INSTALAR_AMBIENTE.bat                         # cria o .venv (só na primeira vez)
+0_INSTALAR_AMBIENTE.bat                         # cria o .venv (o INICIAR_PAINEL.bat chama sozinho quando precisa)
+CONFIGURAR_ACESSOS.bat                          # cria ou troca os acessos da clínica (tenants\nova-gesta\.env)
 .\.venv\Scripts\python.exe -m pytest -q        # suíte completa (cerca de 400 testes; usa uma réplica das telas do iGUT e um portal fictício)
 INICIAR_PAINEL.bat                              # painel em http://127.0.0.1:8765/painel
 .\.venv\Scripts\python.exe scripts\preparar_pedidos_medicos.py --data 05/01/2027   # só lista, não grava nada
@@ -97,7 +98,7 @@ O passo a passo de uso do painel está em [docs/08](docs/08-painel-operacional.m
 | **[06 — Decupagem do Vídeo e Fluxo dos Portais](docs/06-decupsagem-video-e-portais.md)** | Linha do tempo do vídeo operacional, fluxo Saúde Caixa clique a clique, ritual de fechamento no iGUT, regra de pedido médico e lacunas para calibração dos seletores. |
 | **[07 — Pedido Médico no iGUT](docs/07-pedido-medico-no-igut.md)** | Como usar o preparo de pedidos, o que cada agendamento pede, quando o sistema para, como o PDF assinado chega à autorização e as perguntas em aberto para a clínica. |
 | **[08 — Painel de guias (manual da equipe)](docs/08-painel-operacional.md)** | Abrir, entrar, rotina do dia, botões (iniciar, pausar, retomar, parar), indicadores, problemas e como a lista é percorrida em massa. |
-| **[09 — Instalar em outro computador](docs/09-instalacao-em-outro-computador.md)** | Requisitos, download pelo GitHub, instalação, configuração sem expor senhas, atualização e solução de problemas. |
+| **[09 — Instalar em outro computador](docs/09-instalacao-em-outro-computador.md)** | Computador novo só com o link do GitHub: download, instalação automática, acessos da clínica (arquivo ou digitados), modo demonstração, atualização e solução de problemas. |
 
 ---
 

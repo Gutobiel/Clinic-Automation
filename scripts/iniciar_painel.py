@@ -38,25 +38,35 @@ def responde(url: str) -> bool:
 
 def guardar_senhas(env: Path) -> None:
     """Na primeira vez, pede as duas senhas do painel e grava no .env (que nunca vai para o GitHub)."""
+    from scripts.configurar_clinica import gravar, senha_nova
+
     print("\n  As senhas do painel ainda não existem. Crie agora (anote e guarde):")
-    linhas = []
+    novas = {}
     for perfil, chave in (("do MÉDICO (aprova a lista)", "PAINEL_SENHA_MEDICO"), ("da EQUIPE", "PAINEL_SENHA_EQUIPE")):
-        if os.getenv(chave):
-            continue
-        while True:
-            senha = getpass.getpass(f"  Senha {perfil}: ").strip()
-            if len(senha) < 6:
-                print("  Use pelo menos 6 caracteres.")
-                continue
-            if getpass.getpass("  Repita a senha: ").strip() != senha:
-                print("  As duas não são iguais. De novo.")
-                continue
-            break
-        os.environ[chave] = senha
-        linhas.append(f"{chave}={senha}")
-    with env.open("a", encoding="utf-8") as arquivo:
-        arquivo.write("\n# --- Painel operacional (senhas de entrada) ---\n" + "\n".join(linhas) + "\n")
+        if not os.getenv(chave):
+            novas[chave] = os.environ[chave] = senha_nova(getpass.getpass, perfil)
+    gravar(env, novas)
     ok("Senhas guardadas no arquivo .env.")
+
+
+def avisos(settings: object) -> None:
+    """O que ficou sem preencher no .env: o painel abre, mas aquela parte não funciona."""
+    faltam = []
+    if not getattr(settings, "igut_api_user", ""):
+        faltam.append("o acesso da API do iGUT: o painel abre, mas não carrega a agenda")
+    if not (os.getenv("PORTAL_GDF_SAUDE_USER") or os.getenv("GDF_SAUDE_USER")):
+        faltam.append("o login do GDF Saúde: as guias do GDF ficam para uma pessoa")
+    if not (os.getenv("PORTAL_AMHP_USER") or os.getenv("PORTAL_SAUDE_CAIXA_USER")):
+        faltam.append("o login da AMHP: as guias do Saúde Caixa ficam para uma pessoa")
+    if getattr(settings, "google_drive_auth_mode", "") == "oauth2" and not getattr(settings, "google_drive_oauth_refresh_token", ""):
+        faltam.append("a autorização do Google Drive: rode scripts\\renovar_google_oauth.bat com o painel fechado")
+    for falta in faltam:
+        print(f"  [ATENÇÃO] Falta {falta}.")
+    if faltam:
+        print("            Para completar: feche o painel e dê dois cliques em CONFIGURAR_ACESSOS.bat.")
+    if getattr(settings, "automation_mode", "") == "SHADOW":
+        print("  [DEMONSTRAÇÃO] Este computador está em modo demonstração: carrega e confere as listas, "
+              "mas não faz pedidos nem envia guias.")
 
 
 def main() -> None:
@@ -79,11 +89,17 @@ def main() -> None:
     slug = os.getenv("TENANT_SLUG", "nova-gesta")
     env = ROOT / "tenants" / slug / ".env"
     if not env.exists():
-        problema(f"Falta o arquivo de configuração: tenants\\{slug}\\.env. Copie o .env da clínica para essa pasta (veja docs/09).")
+        from scripts.configurar_clinica import configurar
+
+        try:
+            configurar(env)
+        except (EOFError, KeyboardInterrupt):
+            pass
+        if not env.exists():
+            problema(f"A configuração não foi criada (tenants\\{slug}\\.env). Abra de novo e escolha 1 ou 2.")
     settings = AppSettings.load()
     ok("Configuração da clínica (.env) encontrada")
-    if not settings.igut_api_user:
-        print("  [ATENÇÃO] O .env não tem o acesso à API do iGUT: o painel abre, mas não carrega a agenda.")
+    avisos(settings)
     if not (os.getenv("PAINEL_SENHA_MEDICO") and os.getenv("PAINEL_SENHA_EQUIPE")):
         guardar_senhas(env)
     ok("Senhas do painel definidas")

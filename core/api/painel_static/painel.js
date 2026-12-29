@@ -85,6 +85,7 @@ function abrir() {
   $("app").hidden = false;
   $("quem").textContent = `${estado.eu.nome} · ${estado.eu.perfil === "medico" ? "Médico" : "Equipe"}`;
   $("aprovar").hidden = estado.eu.perfil !== "medico";
+  $("modo-demo").hidden = estado.eu.modo !== "SHADOW";  // computador de demonstração: não faz pedidos nem envia guias
   if (!estado.dia) escolher(amanha(), amanha(), false);  // amanhã já vem escolhido; o primeiro clique começa outra escolha
   $("hoje").textContent = maiuscula(new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }));
   estado.mes = null; desenharCalendario();
@@ -199,6 +200,7 @@ function desenharPassos(d, { semConferir, faltam, livre }) {
     5: d.estado === "rodando" ? "Trabalhando. Acompanhe à direita. Pausar e Parar esperam a paciente atual terminar."
       : d.estado === "pausada" ? "Pausado. Clique em Retomar para continuar de onde parou."
       : d.estado !== "parada" ? "Terminando a paciente atual…"
+      : estado.eu && estado.eu.modo === "SHADOW" ? "Modo demonstração: este computador não faz pedidos nem envia guias. Para trabalhar de verdade, use CONFIGURAR_ACESSOS.bat."
       : "Tudo pronto. Clique em Iniciar. O sistema faz uma paciente por vez e mostra tudo à direita.",
     0: i.problemas ? `Lista concluída. Há ${i.problemas} problema(s) para alguém ver, na aba Problemas.` : "Lista concluída. Nada pendente.",
   }[passo];

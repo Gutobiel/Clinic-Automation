@@ -1,0 +1,5 @@
+# Atalhos do Windows (.bat) precisam de CRLF para o cmd ler direito.
+# Com isto, o ZIP do GitHub (Code > Download ZIP) e o git clone já trazem os atalhos certos.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

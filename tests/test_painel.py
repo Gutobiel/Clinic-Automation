@@ -137,7 +137,7 @@ def test_sem_entrar_nada_abre_e_so_o_medico_aprova(painel) -> None:
     assert cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA}).status_code == 401
     assert cliente.post("/painel/api/entrar", json={"perfil": "equipe", "senha": "errada"}).status_code == 401
     entrar(cliente)
-    assert cliente.get("/painel/api/eu").json() == {"perfil": "equipe", "nome": "Ana da Recepção"}
+    assert cliente.get("/painel/api/eu").json() == {"perfil": "equipe", "nome": "Ana da Recepção", "modo": "ASSISTED"}
     cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
     negado = cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
     assert negado.status_code == 403 and "Só o médico" in negado.json()["detail"]
@@ -524,3 +524,15 @@ def test_carregar_de_novo_reavalia_o_que_ficou_para_uma_pessoa_sem_guia(tmp_path
     vistos = {i["chave"]: (i["etapa"], i["situacao"], i["mensagem"]) for i in store.itens(AMANHA)}
     assert vistos["1"] == ("na_lista", "Aguardando", "nova regra") and vistos["4"][:2] == ("na_lista", "Aguardando")
     assert vistos["2"][:2] == ("concluido", "Autorizada") and vistos["3"][:2] == ("concluido", "Para uma pessoa")
+
+
+def test_computador_de_demonstracao_nao_inicia(painel) -> None:
+    """Instalado só para ver (modo SHADOW): carrega e confere, mas o Iniciar não faz pedido nem envia guia."""
+    cliente, _, _ = painel
+    entrar(cliente, "medico")
+    assert cliente.get("/painel/api/eu").json()["modo"] == "ASSISTED"
+    cliente.app.state.painel.settings.automation_mode = "SHADOW"
+    assert cliente.get("/painel/api/eu").json()["modo"] == "SHADOW"
+    r = cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA})
+    assert r.status_code == 409 and "modo demonstração" in r.json()["detail"]
+    assert situacao(cliente)["estado"] == "parada"

@@ -116,6 +116,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .selo.parando { background: #fde2df; color: var(--vermelho); }
 .selo-igut.ok { background: var(--verde-esc); color: var(--lima); }
 .selo-igut.ruim { background: #fde2df; color: var(--vermelho); }
+.selo-demo { background: #ffe58a; color: #3d2c00; cursor: help; }
 .selo-vossi { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
   border: 1px solid rgba(212, 255, 0, .5); background: rgba(212, 255, 0, .08); color: #eaffb0; justify-self: start; }
 .selo-vossi img { width: 16px; height: 16px; }
