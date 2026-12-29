@@ -538,16 +538,18 @@ async def test_com_pedido_o_conector_opera_o_saude_caixa(drive, settings, monkey
 
 
 async def test_sem_ia_ou_com_codigos_demais_nada_vai_ao_convenio(drive, settings) -> None:
-    drive.patient(f"PACIENTE - {CPF}", {}, {MEU: order_pdf()})
+    """Códigos demais: nada vai ao convênio. Sem a chave da IA, o Saúde Caixa com pedido segue pelo conector (não usa IA)."""
+    folder = drive.patient(f"PACIENTE - {CPF}", {}, {MEU: order_pdf()})
+    write_ficha(drive, folder, codigos_tuss=["40901300"], cids=["Z01.4"])
     orch, used = orchestrator(settings)
     settings.openai_api_key = settings.gemini_api_key = ""
-    sem_chave = await run(orch, id="a", insurance_name="Postal Saúde")  # convênio que ainda usa a IA para o pedido
+    sem_chave = await run(orch, id="a", insurance_name="Saúde Caixa")
+    assert sem_chave["status"] == GuideJobStatus.IN_ANALYSIS and used == ["caixa ['40901300']"]
     settings.openai_api_key = "x"
     muitos = await run(orch, id="b", batch_index=1, insurance_name="INAS - GDF Saúde", procedure_codes=[f"4090130{n}" for n in range(5)])
-    for result, reason in ((sem_chave, "chave da IA"), (muitos, "aceita até 4")):
-        assert result["status"] == GuideJobStatus.AWAITING_HUMAN_2FA
-        assert reason in result["denial_reason"] and "Nada foi enviado" in result["denial_reason"]
-    assert used == [] and orch.browser_agent.calls == []
+    assert muitos["status"] == GuideJobStatus.AWAITING_HUMAN_2FA
+    assert "aceita até 4" in muitos["denial_reason"] and "Nada foi enviado" in muitos["denial_reason"]
+    assert used == ["caixa ['40901300']"] and orch.browser_agent.calls == []
 
 
 class FakeGdf:

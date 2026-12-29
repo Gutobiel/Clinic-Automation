@@ -564,8 +564,6 @@ class GuideOrchestrator:
                         break
                 else:
                     benner_order = {"pdf": str(medical_order_local_path), "cid": audit.medical_order_cids[0], "date": str(audit.medical_order_date)}
-            elif not self.settings.has_browser_ai:  # os outros convênios com pedido: quem opera o portal é a IA
-                cannot_send = "Falta a chave da IA (OPENAI_API_KEY ou GEMINI_API_KEY) no arquivo .env."
             if audit.medical_order_doctor:
                 job = self.store.update_job(job.id, metadata_patch={"medical_order_doctor": audit.medical_order_doctor}) or job
 
