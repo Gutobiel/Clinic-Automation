@@ -549,3 +549,15 @@ def test_coluna_atendimento_mostra_o_que_vai_ser_feito() -> None:
     assert procedimento(para_pessoa) == "CARDIOTOCOGRAFIA ANTEPARTO"
     assert procedimento({"resumo": "", "plano": {"appointment": {"tipos_secundarios": ["TRIAGEM"]}}}) == "TRIAGEM"
     assert procedimento({"resumo": "", "plano": {"appointment": {}}}) == ""  # consulta simples: fica só o tipo da agenda
+
+
+def test_tirar_um_atendimento_nao_muda_o_dia_da_execucao(painel) -> None:
+    """Caso real (29/12/2026): tirar um item de outro dia, com a automação rodando, fazia a tela dizer que ela parou."""
+    cliente, _, _ = painel
+    entrar(cliente)
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    item = esperar(cliente, lambda d: d["itens"] and not d["ocupado"])["itens"][0]
+    p = cliente.app.state.painel
+    p.dia = "2027-01-05"
+    assert cliente.post("/painel/api/lista/remover", json={"dia": AMANHA, "chave": item["chave"]}).status_code == 200
+    assert p.dia == "2027-01-05"

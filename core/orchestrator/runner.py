@@ -995,6 +995,8 @@ class GuideOrchestrator:
                     **self._benner_package(job),
                 )
 
+        if getattr(connector, "card_confirmed", ""):
+            self.store.update_job(job.id, metadata_patch={"carteirinha_confirmada": connector.card_confirmed})
         status = str(result.get("status") or "FAILED").upper()
         is_unstable = bool(result.get("portal_unstable"))
         if is_unstable:
@@ -1098,7 +1100,8 @@ class GuideOrchestrator:
                 result = await connector.fetch_guide(
                     number, card_number=job.card_number, patient_cpf=job.patient_cpf,
                     since=sent_at[:10] or (datetime.now() - timedelta(days=90)).date().isoformat(),
-                    codes=tuple(codes) if route.requires_medical_order_attachment else (),
+                    # Só os códigos que se sabe. O padrão de consulta não serve para conferir uma guia de triagem ou de exame.
+                    codes=tuple(job.procedure_codes or route.procedure_codes) if route.requires_medical_order_attachment else (),
                 )
             elif order:
                 result = await connector.authorize_with_order(order, self.pack.portals["gdf_saude"]["sp_sadt"], sent=sent)
@@ -1118,6 +1121,8 @@ class GuideOrchestrator:
                     sent=sent,
                 )
 
+        if getattr(connector, "card_confirmed", ""):
+            self.store.update_job(job.id, metadata_patch={"carteirinha_confirmada": connector.card_confirmed})
         status = str(result.get("status") or "FAILED").upper()
         is_unstable = bool(result.get("portal_unstable"))
         if is_unstable:

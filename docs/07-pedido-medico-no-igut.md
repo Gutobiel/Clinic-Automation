@@ -89,6 +89,25 @@ As regras ficam em `tenants/nova-gesta/medical_orders.json`.
 - Código que o catálogo não sabe ler (ex.: colposcopia 41301544, Doppler que sobra, 40901211 com quantidade 1): uma pessoa, e a mensagem diz qual código.
 - Antes de mandar um caso para uma pessoa, a conferência olha Códigos e Guia: **se a equipe já lançou a guia, aparece "Autorizada (equipe)"**, e não "Para uma pessoa".
 
+### Carteirinha pela foto
+
+Antes de pedir a guia, o programa procura a carteirinha no **agendamento**, no **cadastro** e, se não houver número digitado, nas **fotos dos
+arquivos da paciente** no iGUT (deitadas ou de cabeça para baixo também). A leitura é feita pelo leitor de texto do Windows: **a foto não sai do computador**.
+
+Nos arquivos há RG, OAB, guia e carteirinha de outras pessoas ou convênios. O número só vale se:
+
+- a foto é do convênio do atendimento, e o número tem o tamanho certo (GDF 9 ou 14 dígitos; Saúde Caixa 16);
+- logo abaixo do número está o nome **desta** paciente (a do Saúde Caixa mostra também o titular);
+- pelo menos três das cinco leituras dão o mesmo número, e nenhuma dá outro;
+- no Saúde Caixa, os 12 primeiros dígitos são os do "Código beneficiário" da mesma carteirinha.
+
+Duas carteirinhas do mesmo convênio com números diferentes: uma pessoa escolhe. Só entra no **cadastro** o número com que o portal achou a
+paciente e autorizou a guia; número que alguém digitou nunca é trocado. O cadastro é relido depois, para garantir que só a carteirinha mudou.
+**A gravação está desligada** (`gravar_no_cadastro`) até ser testada no cadastro de teste do iGUT; por enquanto, o painel avisa para digitar.
+
+Medido em 29/12/2026 com 33 pacientes que tinham foto e número digitado: 26 iguais, 7 para uma pessoa, **nenhum errado**. PDF ainda não é lido.
+Convênio novo: acrescente a carteirinha dele em `carteirinhas`, no catálogo, e meça antes de usar.
+
 ### Laboratório e o que não pede guia
 
 Pular o pedido médico não é pular a guia: uma consulta não tem pedido, mas tem guia. Já laboratório, vacina, "só particular" e o que a
@@ -224,6 +243,9 @@ O programa mostra a lista sem abrir o iGUT e pergunta se deve continuar. Respond
 | `core/domain/order_approval.py` | A aprovação do dia: quem aprovou, quando e quais pedidos. |
 | `core/connectors/igut_orders.py` | Preenche a tela. Todo clique passa por uma função que recusa salvar, assinar e finalizar, salvo para um pedido da lista aprovada no dia. |
 | `core/connectors/igut_records.py` | Lê do iGUT, sem gravar: pedidos salvos, PDFs e códigos do atendimento. |
+| `core/connectors/igut_tables.py` | A tabela de códigos de cada convênio (Config > Tabelas). |
+| `core/connectors/card_photo.py` e `scripts/ler_foto_windows.ps1` | A carteirinha pela foto, lida no próprio computador. |
+| `core/connectors/igut_patient.py` | Grava a carteirinha confirmada no cadastro da paciente. |
 | `core/connectors/igut_order_pdf.py` | Confere o PDF assinado. |
 | `scripts/preparar_pedidos_medicos.py` | Lista, procura pedido pronto, preenche, espera o médico e envia o PDF ao Drive. |
 | `core/orchestrator/runner.py` | Cria uma guia para a consulta e uma para cada pedido dela. |

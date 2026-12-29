@@ -17,7 +17,8 @@ def agora() -> str:
 
 VOLTA_PARA_A_LISTA = (
     "(painel_itens.etapa = 'na_lista' OR (painel_itens.etapa = 'concluido' "
-    "AND painel_itens.situacao IN ('Para uma pessoa', 'Falta aprovação do médico') AND COALESCE(painel_itens.guia, '') = ''))"
+    "AND COALESCE(painel_itens.guia, '') = '' AND (painel_itens.situacao IN ('Para uma pessoa', 'Falta aprovação do médico') "
+    "OR painel_itens.mensagem LIKE 'O programa parou nesta paciente:%')))"
 )
 
 

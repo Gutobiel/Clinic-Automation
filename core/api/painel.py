@@ -110,12 +110,14 @@ class AutomacaoReal:
     async def igut(self) -> dict[str, Any]:
         from playwright.async_api import async_playwright
 
+        from core.connectors.igut_records import igut_tab
+
         programa = self._programa()
         if not programa.cdp_ready():
             return {"aberto": False, "logado": False, "mensagem": "O Chrome do iGUT está fechado."}
         async with async_playwright() as pw:
             browser = await self._browser(pw)
-            page = next((p for p in browser.contexts[0].pages if "igut" in p.url), None)
+            page = igut_tab(browser.contexts[0].pages, self.settings.igut_web_url)
             if page is None:
                 return {"aberto": True, "logado": False, "mensagem": "O Chrome está aberto, mas sem o iGUT."}
             try:
@@ -943,8 +945,8 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
     async def remover(dados: Item, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
         if not painel.store.remover(dia_valido(dados.dia), dados.chave, quem["nome"]):
             raise HTTPException(409, "Este atendimento já foi feito ou não está na lista.")
-        painel.dia = dados.dia
-        painel.registrar(f"{quem['nome']} tirou um atendimento da lista.")
+        # Direto no registro do dia: mexer em painel.dia com a automação rodando faria a tela dizer que ela parou.
+        painel.store.log(dia_valido(dados.dia), f"{quem['nome']} tirou um atendimento da lista.")
         return {"ok": True}
 
     @rotas.post("/painel/api/lista/devolver")

@@ -174,6 +174,8 @@ def format_appointment(date_iso: str, time_hhmm: str) -> tuple[str, str]:
 class BennerWesConnector:
     """Automação do Benner WES / Saúde Caixa através do Portal AMHP."""
 
+    card_confirmed = ""  # a carteirinha com que o portal achou esta paciente (vazia se ele a achou pelo CPF ou pelo nome)
+
     def __init__(
         self,
         *,
@@ -862,6 +864,7 @@ class BennerWesConnector:
                     require_match=True,
                 )
                 beneficiario_found = True
+                self.card_confirmed = card_clean
             except BennerLookupError as exc:
                 logger.warning(
                     "Lookup BENEFICIÁRIO pela carteirinha '%s' não bateu com '%s' (%s). Tentando fallback pelo nome...",

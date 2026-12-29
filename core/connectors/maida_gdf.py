@@ -389,6 +389,8 @@ def _format_date_br(date_raw: str) -> str:
 class MaidaGdfConnector:
     """Conector Playwright determinístico para emissão de guias no portal INAS — GDF Saúde."""
 
+    card_confirmed = ""  # a carteirinha com que o portal achou esta paciente (vazia se ele a achou pelo CPF ou pelo nome)
+
     def __init__(
         self,
         *,
@@ -758,6 +760,7 @@ class MaidaGdfConnector:
 
             if form_opened:
                 logger.info("GDF Beneficiário selecionado pela busca por %s", label)
+                self.card_confirmed = card_digits if label == "carteirinha" else ""
                 return
 
         if other_name:

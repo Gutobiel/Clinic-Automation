@@ -46,7 +46,9 @@ from core.connectors.google_drive import GoogleDriveConnector
 from core.connectors.igut_api import IgutApiConnector
 from core.connectors.igut_order_pdf import PdfCheck, check_order_pdf, is_pdf, keep_downloads, newest_pdf
 from core.connectors.igut_orders import IgutOrderAssistant, OrderPreparationError, OrderSavedError, same_doctor
-from core.connectors.igut_records import IgutRecords, SavedOrder
+from core.connectors.card_photo import CardPhotoError, CardResult, card_from_files
+from core.connectors.igut_patient import save_card
+from core.connectors.igut_records import IgutRecords, SavedOrder, igut_tab
 from core.domain.medical_order_catalog import (
     CONFERIR,
     PREPARAR,
@@ -334,13 +336,37 @@ async def order_codes(page: Any, router: PortalRouter, plan: OrderPlan) -> list[
 
 async def insurance_card(page: Any, plan: OrderPlan) -> tuple[str, str]:
     """Carteirinha e validade que a recepção digitou no iGUT. Sem elas o pedido segue; a autorização é que cobra."""
-    if "PARTICULAR" in plan.appointment["insurance"]["name"].upper():
+    a = plan.appointment
+    if "PARTICULAR" in a["insurance"]["name"].upper():
         return "", ""
     try:
-        return await IgutRecords(page).card(plan)
+        card = await IgutRecords(page).card(plan)
     except (OrderPreparationError, PlaywrightError) as exc:
         print(f"  Não consegui ler a carteirinha no iGUT ({str(exc).splitlines()[0]}).")
         return "", ""
+    if card[0]:
+        return card
+    photo = await photo_card(page, plan)
+    return photo.numero, ""
+
+
+_fotos_lidas: dict[tuple[str, str], CardResult] = {}
+
+
+async def photo_card(page: Any, plan: OrderPlan) -> CardResult:
+    """A carteirinha pela foto dos arquivos da paciente, quando não há número digitado. Lida no próprio computador, uma vez por paciente."""
+    a = plan.appointment
+    rule = MedicalOrderCatalog.load(ROOT / "tenants" / AppSettings().tenant_slug / "medical_orders.json").card_rule(a["insurance"]["name"])
+    if not rule:
+        return CardResult(motivo="O programa ainda não sabe ler a carteirinha deste convênio pela foto.")
+    key = (str((a.get("patient") or {}).get("id") or a["appointment_id"]), a["insurance"]["name"])
+    if key not in _fotos_lidas:
+        try:
+            result = await card_from_files(IgutRecords(page), str(a["appointment_id"]), a["patient"]["name"], rule)
+        except (OrderPreparationError, PlaywrightError, CardPhotoError) as exc:
+            return CardResult(motivo=str(exc).splitlines()[0])  # sem guardar: na próxima vez tenta de novo
+        _fotos_lidas[key] = result
+    return _fotos_lidas[key]
 
 
 async def deliver_pdf(
@@ -502,8 +528,9 @@ async def fill_and_sign(page: Any, settings: AppSettings, unidade: str, plan: Or
 async def igut_page(browser: Any, settings: AppSettings, on_dialog: Callable[[Any], Any]) -> Any:
     context = browser.contexts[0]
     context.on("dialog", on_dialog)
-    page = next((p for p in context.pages if "igut" in p.url), None) or await context.new_page()
-    if "igut" not in page.url:
+    page = igut_tab(context.pages, settings.igut_web_url)
+    if page is None:
+        page = await context.new_page()
         try:
             await page.goto(settings.igut_web_url)
         except PlaywrightError:
@@ -746,6 +773,15 @@ async def authorize(
             if not team.get("numero"):
                 note(plan, "sem_pedido", "Não pedi a guia: o pedido médico ainda não está no Drive.")
                 continue
+        # A lista pode ser de antes de a recepção digitar a carteirinha: lê de novo; sem número, procura a foto.
+        from_photo = ""
+        if not str(a.get("card_number") or a.get("agenda_card_number") or "").strip():
+            typed = await insurance_card(page, plan)
+            if typed[0]:
+                a["agenda_card_number"], a["agenda_card_validity"] = typed
+                photo = _fotos_lidas.get((str((a.get("patient") or {}).get("id") or a["appointment_id"]), a["insurance"]["name"]))
+                from_photo = typed[0] if photo and photo.numero == typed[0] else ""
+                print(f"  Carteirinha {'lida na foto dos arquivos' if from_photo else 'digitada no iGUT'}: final {typed[0][-4:]}.")
         appt, qty = a, {}
         route = orch._route(a) if plan.decisao == PREPARAR and not plan.guia else None
         if route and a.get("pacote_mensal"):  # terapia do mês: os códigos do pacote; a quantidade, o conector acerta pelas sessões
@@ -811,7 +847,8 @@ async def authorize(
                     if known["numero"] and not late and job.portal_key == "gdf_saude":
                         # Guia que a equipe já pediu: confere no portal se é desta paciente e deste procedimento e guarda no Drive.
                         # Não pede outra e não lança de novo no iGUT, que já tem a guia.
-                        orch.store.update_job(job.id, metadata_patch={"existing_authorization": known["numero"], "guia_da_equipe": True})
+                        orch.store.update_job(job.id, metadata_patch={"existing_authorization": known["numero"], "guia_da_equipe": True},
+                                              procedure_codes=plan.codigos if plan.codigos and not job.procedure_codes else None)
                         [made] = await orch.process_jobs([job.id], headless_override=not visible, skip_igut_close=True)
                         if made["status"] in finished:
                             note(plan, "ja_tem_guia", f"Guia da equipe nº {known['numero']} conferida no GDF e guardada no Drive. Não pedi outra.", known["numero"])
@@ -841,6 +878,14 @@ async def authorize(
                 note(plan, "autorizada", f"GUIA AUTORIZADA: {number} | senha {made['auth_password'] or '-'} | validade {made['validity_date'] or '-'}", guide)
                 for item in pending or ["Tudo guardado: PDF no Drive e guia lançada no iGUT."]:
                     print(f"    {item}")
+                if from_photo and (made.get("metadata") or {}).get("carteirinha_confirmada") == from_photo:
+                    if orch.order_catalog and (orch.order_catalog.data.get("carteirinhas") or {}).get("gravar_no_cadastro"):
+                        saved, why_card = await save_card(page, str(a["patient"].get("id") or ""), a["insurance"]["name"], from_photo)
+                    else:
+                        saved, why_card = False, f"O convênio reconheceu a carteirinha da foto (final {from_photo[-4:]}). Digite o número no cadastro da paciente."
+                    print(f"    {why_card}")
+                    if not saved:
+                        pending = [*pending, why_card]
                 if pending:
                     results[plan.chave]["pendencias"] = " ".join(pending)
             elif made["status"] == GuideJobStatus.IN_ANALYSIS:
@@ -954,7 +999,9 @@ async def simulate(
                 todo.append(f"pede a guia {', '.join(route.procedure_codes) or 'da consulta'}, sem pedido médico")
             card = await records.card(plan)
             if not card[0]:
-                todo.append("FALTA a carteirinha no agendamento e no cadastro")
+                photo = await photo_card(page, plan)
+                todo.append(f"usa a carteirinha lida na foto dos arquivos (final {photo.numero[-4:]}) e, com a guia autorizada, grava no cadastro"
+                            if photo.numero else f"FALTA a carteirinha no agendamento e no cadastro. {photo.motivo}")
             # O Saúde Caixa e o Benner Conecta abrem pelo portal da AMHP, com o login dela.
             login = orch._portal_credentials(route.portal_key)["username"] or (
                 route.portal_key in ("saude_caixa", "benner_conecta_amhp") and orch._portal_credentials("amhp")["username"]
@@ -1020,7 +1067,7 @@ async def learned_codes(settings: AppSettings, plans: list[OrderPlan]) -> None:
     router = PortalRouter(load_tenant_pack(settings.tenant_slug))
     async with async_playwright() as pw:
         browser = await pw.chromium.connect_over_cdp(f"http://localhost:{DEBUG_PORT}")
-        page = next((p for p in browser.contexts[0].pages if "igut" in p.url and "login" not in p.url), None)
+        page = igut_tab([p for p in browser.contexts[0].pages if "login" not in p.url], AppSettings.load().igut_web_url)
         if page is None:
             return
         for plan in todo:
@@ -1110,7 +1157,7 @@ async def read_codes(catalog: MedicalOrderCatalog, appts: list[dict[str, Any]]) 
         return
     async with async_playwright() as pw:
         browser = await pw.chromium.connect_over_cdp(f"http://localhost:{DEBUG_PORT}")
-        page = next((p for p in browser.contexts[0].pages if "igut" in p.url and "login" not in p.url), None)
+        page = igut_tab([p for p in browser.contexts[0].pages if "login" not in p.url], AppSettings.load().igut_web_url)
         if page is None:
             return
         for appt in appts:

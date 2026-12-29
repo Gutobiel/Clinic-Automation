@@ -102,6 +102,20 @@ class SavedOrder:
         return f"{self.tipo}/{self.numero}"
 
 
+def igut_tab(pages: list[Any], base_url: str) -> Any | None:
+    """A aba do iGUT. Não a "primeira com igut no endereço": a réplica dos testes ou um arquivo dele abertos ao lado enganam."""
+    home = base_url.split("?")[0].rstrip("/")
+    exact = [p for p in pages if p.url.split("#")[0].split("?")[0].rstrip("/") == home]
+    others = [p for p in pages if p.url.startswith(home + "/") and not re.search(r"\.(txt|pdf|png|jpe?g)$", p.url.split("?")[0], re.I)]
+    return next(iter(exact + others), None)
+
+
+_FILES = """html => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('tr')].map(r => {
+    const link = r.querySelector('a[href*="/integracaos/s3/arquivo"]');
+    return link && [r.textContent.replace(/\\s+/g, ' ').trim(), link.getAttribute('href')];
+}).filter(Boolean)"""
+
+
 class IgutRecords:
     def __init__(self, page: Any) -> None:
         self.page = page
@@ -191,6 +205,17 @@ class IgutRecords:
             raise OrderPreparationError("O agendamento no iGUT é de outra pessoa. Não usei a carteirinha.")
         source = slot if slot.get("numerocarteiraconvenio") else person
         return tuple(str(source.get(k) or "").strip() for k in ("numerocarteiraconvenio", "datavalidade"))
+
+    async def files(self, appointment_id: str) -> list[tuple[str, str]]:
+        """Nome e endereço de cada arquivo da paciente ("Arquivos e Imagens"), na ordem do iGUT."""
+        _, html = await self._get(f"/consultas/dadosconsulta/{appointment_id}/PRONTUARIOPDF", "os arquivos da paciente")
+        return [tuple(f) for f in await self.page.evaluate(_FILES, html)]
+
+    async def file(self, url: str) -> str:
+        """O conteúdo de um arquivo da paciente, em base64."""
+        if not url.startswith("/integracaos/s3/arquivo"):
+            raise OrderPreparationError("Endereço de arquivo estranho no iGUT.")
+        return (await self._get(url, "o arquivo da paciente", kind="bytes"))[1]
 
     async def guide(self, appointment_id: str) -> dict[str, str]:
         """O que já está em "Códigos e Guia" do atendimento: numero, senha, autorizada_em e validade. O que falta vem vazio."""

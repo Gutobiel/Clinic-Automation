@@ -1949,7 +1949,7 @@ async def test_sem_internet_avisa_e_segue(settings, respostas, capsys) -> None:
     async def offline(url: str) -> None:
         raise PlaywrightError("net::ERR_INTERNET_DISCONNECTED")
 
-    context = SimpleNamespace(pages=[SimpleNamespace(url="https://igut", goto=offline)], on=lambda *_: None)
+    context = SimpleNamespace(pages=[SimpleNamespace(url=settings.igut_web_url, goto=offline)], on=lambda *_: None)
     respostas.update({"Entre no iGUT": "", "Digite T": ""})
     await programa.run_orders(SimpleNamespace(contexts=[context]), settings, "Asa Norte", [CAT.plan(appt("Triagem"))])
     assert "PAREI: o iGUT não respondeu" in capsys.readouterr().out and programa.load_done() == {}
@@ -2503,3 +2503,60 @@ async def test_codigo_pela_regra_so_se_a_equipe_nao_lancou_e_o_convenio_aceita(l
     assert plan.decisao == PREPARAR and plan.codigos == []
     await programa.fill_codes(Registros(linhas, aceitos), CAT, {}, ROUTER, plan)
     assert plan.codigos == esperado
+
+
+@pytest.mark.parametrize(("tipo", "especialidade", "codigos"), [
+    ("TRIAGEM", "Ginecologista", ("41401514",)),  # a guia da triagem é conferida pelo código da triagem
+    ("Consulta 30 MIN", "Nutricionista", ()),  # sem saber o código, confere só a paciente: nunca o 10101012
+])
+async def test_guia_da_equipe_e_conferida_pelo_codigo_do_atendimento(tela, drive, settings, monkeypatch, igut, tipo, especialidade, codigos) -> None:
+    """Caso real (29/12/2026): guias de triagem da equipe viravam "é de outro procedimento (não tem 10101012)"."""
+    drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    fake = FakeGdf()
+    fake.answer = {"status": "NEEDS_PERSON", "guide_number": "555", "denial_reason": "?"}
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    [plan] = EM_USO.orders(horario(tipo, conv="GDF Saúde", esp=especialidade))
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultadataautorizacao": f"{HOJE:%d/%m/%Y}"}
+    await programa.authorize(browser, settings, "Asa Norte", [plan])
+    [(nome, numero, chamada)] = fake.calls
+    assert (nome, numero, tuple(chamada["codes"])) == ("acompanha", "555", codigos)
+
+
+@pytest.mark.parametrize(("confirmada", "ligada", "gravou"), [("12345678901234", True, True), ("", True, False), ("12345678901234", False, False)])
+async def test_carteirinha_da_foto_vai_na_guia_e_so_depois_no_cadastro(tela, drive, settings, monkeypatch, igut, capsys, confirmada, ligada, gravou) -> None:
+    """Sem número digitado, usa o da foto. No cadastro, só entra o que o portal reconheceu (e não a paciente achada pelo CPF)."""
+    drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    fake = FakeGdf()
+    fake.card_confirmed = confirmada
+    fake.answer = {"status": "AUTHORIZED", "guide_number": "13200001", "auth_password": "901"}
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    cadastro: list[tuple] = []
+
+    async def foto(_registros, atendimento, paciente, regra):
+        assert atendimento == "777" and regra["tamanhos"] == [9, 14]
+        return programa.CardResult(numero="12345678901234")
+
+    async def grava(_page, paciente, convenio, numero):
+        cadastro.append((convenio, numero))
+        return True, "Carteirinha gravada no cadastro."
+
+    monkeypatch.setattr(programa, "_fotos_lidas", {})
+    criar = maestro.MedicalOrderCatalog.__init__
+    monkeypatch.setattr(maestro.MedicalOrderCatalog, "__init__", lambda eu, dados: criar(
+        eu, {**dados, "carteirinhas": {**dados.get("carteirinhas", {}), "gravar_no_cadastro": ligada}}))
+    monkeypatch.setattr(programa, "card_from_files", foto)
+    monkeypatch.setattr(programa, "save_card", grava)
+    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv="GDF Saúde", esp="Ginecologista"))
+    plan.appointment.update(card_number="", agenda_card_number="")
+    igut.slots["777"] = {"Consulta": {}, "Paciente": {"id": 2, "numerocarteiraconvenio": ""}}  # é dela, e sem número digitado
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    result = (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]
+    assert result["guia"] == "13200001", result
+    [(nome, _, chamada)] = fake.calls
+    assert (nome, chamada["card_number"]) == ("consulta", "12345678901234")
+    assert cadastro == ([("GDF Saúde", "12345678901234")] if gravou else [])
+    assert "lida na foto dos arquivos: final 1234" in capsys.readouterr().out
+    assert ("Digite o número no cadastro" in result.get("pendencias", "")) is bool(confirmada and not ligada)

@@ -330,6 +330,11 @@ class MedicalOrderCatalog:
         found = {t for key, t in names.items() if not key.startswith("_") and re.search(rf"\b{re.escape(normalize_text(key))}\b", who)}
         return found.pop() if len(found) == 1 else ""
 
+    def card_rule(self, insurance: str) -> dict[str, Any]:
+        """Como é a carteirinha do convênio, para ler o número na foto. Vazio quando o programa ainda não a conhece."""
+        who = normalize_text(insurance)
+        return next((r for key, r in (self.data.get("carteirinhas") or {}).items() if not key.startswith("_") and key in who), {})
+
     def no_guide(self, appt: dict[str, Any]) -> str:
         """Por que este atendimento não pede guia nenhuma (laboratório, particular, o que a clínica não faz). Vazio = pede.
 

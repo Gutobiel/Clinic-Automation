@@ -99,6 +99,12 @@
     "PROASA": "PROASA", "CARE PLUS": "CARE PLUS", "AMIL": "AMIL", "PLENUM": "PLENUM", "CBMDF": "CBMDF", "EVIDA": "LUMINAR SAUDE (EVIDA)", "BRB": "BRB (SAUDE BRB)",
     "SERPRO": "SERPRO", "CODEVASF": "CASEC (CODEVASF)", "CONAB": "CONAB", "CAMED": "CAMED", "AFFEGO": "AFFEGO", "PF SAUDE": "PF SAUDE (POLICIA FEDERAL)", "CAMARA DOS DEPUTADOS": "PRO-SAUDE (CAMARA DOS DEPUTADOS)"
   },
+  "carteirinhas": {
+    "_": "Para ler o número na foto dos arquivos do iGUT (core/connectors/card_photo.py). marcas: a foto tem uma palavra de cada grupo. tamanhos: dígitos do número. codigo_igual: a carteirinha repete os primeiros dígitos no 'Código beneficiário'. Medido em 33 pacientes com número digitado (29/12/2026): 26 iguais, 7 para uma pessoa, nenhum errado. gravar_no_cadastro: só ligar depois de testar no cadastro de teste do iGUT; desligado, o painel avisa para digitar.",
+    "gravar_no_cadastro": false,
+    "GDF": {"marcas": [["INAS", "GDF"], ["SEGMENTA", "INICIO", "VALIDADE"]], "tamanhos": [9, 14]},
+    "SAUDE CAIXA": {"marcas": [["CAIXA"], ["CARTAO", "BENEFICIARIO"]], "tamanhos": [16], "codigo_igual": 12}
+  },
   "agendas_sem_guia": {"LABORATORIO": "Laboratório: o programa não pede guia. Os exames têm códigos próprios, e a equipe cuida."},
   "pular": [
     {"termos": ["PEZINHO"], "sem_guia": true, "motivo": "Teste do pezinho é só particular."},

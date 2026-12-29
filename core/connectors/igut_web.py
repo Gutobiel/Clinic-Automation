@@ -35,7 +35,7 @@ from typing import Any
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from core.connectors.igut_records import IgutRecords
+from core.connectors.igut_records import IgutRecords, igut_tab
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +158,7 @@ class IgutWebScraper:
             self._browser = await self._pw.chromium.connect_over_cdp(cdp_url)
             self._context = self._browser.contexts[0] if self._browser.contexts else await self._browser.new_context()
             pages = self._context.pages
-            self._page = next((p for p in pages if "igutclinicas" in p.url), pages[0] if pages else await self._context.new_page())
+            self._page = igut_tab(pages, self.base_url) or await self._context.new_page()
         elif self.storage_state_path and Path(self.storage_state_path).exists():
             logger.info("iGUT: reutilizando storage_state de %s", self.storage_state_path)
             ua_file = Path(self.storage_state_path).with_suffix(".ua.txt")

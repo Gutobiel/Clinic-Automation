@@ -1,0 +1,166 @@
+"""O número da carteirinha do convênio, lido da foto que está nos arquivos da paciente no iGUT.
+
+A leitura é feita pelo leitor de texto do próprio Windows (scripts/ler_foto_windows.ps1): a foto nunca sai do computador.
+Nos arquivos há RG, CNH, OAB, guia e carteirinha de outro convênio ou do titular. Um número só vale quando:
+- a foto traz a marca do convênio do atendimento;
+- o número está sozinho numa linha, com o tamanho das carteirinhas daquele convênio;
+- logo abaixo dele vem o nome DESTA paciente (e não o do titular, que também aparece na do Saúde Caixa);
+- pelo menos três das cinco leituras da foto, em tamanhos diferentes, dão os mesmos dígitos, e nenhuma dá outros;
+- no Saúde Caixa, os 12 primeiros dígitos são os do "Código beneficiário", impresso na mesma carteirinha.
+Duas fotos com números diferentes: quem decide é uma pessoa.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import re
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+
+from core.domain.medical_order_catalog import normalize_text
+
+LEITOR = Path(__file__).resolve().parents[2] / "scripts" / "ler_foto_windows.ps1"
+IGUAIS = 3  # leituras da mesma foto, das cinco, que têm de dar o mesmo número
+_ROTULO = re.compile(r"^(BENEFICIARI|DEPENDENTE|TITULAR|NOME|USUARI)")
+_FIM = re.compile(r"\b(INICIO|VALID|NASC|SEGMENT|CONTRATO|EMISSAO|ADESAO)")
+
+
+class CardPhotoError(RuntimeError):
+    """Não deu para ler as fotos neste computador."""
+
+
+@dataclass
+class CardResult:
+    numero: str = ""
+    motivo: str = ""  # por que não há número, para uma pessoa
+    achados: list[str] = field(default_factory=list)
+
+
+def _number(line: str) -> str:
+    """Os dígitos de uma linha que é só um número ("0123456789 0123-00"). O "O" no lugar do zero é erro comum da leitura."""
+    text = normalize_text(line).strip(" .:-•*|")
+    if not re.fullmatch(r"[\dO][\dO .\-/]*[\dO]", text) or re.fullmatch(r"\d{2}\s*/\s*\d{2}\s*/\s*\d{4}", text) or sum(c.isdigit() for c in text) < 8:
+        return ""
+    return re.sub(r"\D", "", text.replace("O", "0"))
+
+
+def _same_name(text: str, patient: str) -> bool:
+    """O mesmo nome, com no máximo uma palavra mal lida. O primeiro nome tem de estar certo: irmãs têm o resto igual."""
+    def like(a: str, b: str) -> float:
+        return SequenceMatcher(None, a, b).ratio()
+
+    read, want = re.findall(r"[A-Z]{2,}", normalize_text(text)), re.findall(r"[A-Z]{2,}", normalize_text(patient))
+    if len(want) < 2 or not read or like("".join(read), "".join(want)) < 0.85 or like(read[0], want[0]) < 0.85:
+        return False
+    worst = sorted(max(like(w, r) for r in read) for w in want)
+    return worst[0] >= 0.6 and worst[1] >= 0.75
+
+
+def _name_below(lines: list[str], at: int, patient: str) -> bool:
+    """O nome da paciente vem logo depois do número (pode ocupar duas linhas), antes das datas e dos outros nomes."""
+    below: list[str] = []
+    for line in lines[at + 1:at + 5]:
+        text = normalize_text(line).strip()
+        if _FIM.search(text):
+            break
+        if _ROTULO.match(text) and not below:
+            continue
+        if _ROTULO.match(text) or re.search(r"\d", text):
+            break
+        below.append(text)
+    return any(_same_name(" ".join(below[:n]), patient) for n in range(1, len(below) + 1))
+
+
+def card_in(lines: list[str], patient: str, rule: dict[str, Any]) -> tuple[set[str], str]:
+    """Nesta leitura: os números com o tamanho de carteirinha do convênio e, deles, o que está acima do nome da paciente."""
+    whole = normalize_text(" ".join(lines))
+    if not all(any(mark in whole for mark in group) for group in rule["marcas"]):
+        return set(), ""
+    numbers = [(n, i) for i, line in enumerate(lines) if (n := _number(line))]
+    cards = [(n, i) for n, i in numbers if len(n) in rule["tamanhos"]]
+    prefix = int(rule.get("codigo_igual") or 0)
+    if prefix:  # o cartão e o código do beneficiário, impressos na mesma carteirinha, têm de concordar
+        codes = {n for n, _ in numbers if len(n) == prefix}
+        cards = [(n, i) for n, i in cards if not codes or n[:prefix] in codes]
+    named = {n for n, i in cards if _name_below(lines, i, patient)}
+    return {n for n, _ in cards}, next(iter(named)) if len(named) == 1 else ""
+
+
+def decide(readings: list[dict[str, Any]], patient: str, rule: dict[str, Any]) -> CardResult:
+    """Junta as leituras de todas as fotos da paciente."""
+    photos: dict[str, list[tuple[int, set[str], str]]] = {}
+    for r in readings:
+        cards, named = card_in([str(x) for x in r.get("linhas") or []], patient, rule)
+        if cards:
+            photos.setdefault(r["arquivo"], []).append((int(r["tamanho"]), cards, named))
+    sure, doubt = set(), set()
+    for reads in photos.values():
+        named = {n for _, _, n in reads if n}
+        if len(named) == 1 and len({size for size, cards, _ in reads if named & cards}) >= IGUAIS:
+            sure |= named
+        else:
+            doubt |= named or {n for _, cards, _ in reads for n in cards}
+    if len(sure) == 1:
+        return CardResult(numero=next(iter(sure)), achados=sorted(sure))
+    if len(sure) > 1:
+        ends = ", ".join(f"final {n[-4:]}" for n in sorted(sure))
+        return CardResult(motivo=f"Há fotos de carteirinhas diferentes nos arquivos da paciente ({ends}). Uma pessoa escolhe qual vale.", achados=sorted(sure))
+    if doubt:
+        return CardResult(motivo="Achei a foto da carteirinha, mas não deu para confirmar o número ou o nome. Confira e digite no cadastro.", achados=sorted(doubt))
+    return CardResult(motivo="Não achei nos arquivos uma foto legível da carteirinha deste convênio com o nome da paciente.")
+
+
+async def read_photos(paths: list[Path], marks: str = ".", *, seconds: float = 90) -> list[dict[str, Any]]:
+    """O texto das fotos que têm `marks` (regex), em qualquer posição, em cinco tamanhos. As outras fotos nem voltam."""
+    if sys.platform != "win32":
+        raise CardPhotoError("A leitura da foto usa o leitor do Windows.")
+    if not paths:
+        return []
+    with tempfile.TemporaryDirectory(prefix="carteirinha-") as folder:
+        listing = Path(folder) / "fotos.txt"
+        listing.write_text("\n".join(str(p.resolve()) for p in paths), encoding="utf-8")
+        process = await asyncio.create_subprocess_exec(
+            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(LEITOR), "-Lista", str(listing), "-Marcas", marks,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(process.communicate(), seconds)
+        except TimeoutError as exc:
+            process.kill()
+            raise CardPhotoError("O leitor de fotos do Windows demorou demais.") from exc
+    if process.returncode:
+        why = "não tem o leitor de texto instalado (Configurações > Hora e idioma > Idioma)" if b"SEM_LEITOR" in err else "não conseguiu ler as fotos"
+        raise CardPhotoError(f"O Windows deste computador {why}.")
+    return [json.loads(line) for line in out.decode("utf-8", "replace").splitlines() if line.startswith("{")]
+
+
+_MAX_FOTOS = 8
+_MAX_BYTES = 12_000_000
+_FOTO = {b"\xff\xd8\xff": ".jpg", b"\x89PNG": ".png", b"RIFF": ".webp", b"BM": ".bmp"}
+_CARTEIRINHA = re.compile(r"\bCART", re.I)
+
+
+async def card_from_files(records: Any, appointment_id: str, patient: str, rule: dict[str, Any]) -> CardResult:
+    """Procura a carteirinha nas fotos dos arquivos da paciente: primeiro as que têm "carteirinha" no nome, depois as mais novas."""
+    files = await records.files(appointment_id)
+    files.sort(key=lambda f: not _CARTEIRINHA.search(f[0]))  # a ordem do iGUT, da mais nova para a mais velha, se mantém
+    with tempfile.TemporaryDirectory(prefix="carteirinha-") as folder:
+        paths: list[Path] = []
+        for name, url in files[: 3 * _MAX_FOTOS]:
+            if len(paths) == _MAX_FOTOS:
+                break
+            if re.search(r"\.pdf\b", f"{name} {url}", re.I):
+                continue
+            raw = base64.b64decode(await records.file(url))
+            ext = next((e for magic, e in _FOTO.items() if raw.startswith(magic)), "")
+            if ext and len(raw) <= _MAX_BYTES:
+                paths.append(Path(folder) / f"foto{len(paths)}{ext}")
+                paths[-1].write_bytes(raw)
+        readings = await read_photos(paths, "|".join(rule["marcas"][0]))
+    return decide(readings, patient, rule)
+
