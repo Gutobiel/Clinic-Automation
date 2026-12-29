@@ -89,6 +89,29 @@ As regras ficam em `tenants/nova-gesta/medical_orders.json`.
 - Código que o catálogo não sabe ler (ex.: colposcopia 41301544, Doppler que sobra, 40901211 com quantidade 1): uma pessoa, e a mensagem diz qual código.
 - Antes de mandar um caso para uma pessoa, a conferência olha Códigos e Guia: **se a equipe já lançou a guia, aparece "Autorizada (equipe)"**, e não "Para uma pessoa".
 
+### Onde o programa acha o código, quando a equipe não lançou
+
+Na ordem (o que a equipe lança em Códigos e Guia sempre vale mais):
+
+1. **Códigos e Guia** do atendimento.
+2. **Códigos aprendidos** com as guias da equipe (`scripts/aprender_codigos.py`, `data/codigos_aprendidos.json`).
+3. **Código da regra** (`tuss` no catálogo), que pode ser diferente por convênio, como a equipe faz em cada um. Exemplos: endovaginal do 1º trimestre 40901300 no GDF e 40901297 no Saúde Caixa; nutrição com 4 códigos no GDF e 3 no Saúde Caixa.
+
+O código só vale se o convênio aceita. Isso quer dizer: estar nas listas da clínica na janela **Códigos** do iGUT ("Códigos para Atendimento" e "-TIPO-") **ou** na tabela completa do convênio (o botão Buscar dessa janela). No Saúde Caixa, as ecografias só estão na tabela completa, e as terapias só nas listas.
+
+O COMBO lançado com quantidade 1 (como no Saúde Caixa) é reconhecido pelo conjunto inteiro de códigos (`conjuntos` no catálogo).
+
+### Terapias do mês (GDF e Saúde Caixa)
+
+Cada pacote tem o seu convênio e o seu código (`pacotes_mensais` no catálogo):
+
+| Convênio | Terapia | Guia do mês |
+| :--- | :--- | :--- |
+| GDF | Fisioterapia | Códigos da última guia da paciente no GDF; quantidade = sessões do mês; tipo "03 - Outras Terapias"; CID R10.2 |
+| Saúde Caixa | Psicologia | 50000470 (sessão de psicoterapia); quantidade = sessões do mês; tipo "Outras Terapias" (como nas guias da equipe, out a dez/2026) |
+
+Se o portal já tem a guia do mês, o programa só a acompanha. Fono e fisioterapia no Saúde Caixa ainda ficam com uma pessoa: as perguntas estão na aba Perguntas.
+
 ### Fisioterapia no GDF: uma guia por mês
 
 Como a equipe sempre fez (histórico do GDF, set a dez/2026): **uma guia por paciente por mês**, com todas as sessões do mês como quantidade (`pacote_mensal` no catálogo).

@@ -17,24 +17,43 @@
   ],
   "unidade_padrao": "Asa Norte",
   "medico": "MARCONDES CARNEIRO LEITE JUNIOR",
-  "_tuss": "tuss (nas regras): o código da guia quando 'Códigos e Guia' não tem o código do exame e não há regra aprendida. Só códigos que a equipe usou nas guias do GDF para o mesmo exame (histórico do portal, set a dez/2026; nutrição: 7 de 7 guias com 50000560 + antropometria + bioimpedância) e que o convênio aceita (lista 'Códigos para Atendimento' do iGUT). O código que a equipe lança em Códigos e Guia sempre vale mais.",
+  "_tuss": "Endovaginal do 1º trimestre: 40901300, o código que a equipe usou na única guia desse exame no GDF (14/10/2026) e o único do tipo na lista do GDF; a pergunta à equipe continua. tuss (nas regras): o código da guia quando 'Códigos e Guia' não tem o código do exame e não há regra aprendida. Só códigos que a equipe usou nas guias do GDF para o mesmo exame (histórico do portal, set a dez/2026; nutrição: 7 de 7 guias com 50000560 + antropometria + bioimpedância) e que o convênio aceita (lista 'Códigos para Atendimento' do iGUT). O código que a equipe lança em Códigos e Guia sempre vale mais.",
   "pelo_codigo": {
     "_": "Marcações de nome genérico: o que é feito está no código lançado em Códigos, no iGUT. Só vale se for exatamente este código (visto em 46 de 46 coletas autorizadas).",
     "_tipos": "O tipo inteiro, sem a duração (30 min). Um tipo que diz o exame ('Procedimento - Implante...') não entra. ECOGRAFIA AMBULATORIAL só quando não há tipo secundário (que diz o exame).",
     "tipos": ["PROCEDIMENTO", "PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO", "ECOGRAFIA AMBULATORIAL"],
     "_codigos": "Só códigos cujo nome na tabela TUSS diz um exame só, sem dúvida (nomes vistos em Códigos e Guia, no iGUT, em 28/12/2026). 40901203 é 'Órgãos superficiais (tireóide...)'; 40901211 é 'Estruturas superficiais (cervical ou axila...)': com quantidade 2, as duas axilas, como em todos os COMBOs do GDF. 'x2' quer dizer quantidade 2. Obstétricas (28/12/2026): 40901246 'Obstétrica com Doppler colorido', 40901238 'Obstétrica', 40901254 'Obstétrica com translucência nucal'. A morfológica (40901262) não diz o trimestre: fica de fora. Código fora daqui, ou Doppler que sobra: uma pessoa confere.",
     "codigos": {"41301099": "COLETA DE PREVENTIVO", "40901300": "TRANSVAGINAL", "40901122": "ABDOME TOTAL", "40901114": "ECOGRAFIA MAMARIA", "40901211x2": "ECOGRAFIA AXILAR BILATERAL",
-                "40901246": "OBSTETRICA DOPPLER", "40901238": "ECOGRAFIA OBSTETRICA SIMPLES", "40901254": "TRANSLUCENCIA NUCAL"},
+                "40901246": "OBSTETRICA DOPPLER", "40901238": "ECOGRAFIA OBSTETRICA SIMPLES", "40901254": "TRANSLUCENCIA NUCAL", "40901084": "ECOCARDIOGRAMA FETAL"},
+    "_conjuntos": "Quando a leitura código a código não fecha (no Saúde Caixa a equipe lança o COMBO com quantidade 1 nas axilas e no Doppler), o conjunto exato de códigos do COMBO, como a equipe monta, diz que é o COMBO. Vale só o conjunto inteiro, sem código a mais ou a menos. As quantidades da guia continuam as de Códigos e Guia.",
+    "conjuntos": {
+      "40901114+40901122+40901203+40901211+40901300+40901386": "COMBO",
+      "40901114+40901203+40901211+40901300+40901386": "COMBO SEM ABDOME",
+      "40901114+40901122+40901203+40901211+40901300+40901360+40901386": "COMBO COM CAROTIDAS"
+    },
     "_pares": "Cada Doppler (40901386) vai com um exame: um com a transvaginal, outro com a tireoide. Quantidade 2 de Doppler cobre os dois.",
     "pares": {"40901300+40901386": "TRANSVAGINAL DOPPLER", "40901203+40901386": "ECOGRAFIA TIREOIDE DOPPLER"}
   },
-  "pacote_mensal": {
-    "_": "Fisioterapia no GDF: a equipe pede UMA guia por mês para cada paciente, com todas as sessões do mês como quantidade (visto no histórico do GDF de set a dez/2026: 50000179 sessão + 20203020 eletroestimulação + 20103131 biofeedback, às vezes 40104010 dinamometria, de 3 a 5). A guia vai com a primeira sessão do mês; os códigos são copiados da última guia de fisioterapia da paciente no GDF. Sem guia anterior, a equipe decide. Lucas, 28/12/2026.",
-    "regras": ["fisioterapia"],
-    "convenios": ["GDF"],
-    "codigo_da_sessao": "50000179",
-    "codigos": ["50000179", "20203020", "20103131"]
-  },
+  "pacotes_mensais": [
+    {
+      "_": "Fisioterapia no GDF: a equipe pede UMA guia por mês para cada paciente, com todas as sessões do mês como quantidade (visto no histórico do GDF de set a dez/2026: 50000179 sessão + 20203020 eletroestimulação + 20103131 biofeedback, às vezes 40104010 dinamometria, de 3 a 5). A guia vai com a primeira sessão do mês; os códigos são copiados da última guia de fisioterapia da paciente no GDF. Sem guia anterior, a equipe decide. Lucas, 28/12/2026.",
+      "nome": "Fisioterapia",
+      "regras": ["fisioterapia"],
+      "convenios": ["GDF"],
+      "codigo_da_sessao": "50000179",
+      "codigos": ["50000179", "20203020", "20103131"],
+      "copiar_da_ultima": true
+    },
+    {
+      "_": "Psicologia no Saúde Caixa: a equipe pede uma guia por mês com 50000470 (sessão de psicoterapia individual) e as sessões do mês como quantidade (no portal: 16/10 x5, 03/11 x4, 05/11 x4, 11/12 x4). O código está na lista 'Códigos para Atendimento' do Saúde Caixa no iGUT. Lido em 29/12/2026.",
+      "nome": "Psicologia",
+      "regras": ["psicologia"],
+      "convenios": ["SAUDE CAIXA", "CAIXA"],
+      "codigo_da_sessao": "50000470",
+      "codigos": ["50000470"],
+      "copiar_da_ultima": false
+    }
+  ],
   "triagem_junto": {
     "_": "Regra da equipe (27/12/2026): triagem sozinha é R06.0; junto com transvaginal + doppler da mesma paciente no mesmo dia, o CID da triagem é o do exame, Z01.4.",
     "cid": "Z01.4",
@@ -112,10 +131,10 @@
     {"id": "obstetrica_simples_transvaginal", "tuss": ["40901238", "40901300"], "junta": ["obstetrica_simples", "transvaginal"], "termos": ["OBSTETRICA", "TRANSVAGINAL"], "aceita": ["ECOGRAFIA", "SIMPLES"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA SIMPLES + TRANSVAGINAL", "marcar": "TODOS", "lista_tem": "ECOGRAFIA OBSTÉTRICA SIMPLES", "cid": "Z34"},
     {"id": "morfologica_1", "termos": ["MORFOLOG", "TRI1"], "aceita": ["ECOGRAFIA", "FETAL"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": "TODOS", "lista_tem": "OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL", "cid": "Z34", "aviso": "O sistema marca todos os exames da morfológica do I trimestre, como no vídeo. Confira se a paciente vai fazer todos."},
     {"id": "morfologica_2", "termos": ["MORFOLOG", "TRI2"], "aceita": ["ECOGRAFIA", "FETAL"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO II TRIMESTRE", "marcar": ["ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE"], "cid": "Z34"},
-    {"id": "translucencia", "termos": ["TRANSLUCENCIA"], "aceita": ["ECOGRAFIA", "OBSTETRICA", "NUCAL", "TRI1"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": ["OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL"], "cid": "Z34"},
-    {"id": "ecocardiograma_fetal", "termos": ["ECOCARDIO", "FETAL"], "aceita": ["MAPEAMENTO", "FLUXO", "CORES"], "grupo": "Ecografia", "subgrupo": "ECOCARDIOGRAMA FETAL", "marcar": ["ECOCARDIOGRAMA FETAL"], "cid": "Z34"},
+    {"id": "translucencia", "tuss": ["40901254"], "termos": ["TRANSLUCENCIA"], "aceita": ["ECOGRAFIA", "OBSTETRICA", "NUCAL", "TRI1"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": ["OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL"], "cid": "Z34"},
+    {"id": "ecocardiograma_fetal", "tuss": ["40901084"], "termos": ["ECOCARDIO", "FETAL"], "aceita": ["MAPEAMENTO", "FLUXO", "CORES"], "grupo": "Ecografia", "subgrupo": "ECOCARDIOGRAMA FETAL", "marcar": ["ECOCARDIOGRAMA FETAL"], "cid": "Z34"},
     {"id": "obstetrica_doppler", "tuss": ["40901246"], "termos": ["OBSTETRICA", "DOPPLER"], "aceita": ["ECOGRAFIA", "FLUXOMETRIA", "COLORIDO", "CONVENC"], "grupo": "Ecografia", "subgrupo": "OBSTÉTRICA COM DOPPLERFLUXOMETRIA", "marcar": ["ECOGRAFIA OBSTÉTRICA COM DOPPLERFLUXOMETRIA"], "cid": "Z34"},
-    {"id": "endovaginal", "termos": ["ENDOVAGINAL"], "aceita": ["ECOGRAFIA", "OBSTETRICA", "TRI1"], "grupo": "Ecografia", "subgrupo": "ENDOVAGINAL", "marcar": ["ECOGRAFIA OBSTÉTRICA DO I TRIMESTRE - ENDOVAGINAL"], "cid": "Z34"},
+    {"id": "endovaginal", "tuss": {"GDF": ["40901300"], "SAUDE CAIXA": ["40901297"], "_": "Como a equipe: GDF 40901300 (guia de 14/10/2026), Saúde Caixa 40901297 'US - Obstétrica 1º trimestre (endovaginal)' (guia de 14/12/2026)."}, "termos": ["ENDOVAGINAL"], "aceita": ["ECOGRAFIA", "OBSTETRICA", "TRI1"], "grupo": "Ecografia", "subgrupo": "ENDOVAGINAL", "marcar": ["ECOGRAFIA OBSTÉTRICA DO I TRIMESTRE - ENDOVAGINAL"], "cid": "Z34"},
     {"id": "combo_carotidas", "termos": ["COMBO", "CAROTIDA"], "aceita": ["ECOGRAFIA", "GINECO", "OUTROS"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": "TODOS", "lista_tem": "ECOGRAFIA DE ARTÉRIAS CARÓTIDAS E VERTEBRAIS COM DOPPLERFLUXOMETRIA", "cid": "Z01.4", "aviso": "O sistema marca os seis exames do combo do iGUT. Confira se a paciente vai fazer todos."},
     {"id": "combo_sem_abdome", "termos": ["COMBO", "SEM", "ABDOM"], "aceita": ["ECOGRAFIA", "GINECO", "OUTROS", "TOTAL"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA MAMÁRIA BILATERAL", "ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"], "cid": "Z01.4", "aviso": "A agenda diz 'combo sem abdome': o sistema marca os quatro exames do combo, sem o abdome total (e sem as carótidas). Confira se é isso."},
     {"id": "combo", "termos": ["COMBO"], "aceita": ["ECOGRAFIA", "GINECO", "OUTROS"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA AXILAR BILATERAL", "ECOGRAFIA DE ABDOME TOTAL", "ECOGRAFIA MAMÁRIA BILATERAL", "ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA", "ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA"], "cid": "Z01.4", "aviso": "A agenda diz só 'combo': o sistema marca cinco exames e deixa as carótidas de fora. Confira se é isso."},
@@ -136,7 +155,7 @@
     {"id": "triagem", "guia": "triagem", "termos": [["TRIAGEM", "OXIMETRIA"]], "aceita": ["NAO", "INVASIVA"], "grupo": "Ecografia", "subgrupo": "SEM CATEGORIA", "marcar": ["TRIAGEM", "OXIMETRIA NÃO INVASIVA"], "no_pdf": ["OXIMETRIA NÃO INVASIVA"], "cid": "R06.0"}
   ],
   "relatorios": [
-    {"id": "nutricao", "tuss": ["50000560"], "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"],
+    {"id": "nutricao", "codigos_junto_por_convenio": {"SAUDE CAIXA": ["20101090", "20101104"], "_": "Saúde Caixa: 50000560 + antropometria + bioimpedância, como no vídeo da equipe (sem o 41301048)."}, "tuss": ["50000560"], "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"],
      "codigos_junto": ["20101090", "20101104", "41301048"],
      "_codigos_junto": "Antropometria (20101090) e bioimpedância (20101104 e 41301048) vão na guia junto da consulta de nutrição, como a equipe fez (GDF, 06/11/2026) e o modelo pede. Lucas, 28/12/2026. Só os que o convênio aceita."},
     {"id": "fonoaudiologia", "termos": ["FONO"], "filtro": "sessão fono", "modelo": "SESSÃO FONO", "cids": ["P92.5", "N64.0"]},

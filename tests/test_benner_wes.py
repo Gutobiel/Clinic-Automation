@@ -277,3 +277,49 @@ def test_guia_recente_que_nao_abre_impede() -> None:
     b.guide_codes = quebra  # type: ignore[method-assign]
     r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P"))
     assert r["status"] == "NEEDS_PERSON" and "sem ver os códigos" in r["denial_reason"] and b.abertas == []
+
+
+def _mes_que_vem() -> str:
+    d = _dt.now().date().replace(day=1)
+    return (d.replace(year=d.year + 1, month=1) if d.month == 12 else d.replace(month=d.month + 1)).isoformat()[:7]
+
+
+def test_psicologia_do_mes_ja_pedida_so_e_acompanhada(tmp_path) -> None:
+    """Saúde Caixa, psicologia: uma guia por mês (50000470). Se a guia do mês já existe, só a acompanha."""
+    mes = _mes_que_vem()
+    dia = f"03/{mes[5:]}/{mes[:4]} 10:00:00"
+    b = _sem_portal([{"authorization": "90000010", "date": dia}], {"90000010": {"50000470"}})
+    lidas: list[str] = []
+
+    async def busca(autorizacao: str, pdf_dest=None) -> dict:
+        lidas.append(autorizacao)
+        return {"status": "AUTHORIZED", "authorization": autorizacao, "guide_number": autorizacao, "steps": []}
+
+    b.fetch_guide = busca  # type: ignore[method-assign]
+    pdf = tmp_path / "pedido.pdf"
+    pdf.write_bytes(b"%PDF-1.4 pedido")
+    r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P", procedure_codes=["50000470"], order_pdf=pdf,
+                                              order_date=_dt.now().date().isoformat(), cid="F41", package_month=mes, sessions=4,
+                                              session_code="50000470"))
+    assert r["status"] == "AUTHORIZED" and lidas == ["90000010"] and b.abertas == []  # nenhuma guia nova
+    assert "nada foi enviado" in r["steps"][0]
+
+
+def test_psicologia_sem_guia_do_mes_pede_com_as_sessoes(tmp_path) -> None:
+    mes = _mes_que_vem()
+    b = _sem_portal([{"authorization": "90000011", "date": _dia(40)}], {"90000011": {"50000470"}})  # a do mês anterior
+    vistos: dict = {}
+
+    async def para(**kw):
+        raise RuntimeError("parou aqui, depois da conferência")
+
+    async def evento(**kw):
+        vistos[kw["tuss_code"]] = kw["quantity"]
+
+    b._fill_header = para  # type: ignore[method-assign]
+    pdf = tmp_path / "pedido.pdf"
+    pdf.write_bytes(b"%PDF-1.4 pedido")
+    r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P", procedure_codes=["50000470"], order_pdf=pdf,
+                                              order_date=_dt.now().date().isoformat(), cid="F41", package_month=mes, sessions=4,
+                                              session_code="50000470"))
+    assert b.abertas == ["nova"] and any(f"Pacote de {mes[5:]}/{mes[:4]}: 4 sessões" in p for p in r["steps"])

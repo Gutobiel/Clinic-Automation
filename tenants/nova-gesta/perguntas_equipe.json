@@ -219,6 +219,25 @@
         "28/12 (Saúde Caixa): consulta 10101012, fono 50000144 e fisioterapia 50000233 pedidas no dia",
         "18/12 (Saúde Caixa): triagem 41401514 da mesma paciente"
       ]
+    },
+    {
+      "id": "fono-saude-caixa",
+      "tema": "Terapias",
+      "pergunta": "Fonoaudiologia no Saúde Caixa: na lista de códigos do iGUT (aba -TIPO-) estão 50000586 (consulta de fono) e 50000616 (sessão de fono). Qual vocês usam, e como pedem: uma guia por mês com as sessões do mês, como na psicologia (50000470)?",
+      "por_que": "No portal não achei guia de fono da equipe para ver como fazem. Sem isso, a fono do Saúde Caixa ainda fica para uma pessoa.",
+      "exemplos": [
+        "30/12 10:20 (Saúde Caixa): consulta de 40 min com a fonoaudióloga",
+        "08/01 10:40 (Saúde Caixa)"
+      ]
+    },
+    {
+      "id": "fisio-saude-caixa-pacote",
+      "tema": "Terapias",
+      "pergunta": "Fisioterapia no Saúde Caixa: a guia de 28/12 foi 50000233 com quantidade 10. É sempre um pacote de 10 sessões? Quando pedem o próximo: quando as 10 acabam, ou uma por mês?",
+      "por_que": "Com só um exemplo no portal, o sistema não sabe quando o pacote acaba. Por isso a fisioterapia do Saúde Caixa ainda fica para uma pessoa.",
+      "exemplos": [
+        "28/12 (Saúde Caixa): guia 50000233 x10 pedida pela equipe"
+      ]
     }
   ]
 }

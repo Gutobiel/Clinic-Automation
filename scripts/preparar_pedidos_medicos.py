@@ -297,10 +297,14 @@ async def with_extra_codes(records: IgutRecords, plan: OrderPlan, codes: list[st
     """Junta os códigos que a regra manda ir com a terapia (nutrição: antropometria e bioimpedância), só os que o
     convênio aceita. Sem o código da terapia em "Códigos", não junta nada: aí a guia já vai para uma pessoa."""
     extra = plan.relatorio.codigos_junto if plan.relatorio else []
+    if plan.relatorio and plan.regras:  # cada convênio com os seus (nutrição no Saúde Caixa: sem o 41301048, como no vídeo da equipe)
+        catalog = MedicalOrderCatalog.load(ROOT / "tenants" / AppSettings().tenant_slug / "medical_orders.json")
+        rule = next((r for r in catalog.data["relatorios"] if r["id"] == plan.regras[0]), None)
+        extra = catalog.junto(rule, plan.appointment["insurance"]["name"]) if rule else extra
     if not codes or not extra:
         return codes
     try:
-        accepted = await records.insurance_codes(str(plan.appointment["appointment_id"]))
+        accepted = await records.accepted(str(plan.appointment["appointment_id"]), list(extra))
     except (OrderPreparationError, PlaywrightError) as exc:
         print(f"  Não consegui ler os códigos do convênio no iGUT ({str(exc).splitlines()[0]}): a guia vai sem {', '.join(extra)}.")
         return codes
@@ -741,7 +745,7 @@ async def authorize(
                 continue
         appt, qty = a, {}
         route = orch._route(a) if plan.decisao == PREPARAR and not plan.guia else None
-        if route and a.get("pacote_mensal"):  # fisioterapia: os códigos do pacote; a quantidade, o GDF acerta pelas sessões
+        if route and a.get("pacote_mensal"):  # terapia do mês: os códigos do pacote; a quantidade, o conector acerta pelas sessões
             appt = {**a, "explicit_tuss_codes": list(plan.codigos)}
         elif route and route.portal_key in COM_QUANTIDADE and route.requires_medical_order_attachment:
             # Do iGUT: a quantidade de cada código e, no COMBO, os códigos, que vão em duas guias como a equipe faz.
@@ -936,8 +940,9 @@ async def simulate(
                     todo.append(f"pede {len(parts)} guias, divididas como a equipe faz: " + "; ".join(shown(p) for p in parts))
                 else:
                     pacote = a.get("pacote_mensal")
-                    todo.append(f"pede a guia do mês com {pacote['sessoes']} sessões ({pacote['dias']}), com os códigos da última guia de "
-                                f"fisioterapia da paciente no GDF (se o GDF já tiver a guia do mês, só a acompanha)" if pacote
+                    todo.append(f"pede a guia do mês com {pacote['sessoes']} sessões ({pacote['dias']}), "
+                                + (f"com os códigos da última guia de {pacote.get('nome', 'terapia').lower()} da paciente no portal" if pacote.get("copiar_da_ultima", True)
+                                   else f"com o código {', '.join(codes)}") + " (se o portal já tiver a guia do mês, só a acompanha)" if pacote
                                 else f"pede a guia com o código {shown(codes)}")
             else:
                 todo.append(f"pede a guia {', '.join(route.procedure_codes) or 'da consulta'}, sem pedido médico")
@@ -1036,7 +1041,7 @@ async def fill_codes(records: Any, catalog: MedicalOrderCatalog, tabela: dict[st
     if not main:
         return
     try:
-        accepted = await records.insurance_codes(str(plan.appointment["appointment_id"]))
+        accepted = await records.accepted(str(plan.appointment["appointment_id"]), [*main, *extra])
     except (OrderPreparationError, PlaywrightError):
         return
     if all(c in accepted for c in main):
@@ -1051,18 +1056,19 @@ async def monthly_packages(api: IgutApiConnector, catalog: MedicalOrderCatalog, 
     A guia vai com a primeira sessão do mês; as outras sessões só mostram que estão nela. Sem a agenda da paciente,
     a sessão fica para uma pessoa: nunca pede uma guia por sessão.
     """
-    pack = catalog.data.get("pacote_mensal") or {}
+    packs = catalog.data.get("pacotes_mensais") or ([catalog.data["pacote_mensal"]] if catalog.data.get("pacote_mensal") else [])
     for plan in plans:
         a = plan.appointment
-        if plan.decisao != PREPARAR or not set(plan.regras) & set(pack.get("regras", [])):
+        pack = next((p for p in packs if plan.decisao == PREPARAR and set(plan.regras) & set(p.get("regras", []))
+                     and any(c in normalize_text(a["insurance"]["name"]) for c in p.get("convenios", []))), None)
+        if pack is None:
             continue
-        if not any(c in normalize_text(a["insurance"]["name"]) for c in pack.get("convenios", [])):
-            continue
+        nome = pack.get("nome", "Terapia")
         month = str(a.get("date") or "")[:7]
         try:
             mine = await api.list_appointments_by_patient(patient_id=a["patient"]["id"])
         except Exception as exc:  # noqa: BLE001 - sem a agenda da paciente não dá para contar as sessões
-            plan.decisao, plan.motivo = CONFERIR, f"Fisioterapia: não consegui ler as sessões da paciente no mês ({why(exc)})."
+            plan.decisao, plan.motivo = CONFERIR, f"{nome}: não consegui ler as sessões da paciente no mês ({why(exc)})."
             continue
         same = {str(o["appointment_id"]): o for o in mine if str(o.get("date") or "")[:7] == month
                 and any(set(p.regras) & set(pack["regras"]) for p in catalog.orders(o) if p.decisao == PREPARAR)}
@@ -1075,14 +1081,17 @@ async def monthly_packages(api: IgutApiConnector, catalog: MedicalOrderCatalog, 
         first = coming[0]
         if str(first["appointment_id"]) != str(a["appointment_id"]):
             plan.decisao = PULAR
-            a["coberto_por"] = (f"Fisioterapia: uma guia por mês. Esta sessão vai na guia de {month[5:]}/{month[:4]}, "
+            a["coberto_por"] = (f"{nome}: uma guia por mês. Esta sessão vai na guia de {month[5:]}/{month[:4]}, "
                                 f"pedida com a sessão de {date.fromisoformat(str(first['date'])[:10]):%d/%m}. Sessões do mês: {dias}.")
             plan.motivo = a["coberto_por"]
             continue
-        a["pacote_mensal"] = {"mes": month, "sessoes": len(sessions), "codigo_da_sessao": pack["codigo_da_sessao"], "dias": dias}
+        a["pacote_mensal"] = {"mes": month, "sessoes": len(sessions), "codigo_da_sessao": pack["codigo_da_sessao"], "dias": dias,
+                              "nome": nome, "copiar_da_ultima": bool(pack.get("copiar_da_ultima"))}
         plan.codigos = list(pack["codigos"])
-        plan.avisos.append(f"Guia do mês ({month[5:]}/{month[:4]}): {len(sessions)} sessões ({dias}). Os códigos vêm da última guia de "
-                           "fisioterapia da paciente no GDF; se o GDF já tiver a guia do mês, nada é enviado.")
+        origem = (f"os códigos vêm da última guia de {nome.lower()} da paciente no portal" if pack.get("copiar_da_ultima")
+                  else f"código {', '.join(pack['codigos'])}, como a equipe pede")
+        plan.avisos.append(f"Guia do mês ({month[5:]}/{month[:4]}): {len(sessions)} sessões ({dias}); {origem}. Se o portal já tiver a "
+                           "guia do mês, nada é enviado.")
 
 
 async def read_codes(catalog: MedicalOrderCatalog, appts: list[dict[str, Any]]) -> None:

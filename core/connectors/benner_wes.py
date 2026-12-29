@@ -1022,6 +1022,24 @@ class BennerWesConnector:
                 "Pode ser deste atendimento, pedida pela equipe e ainda fora do iGUT: confira; o programa não pede outra."
             )
 
+    async def _month_guide(self, patient_name: str, package_month: str, session_code: str) -> dict[str, str] | None:
+        """A guia do mês desta terapia, se a equipe (ou o sistema) já pediu: a mais nova com o código da sessão, pedida a partir
+        da última semana do mês anterior. Só lê."""
+        start = datetime.strptime(f"{package_month}-01", "%Y-%m-%d").date()
+        floor = start - timedelta(days=7)
+        for guide in reversed(await self.find_guides_by_patient(patient_name)):  # da mais nova para a mais antiga
+            try:
+                day = datetime.strptime(guide.get("date", "")[:10], "%d/%m/%Y").date()
+            except ValueError:
+                continue
+            if day < floor:
+                break
+            if day.strftime("%Y-%m") > package_month:
+                continue
+            if session_code in await self.guide_codes(guide["authorization"]):
+                return guide
+        return None
+
     async def guide_codes(self, authorization: str) -> set[str]:
         """Os códigos dos eventos de uma guia (aba Resumo: '5.00.00.233' vira 50000233). Só lê."""
         await self.open_guide(authorization)
@@ -1143,6 +1161,9 @@ class BennerWesConnector:
         order_pdf: str | Path | None = None,
         order_date: str = "",
         quantities: dict[str, int] | None = None,
+        package_month: str = "",
+        sessions: int = 0,
+        session_code: str = "",
     ) -> dict[str, Any]:
         """Emite (ou reutiliza) uma guia de consulta/SP-SADT no Saúde Caixa.
 
@@ -1202,6 +1223,18 @@ class BennerWesConnector:
                     logger.debug("Falha ao reutilizar guia %s: %s", auth, exc)
 
         try:
+            if package_month:  # terapia do mês (ex.: psicologia): a guia do mês que já existe só é acompanhada
+                month_guide = await self._month_guide(patient_name, package_month, session_code)
+                if month_guide:
+                    found = await self.fetch_guide(month_guide["authorization"], pdf_dest)
+                    found["steps"] = [f"A guia de {package_month[5:]}/{package_month[:4]} já existe no Saúde Caixa "
+                                      f"({month_guide['authorization']} de {month_guide['date'][:10]}): nada foi enviado", *(found.get("steps") or [])]
+                    found.setdefault("errors", [])
+                    return found
+                if sessions < 1:
+                    raise BennerNeedsPersonError("Não sei quantas sessões a paciente tem no mês.")
+                quantities = {c: sessions for c in codes}
+                result["steps"].append(f"Pacote de {package_month[5:]}/{package_month[:4]}: {sessions} sessões ({', '.join(codes)})")
             if order_pdf:
                 await self._check_before_order(Path(order_pdf), patient_name, order_date, codes)
                 result["steps"].append("Sem guia recente da paciente no Saúde Caixa; PDF do pedido conferido")

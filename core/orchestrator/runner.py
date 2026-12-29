@@ -872,7 +872,7 @@ class GuideOrchestrator:
 
     def _attendance_with_order(self, portal_key: str, codes: list[str]) -> str:
         """Tipo de atendimento da guia com pedido, pelo começo dos códigos (portals.json). Códigos de tipos diferentes: nenhum."""
-        table = {k: v for k, v in (self.pack.portals.get(portal_key, {}).get("tipo_atendimento_com_pedido") or {}).items() if k != "_"}
+        table = {k: v for k, v in (self.pack.portals.get(portal_key, {}).get("tipo_atendimento_com_pedido") or {}).items() if not k.startswith("_")}
         found = set()
         for code in codes:
             match = max((k for k in table if str(code).startswith(k)), key=len, default="")
@@ -880,6 +880,14 @@ class GuideOrchestrator:
                 return ""
             found.add(table[match])
         return found.pop() if len(found) == 1 else ""
+
+    @staticmethod
+    def _benner_package(job: GuideJob) -> dict[str, Any]:
+        """Terapia do mês no Saúde Caixa (ex.: psicologia): o mês, as sessões e o código da sessão vêm da lista do dia."""
+        pack = (job.metadata or {}).get("pacote_mensal") or {}
+        if not pack.get("mes"):
+            return {}
+        return {"package_month": str(pack["mes"]), "sessions": int(pack.get("sessoes") or 0), "session_code": str(pack.get("codigo_da_sessao") or "")}
 
     @staticmethod
     def _package_fields(job: GuideJob) -> dict[str, Any]:
@@ -977,6 +985,7 @@ class GuideOrchestrator:
                     order_pdf=(order or {}).get("pdf"),
                     order_date=(order or {}).get("date", ""),
                     quantities=quantities if order else None,
+                    **self._benner_package(job),
                 )
 
         status = str(result.get("status") or "FAILED").upper()

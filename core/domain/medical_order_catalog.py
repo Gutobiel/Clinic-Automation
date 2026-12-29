@@ -206,6 +206,10 @@ class MedicalOrderCatalog:
                 names.append(by_code["codigos"][key])
             else:
                 unknown.append(c)
+        if unknown:  # código a código não fechou: o conjunto inteiro pode ser um COMBO, como a equipe monta
+            whole = "+".join(sorted(codes))
+            if whole in (by_code.get("conjuntos") or {}):
+                return by_code["conjuntos"][whole], []
         return " + ".join(names), unknown
 
     @staticmethod
@@ -453,15 +457,38 @@ class MedicalOrderCatalog:
             codigos=[code for codes in known for code in codes] if all(known) else [],
         )
 
+    @staticmethod
+    def by_insurance(value: Any, insurance: str) -> list[str]:
+        """Uma lista de códigos, ou um dicionário convênio -> lista (cada convênio como a equipe faz nele; "_" é o padrão)."""
+        if isinstance(value, dict):
+            name = normalize_text(insurance)
+            for key, codes in value.items():
+                if key not in ("_", "padrao") and normalize_text(key) in name:
+                    return list(codes)
+            return list(value.get("padrao") or [])
+        return list(value or [])
+
     def default_codes(self, plan: OrderPlan) -> tuple[list[str], list[str]]:
-        """Códigos da guia pela regra (campo tuss), quando todas as regras do pedido trazem um: (principais, junto)."""
+        """Códigos da guia pela regra (campo tuss), quando todas as regras do pedido trazem um: (principais, junto).
+        Com um dicionário por convênio, vale o do convênio do atendimento (ex.: endovaginal 40901297 no Saúde Caixa)."""
         rules = {r["id"]: r for r in [*self.data["exames"], *self.data["relatorios"]]}
+        insurance = str((plan.appointment.get("insurance") or {}).get("name") or "")
         chosen = [rules.get(rid) for rid in plan.regras]
-        if not chosen or not all(r and r.get("tuss") for r in chosen):
+        mains = [self.by_insurance(r.get("tuss"), insurance) if r else [] for r in chosen]
+        if not chosen or not all(mains):
             return [], []
-        main = list(dict.fromkeys(c for r in chosen for c in r["tuss"]))
-        extra = list(dict.fromkeys(c for r in chosen for c in r.get("codigos_junto", []) if c not in main))
+        main = list(dict.fromkeys(c for codes in mains for c in codes))
+        extra = list(dict.fromkeys(c for r in chosen for c in self.junto(r, insurance) if c not in main))
         return main, extra
+
+    def junto(self, rule: dict[str, Any], insurance: str) -> list[str]:
+        """Os códigos que vão junto (nutrição: avaliações), os do convênio quando a regra diz."""
+        per = rule.get("codigos_junto_por_convenio") or {}
+        name = normalize_text(insurance)
+        for key, codes in per.items():
+            if key != "_" and normalize_text(key) in name:
+                return list(codes)
+        return list(rule.get("codigos_junto", []))
 
     def orders(self, appt: dict[str, Any], **options: Any) -> list[OrderPlan]:
         """Um pedido por guia do convênio.

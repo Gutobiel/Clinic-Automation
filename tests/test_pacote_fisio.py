@@ -70,3 +70,17 @@ async def test_outro_convenio_e_agenda_fora_do_ar() -> None:
     planos = [CAT.plan(s) for s in gdf]
     await programa.monthly_packages(Agenda(gdf, falha=True), CAT, planos)
     assert planos[0].decisao == CONFERIR and "não consegui ler as sessões" in planos[0].motivo  # nunca uma guia por sessão
+
+
+async def test_psicologia_no_saude_caixa_tambem_vai_numa_guia_por_mes() -> None:
+    """Saúde Caixa: a equipe pede uma guia por mês com 50000470 e as sessões do mês (portal, out a dez/2026)."""
+    dias = [mes_que_vem(5), mes_que_vem(12), mes_que_vem(19)]
+    sessoes = [{**sessao(str(600 + n), d, conv="SAUDE CAIXA"), "appointment_type": "Consulta - 1 hora",
+                "professional": {"name": "PSICO TESTE", "specialty": "Psicóloga"}} for n, d in enumerate(dias)]
+    planos = [CAT.plan(s) for s in sessoes]
+    assert all(p.decisao == PREPARAR and p.regras == ["psicologia"] for p in planos), [p.motivo for p in planos]
+    await programa.monthly_packages(Agenda(sessoes), CAT, planos)
+    primeira, *outras = planos
+    pacote = primeira.appointment["pacote_mensal"]
+    assert (pacote["sessoes"], pacote["codigo_da_sessao"], pacote["nome"]) == (3, "50000470", "Psicologia")
+    assert primeira.codigos == ["50000470"] and all(p.decisao == PULAR for p in outras)

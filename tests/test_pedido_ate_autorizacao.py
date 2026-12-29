@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, urlparse, quote, unquote, urlsplit
 
 import httpx
 import pytest
@@ -1045,6 +1045,7 @@ class FakeIgut:
         self.off: dict[str, dict] = {}
         self.codes: dict[str, list[tuple[str, str]]] = {}
         # "Códigos para Atendimento" do convênio, como no GDF real (28/12/2026): código, nome, valor e tabela
+        self.table_codes: set[str] = set()  # tabela completa do convênio no iGUT
         self.insurance_codes = [("50000560", "CONSULTA AMBULATORIAL POR NUTRICIONISTA"), ("20101090", "Avaliaçao da Composiçao Corporal Por Antropometria"),
                                 ("20101104", "Avaliaçao da Composiçao Corporal Por Bioimpedanciometria"), ("41301048", "Bioimpedanciometria (ambulatorial) Exame"),
                                 ("40901300", "US - Transvaginal")]
@@ -1113,6 +1114,11 @@ class FakeIgut:
             self.status[match[1]] = body
             self.slots[match[1]] = {"Consulta": {"consultaestadoavulso_id": parse_qs(body)["estado"][0]}}
             return 200, html, b"OUTROSAGENDAMENTOS" if self.same_day else b"1", {}
+        if path.startswith("/convenios/calculartabelacompleta/"):  # a tabela completa do convênio (botão Buscar)
+            wanted = parse_qs(urlparse(path).query).get("p", [""])[0] if "?" in path else ""
+            rows = "".join(f'<tr><td></td><td>{c} </td><td>x</td><td>1</td><td>22</td><td><input type="hidden" id="todos_codigo_{n}"  value="{c}"></td></tr>'
+                           for n, c in enumerate(sorted(self.table_codes), 1) if not wanted or c == wanted)
+            return 200, html, (rows or '<tr><td colspan="6">Nenhum resultado encontrado</td></tr>').encode(), {}
         if path.startswith("/convenios/codigosatendimento/"):
             rows = "".join(f"<tr><td>{code}</td><td>{name}</td><td>10,00</td><td>22</td></tr>" for code, name in self.insurance_codes)
             return 200, html, f"<table><tr><th>Código</th><th>Nome</th></tr>{rows}</table>".encode(), {}
@@ -2480,6 +2486,9 @@ class Registros:
 
     async def insurance_codes(self, appointment_id: str) -> set[str]:
         return self.aceitos
+
+    async def accepted(self, appointment_id: str, codes: list[str]) -> set[str]:
+        return {c for c in codes if c in self.aceitos}
 
 
 @pytest.mark.parametrize(("linhas", "aceitos", "esperado"), [

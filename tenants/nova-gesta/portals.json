@@ -62,7 +62,8 @@
       "never_trigger_password_reset": true,
       "tipo_atendimento_com_pedido": {
         "_": "Guia com pedido no Saúde Caixa: o 'Tipo de atendimento' pelo começo do código. Opções vistas no portal em 28/12/2026: Consulta, Exames, Outras Terapias, Pequena Cirurgia... Exames de imagem (409), coleta (4130) e oximetria (4140): Exames. Nutrição (50000560 e avaliações 20101): Consulta, como no vídeo da equipe. Outro código: uma pessoa decide.",
-        "409": "Exames", "4130": "Exames", "4140": "Exames", "50000560": "Consulta", "20101": "Consulta"
+        "409": "Exames", "4130": "Exames", "4140": "Exames", "50000560": "Consulta", "20101": "Consulta",
+        "50000470": "Outras Terapias", "_psicologia": "Sessão de psicoterapia (50000470): 'Outras Terapias', como nas guias de psicologia da equipe (portal, 11/12/2026)."
       },
       "aliases": ["SAUDE CAIXA", "SAÚDE CAIXA", "CAIXA", "CEF"]
     },

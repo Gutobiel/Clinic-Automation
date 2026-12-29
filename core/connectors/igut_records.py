@@ -206,6 +206,23 @@ class IgutRecords:
         )
         return {cell for cell in firsts if re.fullmatch(r"\d{8}", cell)}
 
+    async def accepted(self, appointment_id: str, codes: list[str]) -> set[str]:
+        """Dos `codes`, os que o convênio do atendimento aceita: os das listas da clínica ("Códigos para Atendimento" e "-TIPO-")
+        ou os da tabela completa do convênio no iGUT (o botão Buscar da janela Códigos). Caso real (29/12/2026): no Saúde Caixa,
+        as ecografias só estão na tabela completa, e as terapias só nas listas da clínica."""
+        wanted = list(dict.fromkeys(c for c in codes if re.fullmatch(r"\d{8}", str(c))))
+        quick = await self.insurance_codes(appointment_id) if wanted else set()
+        found = {c for c in wanted if c in quick}
+        for code in wanted:
+            if code in found:
+                continue
+            _, html = await self._get(
+                f"/convenios/calculartabelacompleta/{appointment_id}/1?p={code}&interno=&desc=&local=agendado", "a tabela do convênio"
+            )
+            if code in re.findall(r'todos_codigo_\d+"\s+value="(\d+)', html):
+                found.add(code)
+        return found
+
     async def quantities(self, appointment_id: str) -> dict[str, int]:
         """Quantidade de cada código em "Códigos e Guia" do atendimento. Campo vazio, zero ou estranho fica de fora (vale 1)."""
         if not str(appointment_id).isdigit():

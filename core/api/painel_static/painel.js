@@ -243,10 +243,13 @@ function desenharLista(d) {
   const outros = d.todos.length - d.itens.length;
   $("todos-texto").textContent = `Mostrar também os convênios que o sistema ainda não faz (${outros})`;
   const base = $("todos").checked ? d.todos : d.itens;
-  opcoes("f-especialidade", base.map((i) => i.especialidade), "Todas as especialidades");
-  opcoes("f-profissional", base.filter((i) => !$("f-especialidade").value || i.especialidade === $("f-especialidade").value).map((i) => i.profissional), "Todos os profissionais");
+  opcoes("f-convenio", base.map((i) => i.convenio), "Todos os convênios");
+  const conv = $("f-convenio").value, doConvenio = base.filter((i) => !conv || i.convenio === conv);
+  opcoes("f-especialidade", doConvenio.map((i) => i.especialidade), "Todas as especialidades");
+  opcoes("f-profissional", doConvenio.filter((i) => !$("f-especialidade").value || i.especialidade === $("f-especialidade").value).map((i) => i.profissional), "Todos os profissionais");
   const esp = $("f-especialidade").value, prof = $("f-profissional").value;
   const linhas = base.filter((i) => {
+    if (conv && i.convenio !== conv) return false;
     if (esp && i.especialidade !== esp) return false;
     if (prof && i.profissional !== prof) return false;
     if (busca && !`${i.paciente} ${i.convenio} ${i.tipo}`.toLowerCase().includes(busca)) return false;
@@ -386,6 +389,7 @@ $("dia").addEventListener("change", () => mudarDia($("dia").value));
 $("busca").addEventListener("input", () => estado.dados && desenharLista(estado.dados));
 $("filtro").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
 $("todos").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
+$("f-convenio").addEventListener("change", () => { $("f-especialidade").value = ""; $("f-profissional").value = ""; estado.dados && desenharLista(estado.dados); });
 $("f-especialidade").addEventListener("change", () => { $("f-profissional").value = ""; estado.dados && desenharLista(estado.dados); });
 $("f-profissional").addEventListener("change", () => estado.dados && desenharLista(estado.dados));
 
@@ -954,6 +958,7 @@ const DICAS = {
   estado: "Situação da automação|Parada, Rodando, Pausada... É o que o sistema está fazendo agora.",
   busca: "Procurar|Escreva parte do nome da paciente, do convênio ou do tipo de atendimento.",
   filtro: "Situação|Mostra só os atendimentos numa situação: aguardando, autorizados, com problema, tirados da lista...",
+  "f-convenio": "Convênio|Mostra só os atendimentos deste convênio. Aparecem só os convênios com atendimento na lista carregada (para ver os que o sistema ainda não faz, marque Mostrar também os convênios que o sistema ainda não faz).",
   "f-especialidade": "Especialidade|Mostra só os atendimentos dos profissionais desta especialidade. Aparecem só as especialidades com atendimento na lista carregada.",
   "f-profissional": "Profissional|Mostra só os atendimentos deste profissional. Aparecem só os profissionais que têm atendimento na lista carregada, do convênio que o sistema já faz (hoje, o GDF). Para ver os de todos os convênios, marque Mostrar também os convênios que o sistema ainda não faz.",
   "ar-titulo": "Agenda no iGUT|Conta, direto da agenda do iGUT e sem carregar a lista, os atendimentos de hoje em diante dos convênios que o sistema faz (hoje, o GDF). Autorizadas: as que estão como Autorizado na agenda. Precisam de alguém: Retorno, Em análise ou Carteirinha vencida. Faltam: o resto. Guia em análise no portal ainda conta como falta.",
