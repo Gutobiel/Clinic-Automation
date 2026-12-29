@@ -501,3 +501,25 @@ def test_erro_sem_texto_ganha_um_motivo() -> None:
     assert "demorou demais" in _motivo(TimeoutError())
     assert "RuntimeError" in _motivo(RuntimeError())
     assert _motivo(RuntimeError("sem login")) == "sem login"
+
+
+def test_carregar_de_novo_reavalia_o_que_ficou_para_uma_pessoa_sem_guia(tmp_path) -> None:
+    """Caso real (28/12/2026): duas ecografias de 15/01 acabaram 'Para uma pessoa' com a regra antiga e ficaram presas,
+    mesmo depois de o sistema aprender a fazê-las. O que teve guia, ou foi autorizado, fica como está."""
+    from core.database.painel_store import PainelStore
+
+    store = PainelStore(str(tmp_path / "p.db"))
+
+    def item(chave: str, situacao: str, mensagem: str = "") -> dict:
+        return {"chave": chave, "atendimento": chave, "horario": "10:00", "paciente": "P", "cpf": "", "tipo": "Ecografia",
+                "convenio": "INAS - GDF", "profissional": "X", "decisao": "PREPARAR", "resumo": "", "situacao": situacao,
+                "mensagem": mensagem, "plano": {}, "portal": "gdf_saude"}
+
+    store.salvar_lista(AMANHA, [item("1", "Aguardando"), item("2", "Aguardando"), item("3", "Aguardando")])
+    store.atualizar_item(AMANHA, "1", etapa="concluido", situacao="Para uma pessoa", mensagem="A agenda não diz com clareza")
+    store.atualizar_item(AMANHA, "2", etapa="concluido", situacao="Autorizada", guia="13200045")
+    store.atualizar_item(AMANHA, "3", etapa="concluido", situacao="Para uma pessoa", guia="13200099")  # houve guia: não mexe
+    store.salvar_lista(AMANHA, [item("1", "Aguardando", "nova regra"), item("2", "Aguardando"), item("3", "Aguardando")])
+    vistos = {i["chave"]: (i["etapa"], i["situacao"], i["mensagem"]) for i in store.itens(AMANHA)}
+    assert vistos["1"] == ("na_lista", "Aguardando", "nova regra")
+    assert vistos["2"][:2] == ("concluido", "Autorizada") and vistos["3"][:2] == ("concluido", "Para uma pessoa")

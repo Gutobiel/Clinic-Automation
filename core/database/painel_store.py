@@ -15,6 +15,12 @@ def agora() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+VOLTA_PARA_A_LISTA = (
+    "(painel_itens.etapa = 'na_lista' OR (painel_itens.etapa = 'concluido' AND painel_itens.situacao = 'Para uma pessoa' "
+    "AND COALESCE(painel_itens.guia, '') = ''))"
+)
+
+
 class PainelStore:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
@@ -113,6 +119,8 @@ class PainelStore:
     # ------------------------------------------------------------------ lista do dia
 
     def salvar_lista(self, dia: str, itens: list[dict[str, Any]]) -> None:
+        # Carregar de novo reavalia o que está na lista e o que acabou "Para uma pessoa" sem guia nenhuma (nada foi enviado):
+        # as regras podem ter mudado desde então (caso real, 28/12/2026: duas ecografias de 15/01 presas na mensagem antiga).
         """Atualiza a lista com a agenda. O que já andou fica como está; o que saiu da agenda sai da lista."""
         chaves = [i["chave"] for i in itens]
         with self._connect() as conn:
@@ -126,11 +134,12 @@ class PainelStore:
                         horario = excluded.horario, paciente = excluded.paciente, cpf = excluded.cpf, tipo = excluded.tipo,
                         convenio = excluded.convenio, profissional = excluded.profissional, decisao = excluded.decisao,
                         resumo = excluded.resumo, plano_json = excluded.plano_json, ordem = excluded.ordem, portal = excluded.portal,
-                        situacao = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.situacao ELSE painel_itens.situacao END,
-                        precisa_pedido = CASE WHEN painel_itens.etapa = 'na_lista' THEN -1 ELSE painel_itens.precisa_pedido END,
-                        mensagem = CASE WHEN painel_itens.etapa = 'na_lista' THEN excluded.mensagem ELSE painel_itens.mensagem END,
+                        situacao = CASE WHEN {volta} THEN excluded.situacao ELSE painel_itens.situacao END,
+                        precisa_pedido = CASE WHEN {volta} THEN -1 ELSE painel_itens.precisa_pedido END,
+                        mensagem = CASE WHEN {volta} THEN excluded.mensagem ELSE painel_itens.mensagem END,
+                        etapa = CASE WHEN {volta} THEN 'na_lista' ELSE painel_itens.etapa END,
                         atualizado_em = excluded.atualizado_em
-                    """,
+                    """.format(volta=VOLTA_PARA_A_LISTA),
                     (dia, item["chave"], item["atendimento"], item["horario"], item["paciente"], item["cpf"], item["tipo"],
                      item["convenio"], item["profissional"], item["decisao"], item["resumo"], item["situacao"], item["mensagem"],
                      json.dumps(item["plano"], ensure_ascii=False), ordem, agora(), item.get("portal", "")),
