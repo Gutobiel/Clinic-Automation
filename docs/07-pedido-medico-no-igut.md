@@ -150,7 +150,7 @@ Nas guias que a equipe já autorizou, a consulta vai sozinha, e a triagem, a col
 | Consulta sem pedido | Continua igual. |
 
 - **Guia repetida (os dois convênios):** a equipe costuma pedir as guias dias antes e só depois lançar no iGUT (caso real: 28/12/2026, três guias do Saúde Caixa pedidas no dia, ainda fora do iGUT). Por isso, antes de pedir, o programa olha o próprio portal:
-  - Saúde Caixa, consulta ou pedido: qualquer guia da paciente nos últimos 10 dias (ou desde o pedido, se for mais antigo) **para tudo** e chama uma pessoa. A lista do portal mostra 20 guias por página, da mais antiga para a mais nova: o programa lê **todas as páginas**.
+  - Saúde Caixa, consulta ou pedido: o programa lê **todas as páginas** da lista (20 por página, da mais antiga para a mais nova) e só confia nela quando mostra a busca desta paciente (ou "Nenhum registro foi encontrado"). Cada guia dos últimos 10 dias (ou desde o pedido, se for mais antigo) é aberta na aba Resumo: se tiver o mesmo código (na consulta, qualquer código de consulta 1.01.01.xxx), **para tudo** e chama uma pessoa. Guia que não abre também para.
   - GDF com pedido: guia com o mesmo código nos últimos 10 dias (ou desde o pedido) para tudo. A consulta do GDF já fazia isso.
 - Saúde Caixa com pedido: O PDF tem de ter até 3 MB. O tipo de atendimento vem do código (`tipo_atendimento_com_pedido` em `portals.json`: exames → "Exames", nutrição → "Consulta"); código fora da tabela, CID ou código que não aparece exatamente na pesquisa do portal: para, sem enviar. Nunca escolhe "o primeiro da lista".
 - Solicitante: quem assinou o pedido. Executante: o médico da agenda.

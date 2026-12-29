@@ -147,12 +147,18 @@ from pathlib import Path as _Path  # noqa: E402
 from core.connectors.benner_wes import BennerWesConnector, GUIA_RECENTE_DIAS  # noqa: E402
 
 
-def _sem_portal(guias: list[dict]) -> BennerWesConnector:
+def _sem_portal(guias: list[dict], codigos: dict[str, set[str]] | None = None) -> BennerWesConnector:
+    """Sem portal: a lista de guias da paciente e, para cada guia, os códigos da aba Resumo (padrão: consulta)."""
     b = BennerWesConnector(dry_run=False, username="u", password="p")
     abertas: list[str] = []
 
     async def lista(nome: str) -> list[dict]:
         return guias
+
+    async def eventos(autorizacao: str) -> set[str]:
+        return (codigos or {}).get(autorizacao, {"10101012"})
+
+    b.guide_codes = eventos  # type: ignore[method-assign]
 
     async def foto(nome: str) -> str:
         return ""
@@ -191,7 +197,7 @@ def test_consulta_sem_guia_recente_segue() -> None:
 def test_pedido_com_guia_da_equipe_dos_ultimos_dias_nao_pede_outra(tmp_path) -> None:
     pdf = tmp_path / "pedido.pdf"
     pdf.write_bytes(b"%PDF-1.4 pedido")
-    b = _sem_portal([{"authorization": "90000003", "date": _dia(3)}])
+    b = _sem_portal([{"authorization": "90000003", "date": _dia(3)}], {"90000003": {"40901300"}})
     hoje = _dt.now().date().isoformat()
     r = _asyncio.run(b.authorize_consultation(card_number="0045012345678901", patient_name="PACIENTE TESTE", procedure_codes=["40901300"],
                                               order_pdf=pdf, order_date=hoje, cid="Z01.4"))
@@ -236,3 +242,38 @@ def test_lista_so_vale_quando_mostra_a_busca_desta_paciente() -> None:
             return resultados
 
     assert _asyncio.run(rodar()) == [True, True, False]
+
+
+def test_guia_recente_de_outro_exame_nao_impede(tmp_path) -> None:
+    """Como no GDF: guia recente de OUTRO código (fisioterapia, consulta) não impede o pedido deste exame."""
+    pdf = tmp_path / "pedido.pdf"
+    pdf.write_bytes(b"%PDF-1.4 pedido")
+    b = _sem_portal([{"authorization": "1", "date": _dia(2)}, {"authorization": "2", "date": _dia(1)}],
+                    {"1": {"50000233"}, "2": {"10101012"}})
+
+    async def para(**_):
+        raise RuntimeError("parou aqui, depois da conferência")
+
+    b._fill_header = para  # type: ignore[method-assign]
+    hoje = _dt.now().date().isoformat()
+    r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P", procedure_codes=["40901300"],
+                                              order_pdf=pdf, order_date=hoje, cid="Z01.4"))
+    assert b.abertas == ["nova"] and "parou aqui" in " ".join(r["errors"])
+
+
+def test_consulta_com_guia_recente_de_outra_consulta_tambem_para() -> None:
+    """Outro código de consulta (1.01.01.xxx) conta como consulta: não pede outra."""
+    b = _sem_portal([{"authorization": "7", "date": _dia(4)}], {"7": {"10101039"}})
+    r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P"))
+    assert r["status"] == "NEEDS_PERSON" and b.abertas == []
+
+
+def test_guia_recente_que_nao_abre_impede() -> None:
+    b = _sem_portal([{"authorization": "7", "date": _dia(4)}])
+
+    async def quebra(autorizacao: str) -> set[str]:
+        raise RuntimeError("portal fora")
+
+    b.guide_codes = quebra  # type: ignore[method-assign]
+    r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P"))
+    assert r["status"] == "NEEDS_PERSON" and "sem ver os códigos" in r["denial_reason"] and b.abertas == []

@@ -45,6 +45,7 @@ MAX_LIST_PAGES = 15  # páginas de 40 guias da mesma paciente; mais que isso, um
 # Guia da mesma paciente pedida há menos de 10 dias: pode ser deste atendimento, pedida pela equipe e ainda fora do iGUT
 # (caso real: 28/12/2026, 3 guias da equipe no mesmo dia). Para e chama uma pessoa, como na consulta do GDF.
 GUIA_RECENTE_DIAS = 10
+CONSULTAS = "101010"  # 1.01.01.xxx: consulta em consultório, em outro horário, etc. Para guia repetida, todas contam como consulta
 
 
 class BennerWesError(RuntimeError):
@@ -974,7 +975,7 @@ class BennerWesConnector:
         # Depois de salvar o evento, a guia volta para o modo de edição.
         await self._wait_for_link("Validar", timeout_ms=20_000)
 
-    async def _check_before_order(self, pdf: Path, patient_name: str, order_date: str) -> None:
+    async def _check_before_order(self, pdf: Path, patient_name: str, order_date: str, codes: list[str] | None = None) -> None:
         """Antes de abrir uma guia com pedido: o PDF existe e cabe no portal, e não há guia da paciente desde o pedido."""
         if not pdf.is_file():
             raise BennerNeedsPersonError("O PDF do pedido médico não chegou a este computador.")
@@ -984,10 +985,13 @@ class BennerWesConnector:
         if since is None:
             raise BennerNeedsPersonError("Não sei a data do pedido médico.")
         # Desde o pedido, ou dos últimos dias se o pedido é de hoje: a equipe pode ter pedido a guia com outro pedido.
-        await self._check_recent_guides(patient_name, min(since, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS)))
+        await self._check_recent_guides(patient_name, min(since, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS)), codes)
 
-    async def _check_recent_guides(self, patient_name: str, since: Any) -> None:
-        """Para se a paciente já tem guia no Saúde Caixa desde `since` (todas as páginas da lista)."""
+    async def _check_recent_guides(self, patient_name: str, since: Any, codes: list[str] | None = None) -> None:
+        """Para se a paciente já tem, desde `since`, guia no Saúde Caixa com algum destes códigos (todas as páginas da lista).
+
+        Cada guia recente é aberta no "Resumo" (eventos solicitados), como no GDF: uma guia de outro exame não impede.
+        Sem `codes`, qualquer guia recente impede. Guia que não abre também impede: sem ver, não pede outra."""
         recent = []
         for guide in await self.find_guides_by_patient(patient_name):
             try:
@@ -996,12 +1000,37 @@ class BennerWesConnector:
                 continue
             if day >= since:
                 recent.append(guide)
+        if recent and codes:
+            wanted = {re.sub(r"\D", "", c) for c in codes}
+            same = []
+            for guide in recent:
+                try:
+                    events = await self.guide_codes(guide["authorization"])
+                except Exception as exc:  # noqa: BLE001
+                    raise BennerNeedsPersonError(
+                        f"Não consegui ler a guia {guide['authorization']} de {guide['date'][:10]} no Saúde Caixa ({exc.__class__.__name__}): "
+                        "sem ver os códigos dela, o programa não pede outra."
+                    ) from exc
+                consult = any(w.startswith(CONSULTAS) for w in wanted) and any(e.startswith(CONSULTAS) for e in events)
+                if not events or events & wanted or consult:  # guia sem código legível conta como igual
+                    same.append(guide)
+            recent = same
         if recent:
             numbers = ", ".join(f"{g['authorization']} de {g['date'][:10]}" for g in recent)
             raise BennerNeedsPersonError(
                 f"O Saúde Caixa já tem guia desta paciente pedida desde {since:%d/%m/%Y} ({numbers}). "
                 "Pode ser deste atendimento, pedida pela equipe e ainda fora do iGUT: confira; o programa não pede outra."
             )
+
+    async def guide_codes(self, authorization: str) -> set[str]:
+        """Os códigos dos eventos de uma guia (aba Resumo: '5.00.00.233' vira 50000233). Só lê."""
+        await self.open_guide(authorization)
+        tab = self._benner.get_by_role("link", name="Resumo", exact=True).first
+        if await tab.count():
+            await tab.click(timeout=15_000)
+            await self._wait(4)
+        body = await self._body_text()
+        return {"".join(m) for m in re.findall(r"\b(\d)\.(\d{2})\.(\d{2})\.(\d{3})\b", body)}
 
     async def _attach_order(self, pdf: Path) -> None:
         """Anexa o pedido médico na guia: Inserir anexos > SOLICITAÇÃO MÉDICA > arquivo > Salvar (como no vídeo da equipe)."""
@@ -1174,10 +1203,10 @@ class BennerWesConnector:
 
         try:
             if order_pdf:
-                await self._check_before_order(Path(order_pdf), patient_name, order_date)
+                await self._check_before_order(Path(order_pdf), patient_name, order_date, codes)
                 result["steps"].append("Sem guia recente da paciente no Saúde Caixa; PDF do pedido conferido")
             else:
-                await self._check_recent_guides(patient_name, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS))
+                await self._check_recent_guides(patient_name, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS), codes)
                 result["steps"].append(f"Sem guia da paciente no Saúde Caixa nos últimos {GUIA_RECENTE_DIAS} dias")
             await self._open_new_guide()
             result["steps"].append("Nova guia aberta")
