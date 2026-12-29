@@ -60,9 +60,10 @@
     "quando_o_exame_tem": ["Z01.4"]
   },
   "especialidade_do_profissional": {
-    "_": "Quando o cadastro do profissional no iGUT vem sem especialidade. Informado pelo Lucas em 28/12/2026 (o certo é corrigir o cadastro no iGUT).",
+    "_": "Quando o cadastro do profissional no iGUT vem sem especialidade. Informado pelo Lucas em 28 e 29/12/2026 (o certo é corrigir o cadastro no iGUT).",
     "184185": "Ginecologista",
-    "208677": "Mastologista"
+    "208677": "Mastologista",
+    "100496": "Pediatra"
   },
   "estado_da_agenda": {
     "_": "Estado que a equipe marca no agendamento do iGUT (status avulso). Estes vão para uma pessoa: o programa não pede pedido nem guia.",

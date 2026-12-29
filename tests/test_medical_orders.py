@@ -716,3 +716,13 @@ def test_codigo_da_guia_pela_regra_quando_a_equipe_nao_lancou(tipo: str, esp: st
     plan = EM_USO.plan(appt(tipo, esp=esp, conv="INAS - GDF"))
     assert plan.decisao == PREPARAR
     assert EM_USO.default_codes(plan) == (principais, junto)
+
+
+def test_consulta_da_pediatra_sem_especialidade_no_igut_nao_pede_pedido() -> None:
+    """Caso real (29/12/2026): a Josiane (100496) vem sem especialidade no iGUT; o Lucas informou que é pediatra."""
+    a = {**appt("Consulta 30 MIN", conv="SAUDE CAIXA", aid="30"), "professional": {"id": "100496", "name": "DRA. FICTICIA", "specialty": ""}}
+    [plan] = EM_USO.plan_agenda([a])
+    assert plan.decisao == PULAR and "pediatria" in plan.motivo
+    assert EM_USO.no_guide(plan.appointment) == ""  # sem pedido médico, mas a guia da consulta continua
+    outra = {**a, "professional": {**a["professional"], "id": "1"}}
+    assert EM_USO.plan_agenda([outra])[0].decisao == CONFERIR  # quem ninguém informou segue para uma pessoa
