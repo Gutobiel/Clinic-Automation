@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from core.config.settings import AppSettings
 from core.database.painel_store import PainelStore
-from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, OrderPlan
+from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, MedicalOrderCatalog, OrderPlan
 from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 
@@ -56,6 +56,7 @@ SITUACOES: dict[str, tuple[str, bool]] = {
     "negada": ("Negada", True),
     "ja_tem_guia": ("Autorizada (equipe)", False),
     "no_pacote": ("Na guia do mês", False),  # sessão de fisioterapia: vai na guia do mês, pedida com a primeira sessão
+    "sem_guia": ("Não pede guia", False),  # laboratório, só particular, o que a clínica não faz
     "guia_velha": ("Guia vencida", True),
     "sem_portal": ("Convênio sem portal", False),
     "sem_login": ("Falta login do portal", True),
@@ -359,7 +360,8 @@ class Painel:
             from core.config.settings import load_tenant_pack
             from core.orchestrator.router import PortalRouter
 
-            router = PortalRouter(load_tenant_pack(self.settings.tenant_slug))
+            pack = load_tenant_pack(self.settings.tenant_slug)
+            router, catalogo = PortalRouter(pack), MedicalOrderCatalog(pack.medical_orders)
             itens = []
             for plan in plans:
                 a = plan.appointment
@@ -372,6 +374,8 @@ class Painel:
                     motivo = "No iGUT, este atendimento já está como Autorizado."
                 if a.get("coberto_por"):
                     motivo = a["coberto_por"]
+                sem_guia = "" if autorizado or a.get("coberto_por") else catalogo.no_guide(a)
+                motivo = sem_guia or motivo
                 rota = router.resolve(a["insurance"]["name"], (a.get("professional") or {}).get("specialty") or "",
                                       a.get("appointment_type") or "", a.get("explicit_tuss_codes"))
                 itens.append({
@@ -382,6 +386,7 @@ class Painel:
                     "profissional": str((a.get("professional") or {}).get("name") or ""), "decisao": plan.decisao,
                     "resumo": plan.resumo() if plan.decisao == PREPARAR else "",
                     "situacao": SITUACOES["no_pacote"][0] if a.get("coberto_por") else SITUACOES["ja_tem_guia"][0] if autorizado
+                    else SITUACOES["sem_guia"][0] if sem_guia
                     else "Para uma pessoa" if plan.decisao == CONFERIR else "Aguardando",
                     "mensagem": motivo,
                     "plano": asdict(plan),
@@ -418,7 +423,7 @@ class Painel:
                 # O que a conferência achou já aparece na situação da linha (a guia da equipe aparece como autorizada).
                 rotulos = {"O PROGRAMA FARIA": "Aguardando", "JÁ TEM GUIA": SITUACOES["ja_tem_guia"][0], "GUIA VENCIDA": "Guia vencida",
                            "SEM LOGIN DO PORTAL": "Falta login do portal", "PARA UMA PESSOA": "Para uma pessoa", "SEM AUTORIZAÇÃO": "Convênio sem portal",
-                           "NA GUIA DO MÊS": SITUACOES["no_pacote"][0]}
+                           "NA GUIA DO MÊS": SITUACOES["no_pacote"][0], "NÃO PEDE GUIA": SITUACOES["sem_guia"][0]}
                 for chave, (grupo, texto) in out.items():
                     # Só "faz o pedido" pede a aprovação do médico; guia que já existe, pedido que já existe e dúvidas não.
                     novo = grupo == "O PROGRAMA FARIA" and "faz o pedido" in texto
@@ -624,7 +629,7 @@ class Painel:
         itens = [i for i in todos if not i["removido"] and i.get("portal") in self.portais]
         conta = {rotulo: sum(i["situacao"] == rotulo for i in itens) for rotulo, _ in SITUACOES.values()}
         equipe = conta[SITUACOES["ja_tem_guia"][0]]
-        nada = (SITUACOES["ja_tem_guia"][0], SITUACOES["no_pacote"][0])  # a equipe já autorizou, ou vai na guia do mês: nada a fazer
+        nada = (SITUACOES["ja_tem_guia"][0], SITUACOES["no_pacote"][0], SITUACOES["sem_guia"][0])  # a equipe já autorizou, ou vai na guia do mês: nada a fazer
         com_equipe = [i for i in itens if i["etapa"] == "na_lista" and i["situacao"] in nada]
         feitos = sum(i["etapa"] == "concluido" for i in itens) + len(com_equipe)  # já autorizado pela equipe: nada a fazer
         return {
@@ -757,7 +762,7 @@ class Painel:
             for i in self.itens_ativos(dia):
                 if i["removido"] or i["decisao"] == CONFERIR or i["etapa"] not in ("na_lista", "interrompido", "processando"):
                     continue
-                if i["situacao"] in (equipe, SITUACOES["no_pacote"][0]):  # a equipe já autorizou, ou vai na guia do mês: nada a fazer
+                if i["situacao"] in (equipe, SITUACOES["no_pacote"][0], SITUACOES["sem_guia"][0]):  # a equipe já autorizou, ou vai na guia do mês: nada a fazer
                     continue
                 quem = (dia, i["cpf"] or i["chave"])  # a mesma paciente faz todas as guias de uma vez
                 (com_pedido if i["decisao"] == PREPARAR and i["precisa_pedido"] != 0 else so_guia).add(quem)

@@ -89,13 +89,26 @@ As regras ficam em `tenants/nova-gesta/medical_orders.json`.
 - Código que o catálogo não sabe ler (ex.: colposcopia 41301544, Doppler que sobra, 40901211 com quantidade 1): uma pessoa, e a mensagem diz qual código.
 - Antes de mandar um caso para uma pessoa, a conferência olha Códigos e Guia: **se a equipe já lançou a guia, aparece "Autorizada (equipe)"**, e não "Para uma pessoa".
 
+### Laboratório e o que não pede guia
+
+Pular o pedido médico não é pular a guia: uma consulta não tem pedido, mas tem guia. Já laboratório, vacina, "só particular" e o que a
+clínica não faz **não pedem guia nenhuma** (`sem_guia` nas regras de `pular` e `agendas_sem_guia`, no catálogo). No painel aparecem como
+**"Não pede guia"**. Em 29/12/2026, sem essa trava, duas agendas de laboratório saíram com a guia de consulta (10101012) no Saúde Caixa e foram canceladas.
+
+Para cancelar no Saúde Caixa são **dois passos**, na tela Cancelamento: "Cancelar Guia" e depois "Cancelar Autorização". O portal diz
+"Cancelamento efetuado com sucesso" já no primeiro, com a autorização ainda valendo. A prova é a guia sair da tela Cancelamento (`cancel_guide`).
+
 ### Onde o programa acha o código, quando a equipe não lançou
 
 Na ordem (o que a equipe lança em Códigos e Guia sempre vale mais):
 
 1. **Códigos e Guia** do atendimento.
 2. **Códigos aprendidos** com as guias da equipe (`scripts/aprender_codigos.py`, `data/codigos_aprendidos.json`).
-3. **Código da regra** (`tuss` no catálogo), que pode ser diferente por convênio, como a equipe faz em cada um. Exemplos: endovaginal do 1º trimestre 40901300 no GDF e 40901297 no Saúde Caixa; nutrição com 4 códigos no GDF e 3 no Saúde Caixa.
+3. **Código da regra** (`tuss` no catálogo), que pode ser diferente por convênio, como a equipe faz em cada um. Exemplo: endovaginal do 1º trimestre 40901297 nos dois; nutrição com 4 códigos no GDF e 3 no Saúde Caixa.
+
+**A lista certa é a tabela do convênio: Config > Tabelas > (convênio) > editar > aba Códigos.** O programa lê a tabela inteira
+(GDF e Saúde Caixa em menos de 1 segundo cada) uma vez por hora e confere nela. O mapa convênio → tabela é `tabelas_igut`, no catálogo;
+convênio novo: acrescente uma linha ali. Código que não está na tabela (ex.: fono e nutrição no Saúde Caixa) ainda pode valer pelas listas do atendimento:
 
 O código só vale se o convênio aceita. Isso quer dizer: estar nas listas da clínica na janela **Códigos** do iGUT ("Códigos para Atendimento" e "-TIPO-") **ou** na tabela completa do convênio (o botão Buscar dessa janela). No Saúde Caixa, as ecografias só estão na tabela completa, e as terapias só nas listas.
 

@@ -7,6 +7,7 @@ está aberto. Nenhum atendimento é aberto por causa destas leituras.
 from __future__ import annotations
 
 import base64
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -14,8 +15,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
+from core.connectors import igut_tables
 from core.connectors.igut_orders import OrderPreparationError, _alnum, _digits
 from core.domain.medical_order_catalog import OrderPlan
+
+logger = logging.getLogger(__name__)
 
 # exames_<n>_<AAAAMMDD>_<atendimento>_<prontuário>_<CPF>_<NOME>.pdf
 _STORED_FILE = re.compile(r"^(?:exames|relatoriomedico)_\d+_(\d{4})(\d{2})(\d{2})_(\d+)_(\d+)_(\d{11})_", re.I)
@@ -206,13 +210,23 @@ class IgutRecords:
         )
         return {cell for cell in firsts if re.fullmatch(r"\d{8}", cell)}
 
-    async def accepted(self, appointment_id: str, codes: list[str]) -> set[str]:
-        """Dos `codes`, os que o convênio do atendimento aceita: os das listas da clínica ("Códigos para Atendimento" e "-TIPO-")
+    async def accepted(self, appointment_id: str, codes: list[str], table: str = "") -> set[str]:
+        """Dos `codes`, os que o convênio do atendimento aceita. Primeiro a tabela do convênio (`table`: Config > Tabelas, no iGUT),
+        que é a lista certa da clínica; só o que não está nela é procurado nas listas do atendimento: as da clínica ("Códigos para Atendimento" e "-TIPO-")
         ou os da tabela completa do convênio no iGUT (o botão Buscar da janela Códigos). Caso real (29/12/2026): no Saúde Caixa,
         as ecografias só estão na tabela completa, e as terapias só nas listas da clínica."""
         wanted = list(dict.fromkeys(c for c in codes if re.fullmatch(r"\d{8}", str(c))))
-        quick = await self.insurance_codes(appointment_id) if wanted else set()
-        found = {c for c in wanted if c in quick}
+        found: set[str] = set()
+        if wanted and table:
+            try:
+                official = await igut_tables.table(self.page, table)
+                found = {c for c in wanted if c in official}
+            except igut_tables.TableError as exc:
+                logger.warning("Tabela %s: %s Vou conferir pelas listas do atendimento.", table, exc)
+        if found == set(wanted):
+            return found
+        quick = await self.insurance_codes(appointment_id)
+        found |= {c for c in wanted if c in quick}
         for code in wanted:
             if code in found:
                 continue

@@ -320,6 +320,32 @@ class MedicalOrderCatalog:
 
     # ------------------------------------------------------------------ decisão
 
+    def table(self, insurance: str) -> str:
+        """O nome da tabela de códigos do convênio em Config > Tabelas, no iGUT ("INAS - GDF" -> "GDF").
+
+        Vazio quando não está no mapa ou serve a mais de uma: nunca escolhe uma parecida.
+        """
+        who = normalize_text(insurance)
+        names = self.data.get("tabelas_igut") or {}
+        found = {t for key, t in names.items() if not key.startswith("_") and re.search(rf"\b{re.escape(normalize_text(key))}\b", who)}
+        return found.pop() if len(found) == 1 else ""
+
+    def no_guide(self, appt: dict[str, Any]) -> str:
+        """Por que este atendimento não pede guia nenhuma (laboratório, particular, o que a clínica não faz). Vazio = pede.
+
+        Pular o pedido médico não é o mesmo que pular a guia: uma consulta não tem pedido e tem guia; um exame de laboratório
+        não pode virar guia de consulta.
+        """
+        prof = appt.get("professional") or {}
+        who = normalize_text(f"{prof.get('name') or ''} {prof.get('specialty') or ''}")
+        for agenda, why in (self.data.get("agendas_sem_guia") or {}).items():
+            if agenda in who:
+                return why
+        found, unknown = self._read(self._kind(appt), self._words(_text(prof.get("specialty"))), "GINECOLOGIA")
+        if found and not unknown and all(f.tipo == "pular" and f.regra.get("sem_guia") for f in found):
+            return " ".join(dict.fromkeys(f.regra["motivo"] for f in found))
+        return ""
+
     def plan(
         self, appt: dict[str, Any], *, incluir_particular: bool = False, triagem_em_outro_horario: bool = False,
         guia: str | None = None,

@@ -2487,7 +2487,7 @@ class Registros:
     async def insurance_codes(self, appointment_id: str) -> set[str]:
         return self.aceitos
 
-    async def accepted(self, appointment_id: str, codes: list[str]) -> set[str]:
+    async def accepted(self, appointment_id: str, codes: list[str], table: str = "") -> set[str]:
         return {c for c in codes if c in self.aceitos}
 
 

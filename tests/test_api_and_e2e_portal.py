@@ -115,8 +115,11 @@ async def test_e2e_ai_browser_agent_authorized_denied_and_captcha(tmp_path: Path
         except Exception:
             time.sleep(0.1)
 
-    order_pdf = tmp_path / "pedido_medico.pdf"
-    order_pdf.write_bytes(_build_minimal_pdf(["PEDIDO MEDICO VALIDO - DRA CAMILA CRM 24314"]))
+    def order_pdf(patient: str) -> str:
+        """O pedido de cada paciente traz o nome dela: sem isso o sistema não envia (pode ser de outra pessoa)."""
+        path = tmp_path / f"pedido_medico_{patient.split()[0]}.pdf"
+        path.write_bytes(_build_minimal_pdf(["PEDIDO MEDICO VALIDO - DRA CAMILA CRM 24314", f"PACIENTE: {patient}"]))
+        return str(path)
 
     valid_dossier = {
         "convenio": {"numero_carteirinha": "0045012345678901", "validade": "2027-12-31"},
@@ -149,7 +152,7 @@ async def test_e2e_ai_browser_agent_authorized_denied_and_captcha(tmp_path: Path
                 appointment_type="Ecografia Obstétrica",
                 appointment_date="2026-11-25",
                 procedure_codes=["40901238"],
-                metadata={"medical_order_local_path": str(order_pdf)},
+                metadata={"medical_order_local_path": order_pdf("MARIA CLARA ALVES")},
             )
         )
         res_ok = await orch.process_job(
@@ -181,7 +184,7 @@ async def test_e2e_ai_browser_agent_authorized_denied_and_captcha(tmp_path: Path
                 appointment_type="Ecografia",
                 appointment_date="2026-11-25",
                 procedure_codes=["40901238"],
-                metadata={"medical_order_local_path": str(order_pdf)},
+                metadata={"medical_order_local_path": order_pdf("CARLA NEGADA")},
             )
         )
         res_denied = await orch.process_job(
@@ -207,7 +210,7 @@ async def test_e2e_ai_browser_agent_authorized_denied_and_captcha(tmp_path: Path
                 appointment_type="Ecografia",
                 appointment_date="2026-11-25",
                 procedure_codes=["40901238"],
-                metadata={"medical_order_local_path": str(order_pdf)},
+                metadata={"medical_order_local_path": order_pdf("PACIENTE CAPTCHA")},
             )
         )
         res_captcha = await orch.process_job(

@@ -1321,6 +1321,33 @@ class BennerWesConnector:
     # Cancelamento
     # ------------------------------------------------------------------
 
+    async def _find_in_cancel_list(self, authorization: str) -> str:
+        """O link da guia na tela Cancelamento, que só mostra as que ainda podem ser canceladas. Vazio se não está lá."""
+        await self._open_sp_sadt_menu()
+        cancel_href = await self._benner.evaluate(
+            """() => [...document.querySelectorAll('a')]
+                .filter(a => (a.innerText||'').trim() === 'Cancelamento')
+                .map(a => a.getAttribute('href') || '')[0] || ''"""
+        )
+        if not cancel_href:
+            raise BennerWesError("Menu 'Cancelamento' não encontrado.")
+        await self._benner.goto(BENNER_BASE + cancel_href, wait_until="commit", timeout=90_000)
+        await self._wait(8)
+        field = self._benner.locator("input[name=srch]").first
+        await field.fill(authorization)
+        await field.press("Enter")
+        await self._wait(8)
+        return await self._benner.evaluate(
+            """(auth) => {
+                const tr = [...document.querySelectorAll('tr')].find(tr => {
+                    const tds = [...tr.querySelectorAll(':scope > td')];
+                    return tds.some(td => (td.innerText||'').trim() === auth);
+                });
+                return tr ? (tr.querySelector('a')?.getAttribute('href') || '') : '';
+            }""",
+            authorization,
+        )
+
     async def cancel_guide(self, authorization: str) -> dict[str, Any]:
         """Cancela uma guia na tela Cancelamento do Benner WES."""
         result: dict[str, Any] = {"status": "FAILED", "authorization": authorization}
@@ -1330,40 +1357,25 @@ class BennerWesConnector:
             return result
 
         try:
-            await self._open_sp_sadt_menu()
-            cancel_href = await self._benner.evaluate(
-                """() => [...document.querySelectorAll('a')]
-                    .filter(a => (a.innerText||'').trim() === 'Cancelamento')
-                    .map(a => a.getAttribute('href') || '')[0] || ''"""
-            )
-            if not cancel_href:
-                raise BennerWesError("Menu 'Cancelamento' não encontrado.")
-            await self._benner.goto(BENNER_BASE + cancel_href, wait_until="commit", timeout=90_000)
-            await self._wait(8)
-            field = self._benner.locator("input[name=srch]").first
-            await field.fill(authorization)
-            await field.press("Enter")
-            await self._wait(8)
-
-            href = await self._benner.evaluate(
-                """(auth) => {
-                    const tr = [...document.querySelectorAll('tr')].find(tr => {
-                        const tds = [...tr.querySelectorAll(':scope > td')];
-                        return tds.some(td => (td.innerText||'').trim() === auth);
-                    });
-                    return tr ? (tr.querySelector('a')?.getAttribute('href') || '') : '';
-                }""",
-                authorization,
-            )
+            href = await self._find_in_cancel_list(authorization)
             if not href:
                 raise BennerWesError(f"Guia {authorization} não encontrada para cancelamento.")
             await self._benner.goto(BENNER_BASE + href, wait_until="commit", timeout=60_000)
             await self._wait(5)
+            # São dois passos: "Cancelar Guia" (só na finalizada) e depois "Cancelar Autorização". O portal diz "Cancelamento
+            # efetuado com sucesso" já no primeiro, com a autorização ainda valendo (caso real, 29/12/2026).
+            clicked = await self._click_link_exact("Cancelar Guia")
+            if clicked:
+                await self._wait(8)
             if not await self._click_link_exact("Cancelar Autorização"):
-                raise BennerWesError("Link 'Cancelar Autorização' não encontrado.")
+                raise BennerWesError(
+                    "Cancelei a guia, mas não achei 'Cancelar Autorização': a autorização continua valendo." if clicked
+                    else "Não achei o botão de cancelar nesta guia."
+                )
             await self._wait(8)
             body = await self._body_text()
-            if "Cancelamento efetuado com sucesso" in body or "Cancelada" in body:
+            # A prova é a guia sair da tela Cancelamento. "Cancelada" não serve: está no menu do portal em toda página.
+            if "Cancelamento efetuado com sucesso" in body and not await self._find_in_cancel_list(authorization):
                 result["status"] = "CANCELLED"
                 result["message"] = "Cancelamento efetuado com sucesso."
             else:

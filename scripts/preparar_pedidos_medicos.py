@@ -304,7 +304,7 @@ async def with_extra_codes(records: IgutRecords, plan: OrderPlan, codes: list[st
     if not codes or not extra:
         return codes
     try:
-        accepted = await records.accepted(str(plan.appointment["appointment_id"]), list(extra))
+        accepted = await records.accepted(str(plan.appointment["appointment_id"]), list(extra), catalog.table(plan.appointment["insurance"]["name"]))
     except (OrderPreparationError, PlaywrightError) as exc:
         print(f"  Não consegui ler os códigos do convênio no iGUT ({str(exc).splitlines()[0]}): a guia vai sem {', '.join(extra)}.")
         return codes
@@ -733,6 +733,9 @@ async def authorize(
         if a.get("coberto_por"):
             note(plan, "no_pacote", a["coberto_por"])
             continue
+        if orch.order_catalog and (why_not := orch.order_catalog.no_guide(a)):
+            note(plan, "sem_guia", why_not)
+            continue
         if plan.decisao == PREPARAR and "pdf" not in load_done().get(plan.chave, {}):
             team = {}
             if not plan.guia:  # guia que a equipe já pediu não precisa de pedido novo: só conferir
@@ -876,6 +879,9 @@ async def simulate(
         if a.get("coberto_por"):
             put("NA GUIA DO MÊS", a["coberto_por"])
             continue
+        if orch.order_catalog and (why_not := orch.order_catalog.no_guide(a)):
+            put("NÃO PEDE GUIA", why_not)
+            continue
         if plan.decisao == CONFERIR:
             # Mesmo sem saber qual pedido fazer: se a equipe já lançou a guia no iGUT, não há nada para uma pessoa fazer.
             try:
@@ -959,7 +965,7 @@ async def simulate(
             put("O PROGRAMA FARIA", "; ".join(todo) + ".")
         except (OrderPreparationError, PlaywrightError) as exc:
             put("PARA UMA PESSOA", why(exc))
-    for title in ("O PROGRAMA FARIA", "GUIA VENCIDA", "JÁ TEM GUIA", "SEM LOGIN DO PORTAL", "PARA UMA PESSOA", "SEM AUTORIZAÇÃO"):
+    for title in ("O PROGRAMA FARIA", "GUIA VENCIDA", "JÁ TEM GUIA", "SEM LOGIN DO PORTAL", "PARA UMA PESSOA", "SEM AUTORIZAÇÃO", "NÃO PEDE GUIA"):
         if groups.get(title):
             print(f"\n=== {title}: {len(groups[title])} ===")
             for line in groups[title]:
@@ -1041,7 +1047,8 @@ async def fill_codes(records: Any, catalog: MedicalOrderCatalog, tabela: dict[st
     if not main:
         return
     try:
-        accepted = await records.accepted(str(plan.appointment["appointment_id"]), [*main, *extra])
+        accepted = await records.accepted(
+            str(plan.appointment["appointment_id"]), [*main, *extra], catalog.table(plan.appointment["insurance"]["name"]))
     except (OrderPreparationError, PlaywrightError):
         return
     if all(c in accepted for c in main):

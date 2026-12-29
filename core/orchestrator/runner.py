@@ -214,6 +214,13 @@ class GuideOrchestrator:
             specialty = appt["professional"]["specialty"]
             appt_type = appt["appointment_type"]
 
+            # Laboratório e o que a clínica não autoriza: sem esta trava, o código padrão seria o de consulta.
+            why = self.order_catalog.no_guide(appt) if self.order_catalog else ""
+            if why:
+                logger.info("Atendimento %s sem guia: %s", appt["appointment_id"], why)
+                skipped_unmapped += 1
+                continue
+
             route = self._route(appt)
             if route is None:
                 if "PARTICULAR" in _norm(insurance_name) or not insurance_name:
