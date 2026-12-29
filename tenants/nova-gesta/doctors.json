@@ -29,17 +29,19 @@
   },
   {
     "name": "MARIANA FURTADO SILVA",
-    "crm": "",
+    "crm": "27905",
     "uf": "DF",
     "cbo": "225250",
-    "specialty": "Ginecologia e Obstetrícia"
+    "specialty": "Ginecologia e Obstetrícia",
+    "_crm": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
   },
   {
     "name": "NARA DO CARMO MOREIRA VIEIRA",
-    "crm": "",
+    "crm": "19761",
     "uf": "DF",
     "cbo": "225250",
-    "specialty": "Ginecologia e Obstetrícia"
+    "specialty": "Ginecologia e Obstetrícia",
+    "_crm": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
   },
   {
     "name": "MANUELLA ARAUJO COUTO",
@@ -55,6 +57,160 @@
     "uf": "DF",
     "cbo": "223605",
     "specialty": "Fisioterapia",
-    "_": "CREFITO 13175, como na guia de fisioterapia da equipe no GDF (10/11/2026)."
+    "_": "CREFITO 13175, como na guia de fisioterapia da equipe no GDF (10/11/2026). Na agenda do iGUT aparece 13171-F; vale o do GDF.",
+    "medico": false
+  },
+  {
+    "name": "ALINE OLIVEIRA LEITE SILVA",
+    "crm": "21019",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ginecologista e Obstetra",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "ANDREA MARTINS DE OLIVEIRA FURTADO",
+    "crm": "16553",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ultrassonografia Obstétrica e Ginecológica",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "CAMILA ARANTES INSUELA",
+    "crm": "31691",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Obstetra e Ecografista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "ELIELSON ALEXANDRE DOS SANTOS",
+    "crm": "8873",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ultrassonografia Obstétrica e Ginecológica",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "ELLEN TIEKO TSUGAMI DALLA COSTA",
+    "crm": "26741",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Obstetrícia",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "JULIAN REIS DA SILVA",
+    "crm": "30879",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ginecologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "KELMA LUANA ABREU DE SIQUEIRA",
+    "crm": "24240",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Reprodução Humana e Ginecologia",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "LARISSA ABU KAMEL LASMAR",
+    "crm": "33717",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ginecologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "MANUELA LAGO MIRANDA",
+    "crm": "35553",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ginecologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "MARCIA ABDALLA TEIXEIRA DA COSTA",
+    "crm": "5234",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Cardiologista/Ecodopplercardiograma fetal",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "MELISSA DE ANDRADE BAQUEIRO",
+    "crm": "25682",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ginecologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "PAULA FARIA CAMPOS",
+    "crm": "26830",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Obstetra e Ecografista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "PAULA REIS POLITO",
+    "crm": "24211",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ginecologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "SANDRA MARA NEVES MENEGUCCI",
+    "crm": "5650",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Ginecologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "THAIS ALMEIDA GUERRA",
+    "crm": "30937",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Dermatologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "THAUANA DIAS DOS SANTOS",
+    "crm": "26424",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Mastologista",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
+  },
+  {
+    "name": "VANESSA DE PONTES CEZARIO BASTOS",
+    "crm": "18713",
+    "uf": "DF",
+    "cbo": "",
+    "specialty": "Endocrinologia e Metabologia",
+    "medico": true,
+    "_": "CRM da agenda do iGUT (profissional_solicitante_crm), lido em 28/12/2026. CBO não informado: o programa usa o padrão."
   }
 ]

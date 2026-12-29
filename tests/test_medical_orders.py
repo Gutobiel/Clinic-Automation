@@ -703,3 +703,16 @@ def test_ecografia_obstetrica_pelo_codigo_do_igut(codigos: list[str], trecho: st
     # A morfológica não diz o trimestre: uma pessoa.
     morfo = EM_USO.plan({**appt("ECOGRAFIA AMBULATORIAL - 15 MIN", conv="SAUDE CAIXA"), "igut_codes": ["40901262"]})
     assert morfo.decisao == CONFERIR and "(40901262)" in morfo.motivo
+
+
+@pytest.mark.parametrize(("tipo", "esp", "principais", "junto"), [
+    ("Us obstétrica simples", "Obstetra", ["40901238"], []),
+    ("US Simples e TV", "Obstetra", ["40901238", "40901300"], []),
+    ("Consulta 30 MIN", "Nutricionista", ["50000560"], ["20101090", "20101104", "41301048"]),  # 7 de 7 guias da equipe no GDF
+    ("US Transvaginal com doppler", "Ginecologista", ["40901300", "40901386"], []),
+    ("COMBO", "Ultrassonografia", [], []),  # o COMBO vem sempre de Códigos e Guia (quantidades)
+])
+def test_codigo_da_guia_pela_regra_quando_a_equipe_nao_lancou(tipo: str, esp: str, principais: list[str], junto: list[str]) -> None:
+    plan = EM_USO.plan(appt(tipo, esp=esp, conv="INAS - GDF"))
+    assert plan.decisao == PREPARAR
+    assert EM_USO.default_codes(plan) == (principais, junto)

@@ -2446,3 +2446,51 @@ def test_o_cid_que_vai_para_a_guia_e_o_que_esta_no_pdf(tmp_path) -> None:
     for cid_no_pdf, esperado in (("CID: N80.0", ["N80.0"]), ("CID: R10.2", ["R10.2"]), ("CID: R10.2 e N80.0", ["R10.2", "N80.0"])):
         pdf.write_bytes(order_pdf([*base, cid_no_pdf, f"Brasília, {HOJE:%d/%m/%Y}"]))
         assert check_order_pdf(pdf, plan, HOJE).cids == esperado
+
+
+def test_pedido_que_ja_existia_assinado_por_medico_da_clinica_serve(tmp_path) -> None:
+    """Caso real (14/01/2027): pedido já feito e assinado pela Dra. Larissa. É um pedido válido; fazer outro duplicaria."""
+    plan = CAT.plan(appt("US Transvaginal"))
+    pdf = tmp_path / "pedido.pdf"
+    pdf.write_bytes(order_pdf(signer="LARISSA ABU KAMEL LASMAR"))
+    sem_lista = check_order_pdf(pdf, plan, HOJE, other_doctor="ANDREA MARTINS DE OLIVEIRA FURTADO")
+    assert any("assinado por LARISSA" in d for d in sem_lista.duvidas)
+    com_lista = check_order_pdf(pdf, plan, HOJE, other_doctor="ANDREA MARTINS DE OLIVEIRA FURTADO",
+                                clinic_doctors=["LARISSA ABU KAMEL LASMAR", MARCONDES])
+    assert com_lista.duvidas == [] and com_lista.assinado_por == ["LARISSA ABU KAMEL LASMAR"]
+    # Quem não é médico da clínica continua em dúvida.
+    pdf.write_bytes(order_pdf(signer="MEDICO DE FORA DA CLINICA"))
+    assert check_order_pdf(pdf, plan, HOJE, clinic_doctors=["LARISSA ABU KAMEL LASMAR"]).duvidas
+
+
+def test_lista_de_medicos_da_clinica_nao_tem_quem_nao_e_medico(settings) -> None:
+    medicos = programa.clinic_doctors(settings)
+    assert "LARISSA ABU KAMEL LASMAR" in medicos and MARCONDES in medicos
+    assert "REGINA SABOIA PINHEIRO LIMA" not in medicos  # fisioterapeuta não assina pedido médico
+
+
+class Registros:
+    """No lugar do iGUT: "Códigos e Guia" do atendimento e a lista de códigos que o convênio aceita."""
+
+    def __init__(self, linhas: list[tuple[str, str]], aceitos: set[str]) -> None:
+        self.linhas, self.aceitos = linhas, aceitos
+
+    async def codes(self, appointment_id: str) -> list[tuple[str, str]]:
+        return self.linhas
+
+    async def insurance_codes(self, appointment_id: str) -> set[str]:
+        return self.aceitos
+
+
+@pytest.mark.parametrize(("linhas", "aceitos", "esperado"), [
+    ([], {"50000560", "20101090", "20101104", "41301048"}, ["50000560", "20101090", "20101104", "41301048"]),
+    ([], {"50000560", "20101090"}, ["50000560", "20101090"]),  # só junta o que o convênio aceita
+    ([], {"20101090"}, []),  # o convênio não aceita o código principal: não chuta, fica para uma pessoa
+    ([("10101012", "CONSULTA EM CONSULTORIO")], {"50000560"}, ["50000560"]),  # o código da consulta não conta
+    ([("50000470", "SESSAO NUTRICAO")], {"50000560"}, []),  # a equipe lançou o dela: vale o dela (fica como está)
+])
+async def test_codigo_pela_regra_so_se_a_equipe_nao_lancou_e_o_convenio_aceita(linhas, aceitos, esperado) -> None:
+    plan = CAT.plan(appt("Consulta 30 MIN", esp="Nutricionista", conv="INAS - GDF"))
+    assert plan.decisao == PREPARAR and plan.codigos == []
+    await programa.fill_codes(Registros(linhas, aceitos), CAT, {}, ROUTER, plan)
+    assert plan.codigos == esperado

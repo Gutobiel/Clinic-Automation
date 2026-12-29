@@ -349,6 +349,7 @@ async def deliver_pdf(
     info = load_done()[plan.chave]
     signed_on = date.fromisoformat(info["assinado_em"][:10])
     other_doctor = plan.appointment["professional"]["name"] if info.get("ja_existia") else ""
+    doctors = clinic_doctors(settings) if info.get("ja_existia") else []
     folder = Path(settings.downloads_dir).resolve() / "pedidos_medicos" / plan.chave
     found: tuple[str, Path] | None = None
     for attempt in range(4):  # o iGUT leva uns segundos para guardar o PDF
@@ -381,7 +382,7 @@ async def deliver_pdf(
                 continue
             pdf = chosen
         found = None
-        check = check_order_pdf(pdf, plan, signed_on, other_doctor=other_doctor)
+        check = check_order_pdf(pdf, plan, signed_on, other_doctor=other_doctor, clinic_doctors=doctors)
         if sozinho and (check.recusado or check.duvidas):
             raise DoubtfulPdf(f"O PDF não bateu com o pedido: {check.recusado or ' '.join(check.duvidas)} Confira em {pdf}")
         if check.recusado:
@@ -411,6 +412,12 @@ async def deliver_pdf(
 # ---------------------------------------------------------------------- iGUT
 
 
+def clinic_doctors(settings: AppSettings) -> list[str]:
+    """Médicos da clínica com CRM (doctors.json). Um pedido que já existia, assinado por um deles, é um pedido válido:
+    é quem pediu o exame, e vira o solicitante da guia. Fisioterapeuta, nutricionista etc. ficam de fora."""
+    return [str(d["name"]) for d in load_tenant_pack(settings.tenant_slug).doctors if d.get("crm") and d.get("medico", True)]
+
+
 async def signed_orders(page: Any, settings: AppSettings, plan: OrderPlan) -> AsyncIterator[tuple[SavedOrder, PdfCheck, Path]]:
     """Pedidos assinados do Prontuário que podem servir para este atendimento, do mais novo para o mais antigo."""
     records, taken = IgutRecords(page), {info.get("igut") for info in load_done().values()}
@@ -419,7 +426,8 @@ async def signed_orders(page: Any, settings: AppSettings, plan: OrderPlan) -> As
         if order.key in taken:
             continue  # já foi usado em outro atendimento
         pdf = await records.download(order, plan, folder)
-        check = pdf and check_order_pdf(pdf, plan, order.data, other_doctor=plan.appointment["professional"]["name"])
+        check = pdf and check_order_pdf(pdf, plan, order.data, other_doctor=plan.appointment["professional"]["name"],
+                                        clinic_doctors=clinic_doctors(settings))
         if not check or check.recusado or not check.parecido:
             continue
         if not check.assinado:
@@ -990,12 +998,13 @@ def parse_day(text: str) -> str:
 
 async def learned_codes(settings: AppSettings, plans: list[OrderPlan]) -> None:
     """Exame sem código em "Códigos": usa o código que a equipe sempre lançou nas guias anteriores do mesmo exame e convênio
-    (data/codigos_aprendidos.json, feito por scripts/aprender_codigos.py). Sem regra segura, o exame fica sem código e para."""
-    from scripts.aprender_codigos import carregar, codigo_aprendido
+    (data/codigos_aprendidos.json, feito por scripts/aprender_codigos.py) ou o da regra (fill_codes). Sem nenhum, para."""
+    from scripts.aprender_codigos import carregar
 
     tabela = carregar()
+    catalog = MedicalOrderCatalog.load(ROOT / "tenants" / settings.tenant_slug / "medical_orders.json")
     todo = [p for p in plans if p.decisao == PREPARAR and not p.guia and not p.codigos]
-    if not todo or not tabela.get("exames") or not cdp_ready():
+    if not todo or not cdp_ready():
         return
     router = PortalRouter(load_tenant_pack(settings.tenant_slug))
     async with async_playwright() as pw:
@@ -1004,16 +1013,36 @@ async def learned_codes(settings: AppSettings, plans: list[OrderPlan]) -> None:
         if page is None:
             return
         for plan in todo:
-            try:
-                rows = await IgutRecords(page).codes(str(plan.appointment["appointment_id"]))
-            except (OrderPreparationError, PlaywrightError):
-                continue
-            if any(c not in router.consult_codes | router.separate_codes and not n.upper().startswith("CONSULTA") for c, n in rows):
-                continue  # a equipe já lançou o código: vale o dela
-            codes, why_ = codigo_aprendido(tabela, plan.appointment["insurance"]["name"], plan.resumo())
-            if codes:
-                plan.codigos = codes
-                plan.avisos.append(why_)
+            await fill_codes(IgutRecords(page), catalog, tabela, router, plan)
+
+
+async def fill_codes(records: Any, catalog: MedicalOrderCatalog, tabela: dict[str, Any], router: PortalRouter, plan: OrderPlan) -> None:
+    """Pedido sem código em "Códigos e Guia": o código aprendido com as guias da equipe ou, sem ele, o da regra (campo tuss),
+    se o convênio aceita. Se a equipe já lançou um código, nada muda: vale o dela."""
+    from scripts.aprender_codigos import codigo_aprendido
+
+    try:
+        rows = await records.codes(str(plan.appointment["appointment_id"]))
+    except (OrderPreparationError, PlaywrightError):
+        return
+    if any(c not in router.consult_codes | router.separate_codes and not n.upper().startswith("CONSULTA") for c, n in rows):
+        return  # a equipe já lançou o código: vale o dela
+    codes, why_ = codigo_aprendido(tabela, plan.appointment["insurance"]["name"], plan.resumo()) if tabela.get("exames") else ([], "")
+    if codes:
+        plan.codigos = codes
+        plan.avisos.append(why_)
+        return
+    main, extra = catalog.default_codes(plan)
+    if not main:
+        return
+    try:
+        accepted = await records.insurance_codes(str(plan.appointment["appointment_id"]))
+    except (OrderPreparationError, PlaywrightError):
+        return
+    if all(c in accepted for c in main):
+        plan.codigos = [*main, *(c for c in extra if c in accepted)]
+        plan.avisos.append(f"Sem código em Códigos e Guia: vai {', '.join(plan.codigos)}, o que a equipe usa para este exame "
+                           "(histórico do GDF) e que o convênio aceita. Se a equipe lançar outro código, vale o dela.")
 
 
 async def monthly_packages(api: IgutApiConnector, catalog: MedicalOrderCatalog, plans: list[OrderPlan]) -> None:

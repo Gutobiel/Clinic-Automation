@@ -453,6 +453,16 @@ class MedicalOrderCatalog:
             codigos=[code for codes in known for code in codes] if all(known) else [],
         )
 
+    def default_codes(self, plan: OrderPlan) -> tuple[list[str], list[str]]:
+        """Códigos da guia pela regra (campo tuss), quando todas as regras do pedido trazem um: (principais, junto)."""
+        rules = {r["id"]: r for r in [*self.data["exames"], *self.data["relatorios"]]}
+        chosen = [rules.get(rid) for rid in plan.regras]
+        if not chosen or not all(r and r.get("tuss") for r in chosen):
+            return [], []
+        main = list(dict.fromkeys(c for r in chosen for c in r["tuss"]))
+        extra = list(dict.fromkeys(c for r in chosen for c in r.get("codigos_junto", []) if c not in main))
+        return main, extra
+
     def orders(self, appt: dict[str, Any], **options: Any) -> list[OrderPlan]:
         """Um pedido por guia do convênio.
 

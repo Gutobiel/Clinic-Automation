@@ -130,10 +130,13 @@ def order_of_other_patient(path: Path, name: str, cpf: str) -> str:
     return ""
 
 
-def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_doctor: str = "") -> PdfCheck:
+def check_order_pdf(
+    path: Path, plan: OrderPlan, signed_on: date, *, other_doctor: str = "", clinic_doctors: list[str] | None = None
+) -> PdfCheck:
     """Confere se o PDF é o pedido desta paciente, assinado pelo médico certo no dia certo.
 
     `other_doctor`: num pedido que já existia, também vale a assinatura do médico do atendimento.
+    `clinic_doctors`: num pedido que já existia, vale a assinatura de qualquer médico da clínica (quem pediu o exame).
     """
     result = PdfCheck()
     data = path.read_bytes()
@@ -187,7 +190,7 @@ def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_docto
         result.duvidas.append("O PDF não tem assinatura digital. Confira se aparece a assinatura do médico.")
         return result
     result.assinado, result.assinado_por = True, list(signers)
-    right = [d for d in (plan.medico, other_doctor) if d]
+    right = [d for d in (plan.medico, other_doctor, *(clinic_doctors or [])) if d]
     if not any(same_doctor(s, d) or same_doctor(d, s) for s in result.assinado_por for d in right):
         who = ", ".join(result.assinado_por) or "alguém que não consegui identificar"
         result.duvidas.append(f"O PDF foi assinado por {who}, e o pedido é de {plan.medico}.")
