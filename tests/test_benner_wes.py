@@ -207,3 +207,32 @@ def test_pedido_grande_demais_ou_sem_arquivo_nao_sai(tmp_path) -> None:
         r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P", procedure_codes=["40901300"],
                                                   order_pdf=arquivo, order_date=hoje, cid="Z01.4"))
         assert r["status"] == "NEEDS_PERSON" and motivo in r["denial_reason"] and b.abertas == []
+
+
+def _tabela(linhas: list[tuple[str, str, str]]) -> str:
+    corpo = "".join(f"<tr><td><img></td><td>{a}</td><td>{a}</td><td>{d}</td><td>{n}</td><td>{n}</td></tr>" for a, d, n in linhas)
+    return f"<html><body><table>{corpo}</table></body></html>"
+
+
+def test_lista_so_vale_quando_mostra_a_busca_desta_paciente() -> None:
+    """Caso real (28/12/2026): com o portal lento, a lista ainda era a de antes e a paciente parecia não ter guia."""
+    from playwright.async_api import async_playwright
+
+    async def rodar() -> list[bool]:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            b = BennerWesConnector(dry_run=False)
+            b._benner = page
+            resultados = []
+            for html in (
+                _tabela([("90000001", "28/12/2026 10:00:00", "PACIENTE TESTE"), ("90000002", "28/12/2026 10:05:00", "PACIENTE TESTE")]),
+                "<html><body><table><tr><td>Nenhum registro foi encontrado.</td></tr></table></body></html>",
+                _tabela([("1", "01/01/2026 10:00:00", "OUTRA PESSOA")]),  # a lista de antes da busca
+            ):
+                await page.set_content(html)
+                resultados.append(await b._list_ready("PACIENTE TESTE", seconds=3))
+            await browser.close()
+            return resultados
+
+    assert _asyncio.run(rodar()) == [True, True, False]

@@ -649,10 +649,18 @@ class BennerWesConnector:
         """
         await self._goto_guia_list()
         await self._search_guia_list(patient_name)
+        if not await self._list_ready(patient_name):
+            raise BennerNeedsPersonError(
+                "A lista de guias do Saúde Caixa não carregou a busca desta paciente (portal lento): sem ver as guias dela, "
+                "o programa não pede guia nova. Tente de novo em alguns minutos."
+            )
         more = self._benner.get_by_role("link", name="40", exact=True).first
-        if await more.count():
-            await more.click()
-            await self._wait(6)
+        try:
+            if await more.count() and await more.is_visible():
+                await more.click(timeout=8_000)
+                await self._wait(6)
+        except Exception as exc:  # sem "Ver 40", lê de 20 em 20: dá o mesmo resultado, só demora mais
+            logger.info("Ver 40 por página não respondeu (%s); seguindo de 20 em 20.", exc)
         result: list[dict[str, str]] = []
         seen: set[str] = set()
         for page_no in range(1, MAX_LIST_PAGES + 1):
@@ -677,13 +685,39 @@ class BennerWesConnector:
                         }
                     )
             following = self._benner.get_by_role("link", name=str(page_no + 1), exact=True).first
-            if not await following.count():
+            if not await following.count() or not await following.is_visible():
                 return result
-            await following.click()
+            try:
+                await following.click(timeout=15_000)
+            except Exception as exc:
+                raise BennerNeedsPersonError(
+                    f"Não consegui abrir a página {page_no + 1} da lista de guias desta paciente no Saúde Caixa ({exc.__class__.__name__}): "
+                    "sem ver todas, o programa não pede guia nova."
+                ) from exc
             await self._wait(6)
         raise BennerNeedsPersonError(
             f"A lista de guias desta paciente no Saúde Caixa tem mais de {MAX_LIST_PAGES} páginas: confira à mão se já há guia."
         )
+
+    async def _list_ready(self, patient_name: str, seconds: int = 45) -> bool:
+        """A lista mostra o resultado DESTA busca: todas as linhas com o nome da paciente, ou "Nenhum registro foi encontrado".
+        Caso real (28/12/2026): com o portal lento, a lista ainda era a de antes e a paciente parecia não ter guia."""
+        for _ in range(seconds // 3):
+            state = await self._benner.evaluate(
+                """(name) => {
+                    if ((document.body.innerText || '').includes('Nenhum registro foi encontrado')) return 'vazia';
+                    const rows = [...document.querySelectorAll('tr')]
+                        .map(tr => [...tr.querySelectorAll(':scope > td')].map(td => (td.innerText || '').trim()).filter(Boolean))
+                        .filter(t => t.length >= 4 && /^\\d+$/.test(t[0]));
+                    if (!rows.length) return 'carregando';
+                    return rows.every(t => t.some(x => x.includes(name))) ? 'pronta' : 'outra';
+                }""",
+                patient_name,
+            )
+            if state in ("vazia", "pronta"):
+                return True
+            await asyncio.sleep(3)
+        return False
 
     async def open_guide(self, authorization: str) -> None:
         """Abre o detalhe de uma guia pela autorização."""
