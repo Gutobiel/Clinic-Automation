@@ -279,3 +279,34 @@ async def test_calendario_escolhe_varios_dias_e_explica_os_botoes(servidor) -> N
         await page.click("#ar-atualizar")
         await expect(page.locator("#ar-quando")).to_contain_text("lido às")
         await browser.close()
+
+
+async def test_filtro_por_convenio(servidor) -> None:
+    """A lista filtra por convênio, como já filtra por especialidade e profissional."""
+    from playwright.async_api import async_playwright, expect
+
+    from test_painel import AMANHA
+
+    url, _ = servidor
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        page = await browser.new_page(viewport={"width": 1400, "height": 900})
+        page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        await page.goto(f"{url}/painel")
+        await page.fill("#nome", "Ana da Recepção")
+        await page.fill("#senha", "senha-da-equipe")
+        await page.click("#form-entrada button[type=submit]")
+        await expect(page.locator("#app")).to_be_visible()
+        await page.fill("#dia", AMANHA)
+        await page.dispatch_event("#dia", "change")
+        await page.click("#carregar")
+        await expect(page.locator("#tabela tbody tr").first).to_be_visible(timeout=15_000)
+        await page.check("#todos")  # com os convênios que o sistema ainda não faz, há mais de um convênio na lista
+        opcoes = await page.eval_on_selector("#f-convenio", "s => [...s.options].map(o => o.value).filter(Boolean)")
+        assert len(opcoes) >= 2, opcoes
+        todas = await page.locator("#tabela tbody tr").count()
+        await page.select_option("#f-convenio", opcoes[0])
+        await expect(page.locator("#tabela tbody tr")).not_to_have_count(todas)
+        convenios = await page.eval_on_selector_all("#tabela tbody tr", "rs => rs.map(r => r.innerText)")
+        assert convenios and all(opcoes[0].split()[0] in t for t in convenios), convenios
+        await browser.close()
