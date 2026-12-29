@@ -13,8 +13,16 @@ Para quem vai preparar um computador novo da clínica. Não é preciso saber pro
 
 O código está no GitHub da AEGIS. **O GitHub não tem senhas nem dados de pacientes**: eles ficam só no arquivo `.env` e na pasta `data`, que nunca são enviados.
 
-- **Sem Git**: na página do repositório, clique em **Code > Download ZIP**, escolha a versão (ramificação) indicada pela equipe técnica e extraia a pasta, por exemplo em `C:\NovaGesta\Clinic-Automation`.
-- **Com Git**: `git clone <endereço do repositório>` e `git checkout <ramificação indicada>`.
+Endereço: **https://github.com/Gutobiel/Clinic-Automation**. A versão com o pedido médico, o painel, o GDF e o Saúde Caixa está na ramificação **`feat/pedido-medico-igut-v2`** (ainda não está na `main`).
+
+- **Sem Git** (mais simples): abra https://github.com/Gutobiel/Clinic-Automation/tree/feat/pedido-medico-igut-v2, clique no botão verde **Code > Download ZIP** e extraia a pasta, por exemplo em `C:\NovaGesta\Clinic-Automation` (de preferência um caminho sem acentos).
+- **Com Git** (facilita atualizar depois), no PowerShell:
+
+  ```powershell
+  git clone https://github.com/Gutobiel/Clinic-Automation.git C:\NovaGesta\Clinic-Automation
+  cd C:\NovaGesta\Clinic-Automation
+  git checkout feat/pedido-medico-igut-v2
+  ```
 
 ## 2. Instalar
 
@@ -37,6 +45,34 @@ Rode `scripts\renovar_google_oauth.bat` e entre com a conta Google da clínica q
 3. No painel, clique no selo **iGUT** para abrir o Chrome do iGUT e entre com o login do médico.
 
 Pronto. A rotina do dia está no [manual do painel](08-painel-operacional.md).
+
+## Rodar à mão, sem os atalhos
+
+Os arquivos `.bat` só chamam estes comandos. No PowerShell, dentro da pasta do sistema:
+
+```powershell
+cd C:\NovaGesta\Clinic-Automation
+
+# instalar (uma vez, ou depois de atualizar)
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m playwright install chromium
+
+# abrir o painel (deixe esta janela aberta; para fechar o painel, Ctrl+C ou feche a janela)
+.venv\Scripts\python.exe -X utf8 scripts\iniciar_painel.py
+```
+
+O navegador abre sozinho em **http://127.0.0.1:8765/painel**. Se não abrir, cole esse endereço no Chrome. O painel só abre neste computador (127.0.0.1).
+
+Para ver, sem gravar nada, o que o sistema faria com a agenda de um dia (sem o painel):
+
+```powershell
+.venv\Scripts\python.exe -X utf8 scripts\preparar_pedidos_medicos.py --data 15/01/2027 --simular
+```
+
+Para rodar os testes automáticos: `.venv\Scripts\python.exe -m pytest -q`.
+
+> O histórico do painel (listas, aprovações, problemas) fica em `data\clinic_automation.db`, **só neste computador**. Outro computador começa com o painel vazio. Só um computador por vez deve apertar **Iniciar**, e o portal do Saúde Caixa aceita uma sessão por vez.
 
 ## Atualizar para uma versão nova
 
