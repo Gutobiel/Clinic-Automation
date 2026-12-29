@@ -2435,3 +2435,14 @@ async def test_saude_caixa_com_pedido_sem_tipo_de_atendimento_configurado_nao_en
     result = (await orch.process_job(saved.id))["job"]
     # 40901300 (ecografia) não está na tabela deste teste: não chuta o tipo de atendimento
     assert called == [] and "tipo de atendimento" in str(result["denial_reason"]) and "Nada foi enviado" in str(result["denial_reason"])
+
+
+def test_o_cid_que_vai_para_a_guia_e_o_que_esta_no_pdf(tmp_path) -> None:
+    """Relatório com "qualquer um" dos CIDs: a ficha guarda só os que o PDF assinado traz (a guia leva o primeiro)."""
+    plan = CAT.plan(appt("Consulta Semanal", esp="Fisioterapeuta geral", conv="INAS - GDF"))
+    assert plan.relatorio and plan.relatorio.cids_modo == "qualquer" and plan.cids[0] == "R10.2"
+    pdf = tmp_path / "relatorio.pdf"
+    base = ["RELATÓRIO CLÍNICO FISIOTERAPÊUTICO", "Paciente: Paciente Teste Silva   CPF: 529.982.247-25", "Assoalho pélvico, 4 sessões"]
+    for cid_no_pdf, esperado in (("CID: N80.0", ["N80.0"]), ("CID: R10.2", ["R10.2"]), ("CID: R10.2 e N80.0", ["R10.2", "N80.0"])):
+        pdf.write_bytes(order_pdf([*base, cid_no_pdf, f"Brasília, {HOJE:%d/%m/%Y}"]))
+        assert check_order_pdf(pdf, plan, HOJE).cids == esperado

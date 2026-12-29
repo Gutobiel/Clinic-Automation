@@ -216,6 +216,15 @@ def _doctor(name: str) -> str:
     return re.sub(r"^DRA?\.? ", "", _norm(name))
 
 
+def sp_sadt_rules(rules: dict[str, Any], codes: tuple[str, ...] | list[str]) -> dict[str, Any]:
+    """As regras da guia para estes códigos: o tipo de atendimento muda com o que é pedido (terapia, consulta, exame)."""
+    table = {k: v for k, v in (rules.get("tipo_atendimento_por_codigo") or {}).items() if k != "_"}
+    kinds = {table[c] for c in codes if c in table}
+    if len(kinds) > 1:
+        raise MaidaNeedsPersonError(f"Os códigos {', '.join(codes)} pedem tipos de atendimento diferentes ({', '.join(sorted(kinds))}).")
+    return {**rules, "tipo_atendimento": kinds.pop()} if kinds else dict(rules)
+
+
 def gdf_professional_matches(option: str, name: str) -> bool:
     """'17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL': o portal corta o nome em 40 letras."""
     shown, wanted = _norm(option.partition(" - ")[2]), _doctor(name)
@@ -1844,6 +1853,7 @@ class MaidaGdfConnector:
             # Desde o pedido, ou dos últimos dias se o pedido é recente: a equipe pode ter pedido a mesma guia com outro pedido
             # (que não está no iGUT) antes do pedido do sistema.
             since = min(request.order_date[:10], (date.today() - timedelta(days=CONSULTA_RECENTE_DIAS)).isoformat())
+            rules = sp_sadt_rules(rules, request.codes)  # depois do pacote do mês, que pode trocar os códigos
             known = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=since)
             same = await self._same_guides(known, request.codes)
             if same:

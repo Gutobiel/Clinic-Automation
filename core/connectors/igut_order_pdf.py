@@ -33,6 +33,7 @@ class PdfCheck:
     assinado: bool = False
     parecido: bool = False  # traz pelo menos um exame do pedido ou, no relatório, um CID dele
     sessoes: str = ""
+    cids: list[str] = field(default_factory=list)  # os CIDs do pedido que estão escritos no PDF, na ordem do catálogo
 
 
 async def keep_downloads(browser: Any, folder: Path) -> None:
@@ -173,6 +174,7 @@ def check_order_pdf(path: Path, plan: OrderPlan, signed_on: date, *, other_docto
         # A chave da assinatura tem letras e números que podem parecer um CID.
         body = flat.split("ASSINADODIGITALMENTE")[0]
         cids = [_flat(c) in body for c in plan.cids]
+        result.cids = [c for c, ok in zip(plan.cids, cids) if ok]
         if not (any(cids) if plan.relatorio and plan.relatorio.cids_modo == "qualquer" else all(cids)):
             result.duvidas.append(f"Não achei no PDF o CID {', '.join(plan.cids)}.")
         if plan.relatorio:

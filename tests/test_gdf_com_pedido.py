@@ -342,10 +342,12 @@ async def test_fisioterapia_pede_a_guia_do_mes_com_os_codigos_da_ultima(conector
     antes = (date.fromisoformat(HOJE) - timedelta(days=30)).isoformat()
     portal.guia(codigo="50000179 20203020 40104010", situacao="EXECUTADA", dia=antes)  # a do mês passado, com dinamometria
     mes = mes_que_vem()
-    r = await pede(conector, portal, tmp_path, codes=FISIO, package_month=mes, sessions=4, session_code="50000179")
+    r = await pede(conector, portal, tmp_path, codes=FISIO, cid="R10.2", package_month=mes, sessions=4, session_code="50000179")
     assert r["status"] == "AUTHORIZED", (r.get("denial_reason"), r.get("errors"), r.get("steps"))
     [enviado] = portal.enviados
     assert [i[0] for i in enviado["itens"]] == ["50000179", "20203020", "40104010"]  # os da última guia, não os padrão
+    # Como a equipe: fisioterapia vai como "Outras Terapias", com o CID R10.2.
+    assert "03 - Outras Terapias" in enviado["campos"] and any(str(v).startswith("R102") for v in enviado["campos"])
     assert any(f"Pacote de {mes}: 4 sessões" in p for p in r["steps"])
 
 
@@ -372,3 +374,13 @@ async def test_guia_da_equipe_pedida_antes_do_pedido_do_sistema_tambem_impede(co
     portal.guia(situacao="EM_ANALISE", dia=(date.fromisoformat(HOJE) - timedelta(days=5)).isoformat())
     r = await pede(conector, portal, tmp_path)
     assert r["status"] == "NEEDS_PERSON" and "já tem guia deste exame" in r["denial_reason"] and portal.enviados == []
+
+
+def test_tipo_de_atendimento_pelo_codigo() -> None:
+    """Exame, terapia e consulta de nutrição: o tipo de atendimento é o que a equipe usa no GDF."""
+    from core.connectors.maida_gdf import MaidaNeedsPersonError, sp_sadt_rules
+    assert sp_sadt_rules(REGRAS, ("41401514",))["tipo_atendimento"] == "23 - Exame"
+    assert sp_sadt_rules(REGRAS, ("50000179", "20203020", "20103131"))["tipo_atendimento"] == "03 - Outras Terapias"
+    assert sp_sadt_rules(REGRAS, ("50000560", "20101090", "41301048"))["tipo_atendimento"] == "04 - Consulta"
+    with pytest.raises(MaidaNeedsPersonError):
+        sp_sadt_rules(REGRAS, ("50000179", "50000560"))

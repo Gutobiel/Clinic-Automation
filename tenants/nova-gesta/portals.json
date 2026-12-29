@@ -13,6 +13,11 @@
         "regime": "01 - Ambulatorial",
         "carater": "1 - Eletivo",
         "tipo_atendimento": "23 - Exame",
+        "tipo_atendimento_por_codigo": {
+          "_": "Guias da equipe lidas no GDF em 28/12/2026: fisioterapia (sessão 50000179, eletroestimulação 20203020, biofeedback 20103131, dinamometria 40104010) vai como '03 - Outras Terapias'; nutrição (50000560) como '04 - Consulta'. Os outros (exames) ficam com tipo_atendimento. Códigos que pedem tipos diferentes na mesma guia: para.",
+          "50000179": "03 - Outras Terapias", "20203020": "03 - Outras Terapias", "20103131": "03 - Outras Terapias", "40104010": "03 - Outras Terapias",
+          "50000560": "04 - Consulta"
+        },
         "tabela": "22 - Procedimentos e eventos em saúde",
         "anexo": "03 – Pedido do profissional de saúde"
       },

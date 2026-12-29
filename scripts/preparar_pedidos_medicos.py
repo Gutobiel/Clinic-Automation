@@ -227,7 +227,8 @@ async def send_to_drive(
         "ocr_resumo": f"Pedido médico: {plan.resumo()}",
         "ocr_campos": {
             "data_pedido": signed_on.isoformat(), "medico": check.assinado_por[0] if check and check.assinado_por else plan.medico,
-            "cids": plan.cids, "possui_assinatura": True, "codigos_tuss": codes or [], "sessoes": check.sessoes if check else "",
+            # Só os CIDs escritos no PDF: com "qualquer um", o modelo pode trazer só um deles, e a guia leva o primeiro.
+            "cids": (check.cids if check and check.cids else plan.cids), "possui_assinatura": True, "codigos_tuss": codes or [], "sessoes": check.sessoes if check else "",
         },
         "ocr_alertas": [],
     }
