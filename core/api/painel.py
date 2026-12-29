@@ -267,6 +267,27 @@ DEMONSTRACAO = ("Este computador está em modo demonstração: carrega e confere
                 "Para trabalhar de verdade, feche o painel, rode CONFIGURAR_ACESSOS.bat e responda S na última pergunta.")
 
 
+def procedimento(item: dict[str, Any]) -> str:
+    """O que vai ser feito no atendimento, além do tipo da agenda ("Consulta 30 MIN", "Triagem"...): os exames de
+    Códigos e Guia no iGUT, o pedido que o sistema montou (combo, sessão de fono...) ou os tipos extras da agenda."""
+    plano = item.get("plano") or {}
+    a = plano.get("appointment") or {}
+    resumo = [p.split(" > ") for p in str(item.get("resumo") or "").split("; ") if p.strip()]
+    grupos = list(dict.fromkeys(p[1] if len(p) > 1 else p[0] for p in resumo))
+    if not grupos:  # o plano que foi para uma pessoa também diz o que seria feito
+        relatorio = plano.get("relatorio") or {}
+        grupos = ([str(relatorio.get("modelo") or "")] if relatorio.get("modelo") else
+                  list(dict.fromkeys(str(e.get("subgrupo") or "") for e in plano.get("exames") or [] if isinstance(e, dict) and e.get("subgrupo"))))
+    nomes = list(dict.fromkeys(str(n).removeprefix("US - ").split(" (")[0].strip() for n in (a.get("igut_nomes") or {}).values() if n))
+    if nomes:
+        combo = next((g for g in grupos if "COMBO" in g.upper()), "")
+        return f"{combo}: {', '.join(nomes)}" if combo else ", ".join(nomes)
+    if grupos:
+        return ", ".join(grupos)
+    extras = [str(t.get("nome") or t.get("name") or "") if isinstance(t, dict) else str(t) for t in a.get("tipos_secundarios") or []]
+    return ", ".join(e for e in extras if e)
+
+
 class Painel:
     def __init__(self, settings: AppSettings, automacao: Automacao | None = None, *, medico: str = "") -> None:
         self.settings = settings
@@ -632,6 +653,7 @@ class Painel:
             "aprovacao": aprovacao and {k: aprovacao[k] for k in ("por", "em", "chaves")},
             "indicadores": self.indicadores(dia),
             "itens": [{**{k: v for k, v in i.items() if k not in ("plano", "plano_json", "cpf")}, "automatizado": i.get("portal") in self.portais,
+                       "procedimento": procedimento(i),
                        "especialidade": str(((i["plano"].get("appointment") or {}).get("professional") or {}).get("specialty") or "")}
                       for i in self.store.itens(dia)],
             "portais_ativos": self.portais,

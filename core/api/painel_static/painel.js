@@ -209,6 +209,11 @@ function desenharPassos(d, { semConferir, faltam, livre }) {
   for (const id of ["carregar", "conferir", "aprovar", "sair", "ver-igut", "iniciar", "retomar"]) $(id).classList.toggle("destaque", id === botao && livre !== false);
 }
 
+// Coluna Atendimento: o que vai ser feito (combo, exames, sessão...) e, embaixo, o tipo como está na agenda do iGUT.
+function atendimento(i) {
+  return i.procedimento ? `<b>${esc(i.procedimento)}</b><span class="msg">${esc(i.tipo)}</span>` : esc(i.tipo);
+}
+
 function desenharIndicadores(i) {
   // número que mudou dá um pulinho
   for (const [id, v] of [["i-total", i.total], ["i-autorizadas", i.autorizadas], ["i-analise", i.em_analise], ["i-negadas", i.negadas], ["i-pendentes", i.pendentes], ["i-problemas", i.problemas]]) {
@@ -254,7 +259,7 @@ function desenharLista(d) {
     if (conv && i.convenio !== conv) return false;
     if (esp && i.especialidade !== esp) return false;
     if (prof && i.profissional !== prof) return false;
-    if (busca && !`${i.paciente} ${i.convenio} ${i.tipo}`.toLowerCase().includes(busca)) return false;
+    if (busca && !`${i.paciente} ${i.convenio} ${i.tipo} ${i.procedimento || ""}`.toLowerCase().includes(busca)) return false;
     if (filtro === "removido") return i.removido;
     if (filtro === "problema") return ["ruim", "atencao"].includes(classe(i.situacao));
     if (filtro === "Autorizada") return i.situacao.startsWith("Autorizada");
@@ -265,13 +270,13 @@ function desenharLista(d) {
     const podeTirar = livre && i.etapa === "na_lista";
     const quando = estado.dias.length > 1 ? `<small class="dia-linha">${esc(curta(i.dia))}</small>${esc(i.horario)}` : esc(i.horario);
     if (!i.automatizado) {
-      return `<tr data-chave="${esc(i.chave)}" data-dia="${esc(i.dia)}" class="manual"><td>${quando}</td><td><b>${esc(i.paciente)}</b></td><td>${esc(i.tipo)}</td>
+      return `<tr data-chave="${esc(i.chave)}" data-dia="${esc(i.dia)}" class="manual"><td>${quando}</td><td><b>${esc(i.paciente)}</b></td><td>${atendimento(i)}</td>
         <td>${esc(i.convenio)}</td><td>—</td><td><span class="etiqueta">Com a equipe</span><span class="msg">Convênio ainda não automatizado: a equipe autoriza como sempre.</span></td><td></td><td></td></tr>`;
     }
     return `<tr data-chave="${esc(i.chave)}" data-dia="${esc(i.dia)}" class="${i.removido ? "removido" : ""} ${i.etapa === "processando" ? "atual" : ""}">
       <td>${quando}</td>
       <td><b>${esc(i.paciente)}</b><span class="msg">${esc(i.profissional)}</span></td>
-      <td>${esc(i.tipo)}</td>
+      <td>${atendimento(i)}</td>
       <td>${esc(i.convenio)}</td>
       <td>${oQueFaz(i)}</td>
       <td><span class="etiqueta ${classe(i.situacao)}">${esc(i.removido ? "Tirado da lista" : i.situacao)}</span>${i.mensagem ? `<span class="msg">${esc(i.mensagem)}</span>` : ""}</td>
@@ -444,7 +449,7 @@ $("tabela").addEventListener("click", (ev) => {
 
 async function detalhe(item) {
   $("d-titulo").textContent = `${estado.dias.length > 1 ? `${curta(item.dia)} ` : ""}${item.horario} ${item.paciente}`;
-  const campos = [["Atendimento", `${item.tipo} (nº ${item.atendimento})`], ["Convênio", item.convenio], ["Profissional", item.profissional],
+  const campos = [["Atendimento", `${item.tipo} (nº ${item.atendimento})`], ["O que vai ser feito", item.procedimento || "—"], ["Convênio", item.convenio], ["Profissional", item.profissional],
     ["O que faz", item.decisao === "PREPARAR" ? `Pedido médico: ${item.resumo}` : item.decisao === "PULAR" ? "Só a guia" : "Uma pessoa confere"],
     ["Situação", item.removido ? `Tirado da lista por ${item.removido_por}` : item.situacao], ["Mensagem", item.mensagem || "—"], ["Guia", item.guia || "—"]];
   $("d-dados").innerHTML = campos.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");

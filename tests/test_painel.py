@@ -536,3 +536,16 @@ def test_computador_de_demonstracao_nao_inicia(painel) -> None:
     r = cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA})
     assert r.status_code == 409 and "modo demonstração" in r.json()["detail"]
     assert situacao(cliente)["estado"] == "parada"
+
+
+def test_coluna_atendimento_mostra_o_que_vai_ser_feito() -> None:
+    from core.api.painel import procedimento
+
+    combo = {"resumo": "Ecografia > COMBO GINECOLÓGICO > ECOGRAFIA MAMÁRIA BILATERAL",
+             "plano": {"appointment": {"igut_nomes": {"40901114": "US - Mamas", "40901300": "US - Transvaginal (útero, ovário)"}}}}
+    assert procedimento(combo) == "COMBO GINECOLÓGICO: Mamas, Transvaginal"
+    assert procedimento({"resumo": "Relatório > SESSÃO FONO", "plano": {"appointment": {}}}) == "SESSÃO FONO"
+    para_pessoa = {"resumo": "", "plano": {"exames": [{"subgrupo": "CARDIOTOCOGRAFIA ANTEPARTO"}], "appointment": {}}}
+    assert procedimento(para_pessoa) == "CARDIOTOCOGRAFIA ANTEPARTO"
+    assert procedimento({"resumo": "", "plano": {"appointment": {"tipos_secundarios": ["TRIAGEM"]}}}) == "TRIAGEM"
+    assert procedimento({"resumo": "", "plano": {"appointment": {}}}) == ""  # consulta simples: fica só o tipo da agenda
