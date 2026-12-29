@@ -1841,12 +1841,15 @@ class MaidaGdfConnector:
                     return result
                 result["steps"].append(f"Pacote de {request.package_month}: {request.sessions} sessões, códigos da última guia de fisioterapia "
                                        f"({', '.join(request.codes)})")
-            known = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=request.order_date)
+            # Desde o pedido, ou dos últimos dias se o pedido é recente: a equipe pode ter pedido a mesma guia com outro pedido
+            # (que não está no iGUT) antes do pedido do sistema.
+            since = min(request.order_date[:10], (date.today() - timedelta(days=CONSULTA_RECENTE_DIAS)).isoformat())
+            known = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=since)
             same = await self._same_guides(known, request.codes)
             if same:
-                numbers = ", ".join(str(g.get("numeroGuia") or "sem número") for g in same)
+                numbers = ", ".join(f"{g.get('numeroGuia') or 'sem número'} de {_br_date(g.get('data'))}" for g in same)
                 raise MaidaNeedsPersonError(
-                    f"O GDF já tem guia deste exame, pedida depois do pedido médico (nº {numbers}). Confira se é desta consulta."
+                    f"O GDF já tem guia deste exame pedida recentemente (nº {numbers}). Confira se é desta consulta; o programa não pede outra."
                 )
             await self._open_sp_sadt_form()
             await self._select_beneficiary(

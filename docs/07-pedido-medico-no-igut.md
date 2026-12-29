@@ -149,7 +149,10 @@ Nas guias que a equipe já autorizou, a consulta vai sozinha, e a triagem, a col
 | Outros convênios | A IA entra no portal, anexa o PDF e pede a guia. Só foi testado em portal simulado. |
 | Consulta sem pedido | Continua igual. |
 
-- Saúde Caixa com pedido: antes de abrir a guia, o programa procura guias da paciente desde a data do pedido; se houver, **não pede outra**. O PDF tem de ter até 3 MB. O tipo de atendimento vem do código (`tipo_atendimento_com_pedido` em `portals.json`: exames → "Exames", nutrição → "Consulta"); código fora da tabela, CID ou código que não aparece exatamente na pesquisa do portal: para, sem enviar. Nunca escolhe "o primeiro da lista".
+- **Guia repetida (os dois convênios):** a equipe costuma pedir as guias dias antes e só depois lançar no iGUT (caso real: 28/12/2026, três guias do Saúde Caixa pedidas no dia, ainda fora do iGUT). Por isso, antes de pedir, o programa olha o próprio portal:
+  - Saúde Caixa, consulta ou pedido: qualquer guia da paciente nos últimos 10 dias (ou desde o pedido, se for mais antigo) **para tudo** e chama uma pessoa. A lista do portal mostra 20 guias por página, da mais antiga para a mais nova: o programa lê **todas as páginas**.
+  - GDF com pedido: guia com o mesmo código nos últimos 10 dias (ou desde o pedido) para tudo. A consulta do GDF já fazia isso.
+- Saúde Caixa com pedido: O PDF tem de ter até 3 MB. O tipo de atendimento vem do código (`tipo_atendimento_com_pedido` em `portals.json`: exames → "Exames", nutrição → "Consulta"); código fora da tabela, CID ou código que não aparece exatamente na pesquisa do portal: para, sem enviar. Nunca escolhe "o primeiro da lista".
 - Solicitante: quem assinou o pedido. Executante: o médico da agenda.
 - Nos outros convênios, é preciso ter a chave da OpenAI ou do Gemini no `.env`.
 - O GDF aceita até 4 códigos por guia. O COMBO tem mais, e o sistema pede **duas guias**, divididas como a equipe sempre fez (histórico do GDF, set a dez/2026; regra em `tenants/nova-gesta/portals.json`, `guias_divididas`):

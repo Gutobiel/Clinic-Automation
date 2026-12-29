@@ -364,3 +364,11 @@ async def test_primeira_fisioterapia_da_paciente_fica_com_a_equipe(conector, tmp
     portal.guia(codigo="50000179 20203020", situacao="NEGADA")  # negada não serve de modelo
     r = await pede(conector, portal, tmp_path, codes=FISIO, package_month=mes_que_vem(), sessions=4, session_code="50000179")
     assert r["status"] == "NEEDS_PERSON" and "primeira guia de fisioterapia" in r["denial_reason"] and portal.enviados == []
+
+
+async def test_guia_da_equipe_pedida_antes_do_pedido_do_sistema_tambem_impede(conector, tmp_path) -> None:
+    """A equipe pediu a mesma guia há poucos dias, com outro pedido (fora do iGUT): o sistema não pede outra."""
+    portal = Portal()
+    portal.guia(situacao="EM_ANALISE", dia=(date.fromisoformat(HOJE) - timedelta(days=5)).isoformat())
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "NEEDS_PERSON" and "já tem guia deste exame" in r["denial_reason"] and portal.enviados == []

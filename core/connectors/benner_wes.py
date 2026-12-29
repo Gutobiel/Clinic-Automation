@@ -30,7 +30,7 @@ import os
 import re
 import unicodedata
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +41,10 @@ DEFAULT_AMHP_URL = "https://portal.amhp.com.br/"
 DEFAULT_SAUDE_CAIXA_URL = "https://portal.amhp.com.br/faturamento/convenios/25163"
 DEFAULT_CID = ""  # CID é opcional em consultas no Saúde Caixa (regra TISS/ANS)
 DEFAULT_CBO = "225250"
+MAX_LIST_PAGES = 15  # páginas de 40 guias da mesma paciente; mais que isso, uma pessoa confere
+# Guia da mesma paciente pedida há menos de 10 dias: pode ser deste atendimento, pedida pela equipe e ainda fora do iGUT
+# (caso real: 28/12/2026, 3 guias da equipe no mesmo dia). Para e chama uma pessoa, como na consulta do GDF.
+GUIA_RECENTE_DIAS = 10
 
 
 class BennerWesError(RuntimeError):
@@ -560,7 +564,7 @@ class BennerWesConnector:
         index = await popup.evaluate(
             """(wanted) => {
                 const rows = [...document.querySelectorAll('tr')].filter(tr => tr.querySelector('a'));
-                const clean = t => (t || '').replace(/\W/g, '').toUpperCase();
+                const clean = t => (t || '').replace(/\\W/g, '').toUpperCase();
                 return rows.findIndex(tr => [...tr.querySelectorAll('td')].some(td => clean(td.innerText) === wanted));
             }""",
             wanted,
@@ -638,30 +642,48 @@ class BennerWesConnector:
     # ------------------------------------------------------------------
 
     async def find_guides_by_patient(self, patient_name: str) -> list[dict[str, str]]:
-        """Lista guias do paciente na tela "SP/SADT Solicitadas"."""
+        """Lista TODAS as guias do paciente na tela "SP/SADT Solicitadas".
+
+        A tela mostra 20 por página, da mais antiga para a mais nova: só a primeira página esconde justamente as
+        guias recentes (caso real, 28/12/2026). Por isso passa para 40 por página e lê página por página.
+        """
         await self._goto_guia_list()
         await self._search_guia_list(patient_name)
-        rows = await self._benner.evaluate(
-            """(name) => [...document.querySelectorAll('tr')].map(tr => {
-                const tds = [...tr.querySelectorAll(':scope > td')];
-                const texts = tds.map(td => (td.innerText||'').replace(/\\s+/g,' ').trim());
-                return {cls: tr.className, texts};
-            }).filter(r => r.texts.some(t => t.includes(name)) && r.texts.length >= 3)""",
-            patient_name,
-        )
+        more = self._benner.get_by_role("link", name="40", exact=True).first
+        if await more.count():
+            await more.click()
+            await self._wait(6)
         result: list[dict[str, str]] = []
-        for row in rows:
-            texts = [t for t in row.get("texts", []) if t]
-            if len(texts) >= 4 and texts[0].isdigit():
-                result.append(
-                    {
-                        "authorization": texts[0],
-                        "guide_number": texts[1],
-                        "date": texts[2],
-                        "patient_name": texts[3],
-                    }
-                )
-        return result
+        seen: set[str] = set()
+        for page_no in range(1, MAX_LIST_PAGES + 1):
+            rows = await self._benner.evaluate(
+                """(name) => [...document.querySelectorAll('tr')].map(tr => {
+                    const tds = [...tr.querySelectorAll(':scope > td')];
+                    const texts = tds.map(td => (td.innerText||'').replace(/\\s+/g,' ').trim());
+                    return {cls: tr.className, texts};
+                }).filter(r => r.texts.some(t => t.includes(name)) && r.texts.length >= 3)""",
+                patient_name,
+            )
+            for row in rows:
+                texts = [t for t in row.get("texts", []) if t]
+                if len(texts) >= 4 and texts[0].isdigit() and texts[0] not in seen:
+                    seen.add(texts[0])
+                    result.append(
+                        {
+                            "authorization": texts[0],
+                            "guide_number": texts[1],
+                            "date": texts[2],
+                            "patient_name": texts[3],
+                        }
+                    )
+            following = self._benner.get_by_role("link", name=str(page_no + 1), exact=True).first
+            if not await following.count():
+                return result
+            await following.click()
+            await self._wait(6)
+        raise BennerNeedsPersonError(
+            f"A lista de guias desta paciente no Saúde Caixa tem mais de {MAX_LIST_PAGES} páginas: confira à mão se já há guia."
+        )
 
     async def open_guide(self, authorization: str) -> None:
         """Abre o detalhe de uma guia pela autorização."""
@@ -927,6 +949,11 @@ class BennerWesConnector:
         since = datetime.strptime(order_date[:10], "%Y-%m-%d").date() if order_date else None
         if since is None:
             raise BennerNeedsPersonError("Não sei a data do pedido médico.")
+        # Desde o pedido, ou dos últimos dias se o pedido é de hoje: a equipe pode ter pedido a guia com outro pedido.
+        await self._check_recent_guides(patient_name, min(since, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS)))
+
+    async def _check_recent_guides(self, patient_name: str, since: Any) -> None:
+        """Para se a paciente já tem guia no Saúde Caixa desde `since` (todas as páginas da lista)."""
         recent = []
         for guide in await self.find_guides_by_patient(patient_name):
             try:
@@ -938,8 +965,8 @@ class BennerWesConnector:
         if recent:
             numbers = ", ".join(f"{g['authorization']} de {g['date'][:10]}" for g in recent)
             raise BennerNeedsPersonError(
-                f"O Saúde Caixa já tem guia desta paciente pedida depois do pedido médico ({numbers}). "
-                "Confira se é deste atendimento; o programa não pede outra."
+                f"O Saúde Caixa já tem guia desta paciente pedida desde {since:%d/%m/%Y} ({numbers}). "
+                "Pode ser deste atendimento, pedida pela equipe e ainda fora do iGUT: confira; o programa não pede outra."
             )
 
     async def _attach_order(self, pdf: Path) -> None:
@@ -1114,7 +1141,10 @@ class BennerWesConnector:
         try:
             if order_pdf:
                 await self._check_before_order(Path(order_pdf), patient_name, order_date)
-                result["steps"].append("Sem guia do Saúde Caixa desde o pedido médico; PDF do pedido conferido")
+                result["steps"].append("Sem guia recente da paciente no Saúde Caixa; PDF do pedido conferido")
+            else:
+                await self._check_recent_guides(patient_name, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS))
+                result["steps"].append(f"Sem guia da paciente no Saúde Caixa nos últimos {GUIA_RECENTE_DIAS} dias")
             await self._open_new_guide()
             result["steps"].append("Nova guia aberta")
 

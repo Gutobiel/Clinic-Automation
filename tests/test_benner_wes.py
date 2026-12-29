@@ -134,3 +134,76 @@ def test_format_appointment_keeps_invalid_date() -> None:
     date_out, time_out = format_appointment("07/12/2026", "09:00")
     assert date_out == "07/12/2026"
     assert time_out == "09:00"
+
+
+# ---------------------------------------------------------------------------
+# Guia repetida: a lista inteira (todas as páginas) e as guias recentes
+# ---------------------------------------------------------------------------
+
+import asyncio as _asyncio  # noqa: E402
+from datetime import datetime as _dt, timedelta as _td  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+from core.connectors.benner_wes import BennerWesConnector, GUIA_RECENTE_DIAS  # noqa: E402
+
+
+def _sem_portal(guias: list[dict]) -> BennerWesConnector:
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    abertas: list[str] = []
+
+    async def lista(nome: str) -> list[dict]:
+        return guias
+
+    async def foto(nome: str) -> str:
+        return ""
+
+    async def abre() -> None:
+        abertas.append("nova")
+
+    b.find_guides_by_patient = lista  # type: ignore[method-assign]
+    b._screenshot = foto  # type: ignore[method-assign]
+    b._open_new_guide = abre  # type: ignore[method-assign]
+    b.abertas = abertas  # type: ignore[attr-defined]
+    return b
+
+
+def _dia(dias_atras: int) -> str:
+    return (_dt.now() - _td(days=dias_atras)).strftime("%d/%m/%Y 10:00:00")
+
+
+def test_consulta_com_guia_recente_da_paciente_nao_pede_outra() -> None:
+    b = _sem_portal([{"authorization": "1", "date": _dia(400)}, {"authorization": "90000001", "date": _dia(0)}])
+    r = _asyncio.run(b.authorize_consultation(card_number="0045012345678901", patient_name="PACIENTE TESTE"))
+    assert r["status"] == "NEEDS_PERSON" and "90000001" in r["denial_reason"] and b.abertas == []  # nem abriu guia nova
+
+
+def test_consulta_sem_guia_recente_segue() -> None:
+    b = _sem_portal([{"authorization": "1", "date": _dia(GUIA_RECENTE_DIAS + 5)}])
+
+    async def para(**_):
+        raise RuntimeError("parou aqui, depois da conferência")
+
+    b._fill_header = para  # type: ignore[method-assign]
+    r = _asyncio.run(b.authorize_consultation(card_number="0045012345678901", patient_name="PACIENTE TESTE"))
+    assert b.abertas == ["nova"] and "parou aqui" in " ".join(r["errors"])
+
+
+def test_pedido_com_guia_da_equipe_dos_ultimos_dias_nao_pede_outra(tmp_path) -> None:
+    pdf = tmp_path / "pedido.pdf"
+    pdf.write_bytes(b"%PDF-1.4 pedido")
+    b = _sem_portal([{"authorization": "90000003", "date": _dia(3)}])
+    hoje = _dt.now().date().isoformat()
+    r = _asyncio.run(b.authorize_consultation(card_number="0045012345678901", patient_name="PACIENTE TESTE", procedure_codes=["40901300"],
+                                              order_pdf=pdf, order_date=hoje, cid="Z01.4"))
+    assert r["status"] == "NEEDS_PERSON" and "90000003" in r["denial_reason"] and b.abertas == []
+
+
+def test_pedido_grande_demais_ou_sem_arquivo_nao_sai(tmp_path) -> None:
+    grande = tmp_path / "grande.pdf"
+    grande.write_bytes(b"%PDF" + b"0" * (3 * 1024 * 1024 + 1))
+    hoje = _dt.now().date().isoformat()
+    for arquivo, motivo in ((grande, "3 MB"), (_Path(tmp_path / "nao_existe.pdf"), "não chegou")):
+        b = _sem_portal([])
+        r = _asyncio.run(b.authorize_consultation(card_number="1", patient_name="P", procedure_codes=["40901300"],
+                                                  order_pdf=arquivo, order_date=hoje, cid="Z01.4"))
+        assert r["status"] == "NEEDS_PERSON" and motivo in r["denial_reason"] and b.abertas == []
