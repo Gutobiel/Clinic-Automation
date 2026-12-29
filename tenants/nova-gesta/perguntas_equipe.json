@@ -88,11 +88,12 @@
     {
       "id": "consulta-semanal",
       "tema": "Terapias",
-      "pergunta": "Fisioterapia no GDF (\"Consulta Semanal\"): o sistema agora faz como no histórico: UMA guia por mês para cada paciente, com todas as sessões do mês como quantidade e os mesmos códigos da última guia dela (sessão 50000179, eletroestimulação 20203020, biofeedback 20103131 ou dinamometria 40104010). Está certo? Pedem no começo do mês? E a primeira guia de uma paciente nova, quem decide os códigos?",
+      "pergunta": "Fisioterapia no GDF (\"Consulta Semanal\"): o sistema agora faz como no histórico: UMA guia por mês para cada paciente, com todas as sessões do mês como quantidade e os mesmos códigos da última guia dela (sessão 50000179, eletroestimulação 20203020, biofeedback 20103131 ou dinamometria 40104010). Está certo? Pedem no começo do mês? E a primeira guia de uma paciente nova, quem decide os códigos? E no Saúde Caixa: no portal, as guias de fisioterapia da equipe vão com o código 50000233 (atendimento fisioterapêutico do aparelho genito-urinário) e quantidade 10, um pacote de 10 sessões. É sempre assim? Quando pedem o próximo pacote: quando as 10 acabam?",
       "por_que": "No histórico do GDF (set a dez/2026), as 4 pacientes de fisioterapia tiveram uma guia por mês, com 3 a 5 sessões. Se o GDF já tiver a guia do mês, o sistema não pede outra.",
       "exemplos": [
         "07/01 08:30 (GDF): 3 sessões em janeiro (07, 14 e 27/01)",
-        "06/01 15:30 e 07/01 13:30 (GDF): 1 sessão em janeiro"
+        "06/01 15:30 e 07/01 13:30 (GDF): 1 sessão em janeiro",
+        "28/12 (Saúde Caixa): guia 50000233 x10 pedida pela equipe para uma paciente de fisioterapia; o sistema ainda deixa a fisioterapia do Saúde Caixa para uma pessoa"
       ]
     },
     {
@@ -207,6 +208,16 @@
       "por_que": "Com a guia autorizada, o sistema já preenche 'Códigos e Guia', anexa o PDF da guia e muda o status para Autorizado. Com a guia em análise, hoje ele só guarda o número e acompanha até sair a resposta. No GDF, 'Capturar guia' só pode com a guia autorizada.",
       "exemplos": [
         "Lucas, 28/12/2026: o PDF do prontuário tem de ser o da guia autorizada ou em análise."
+      ]
+    },
+    {
+      "id": "guia-repetida-10-dias",
+      "tema": "Guias",
+      "pergunta": "Vocês costumam pedir as guias alguns dias antes e só depois lançar o número no iGUT? Para não pedir guia em dobro, o sistema agora para quando a paciente já tem guia do mesmo código (consulta, ou o mesmo exame) pedida nos últimos 10 dias. Esse prazo está bom?",
+      "por_que": "Em 28/12, a paciente de 08/01 já tinha 3 guias do Saúde Caixa pedidas no próprio dia (consulta, fono e fisioterapia), ainda fora do iGUT. Se o sistema confiasse só no iGUT, pediria de novo.",
+      "exemplos": [
+        "28/12 (Saúde Caixa): consulta 10101012, fono 50000144 e fisioterapia 50000233 pedidas no dia",
+        "18/12 (Saúde Caixa): triagem 41401514 da mesma paciente"
       ]
     }
   ]
