@@ -515,11 +515,12 @@ def test_carregar_de_novo_reavalia_o_que_ficou_para_uma_pessoa_sem_guia(tmp_path
                 "convenio": "INAS - GDF", "profissional": "X", "decisao": "PREPARAR", "resumo": "", "situacao": situacao,
                 "mensagem": mensagem, "plano": {}, "portal": "gdf_saude"}
 
-    store.salvar_lista(AMANHA, [item("1", "Aguardando"), item("2", "Aguardando"), item("3", "Aguardando")])
+    store.salvar_lista(AMANHA, [item("1", "Aguardando"), item("2", "Aguardando"), item("3", "Aguardando"), item("4", "Aguardando")])
     store.atualizar_item(AMANHA, "1", etapa="concluido", situacao="Para uma pessoa", mensagem="A agenda não diz com clareza")
+    store.atualizar_item(AMANHA, "4", etapa="concluido", situacao="Falta aprovação do médico")  # nada foi enviado
     store.atualizar_item(AMANHA, "2", etapa="concluido", situacao="Autorizada", guia="13200045")
     store.atualizar_item(AMANHA, "3", etapa="concluido", situacao="Para uma pessoa", guia="13200099")  # houve guia: não mexe
-    store.salvar_lista(AMANHA, [item("1", "Aguardando", "nova regra"), item("2", "Aguardando"), item("3", "Aguardando")])
+    store.salvar_lista(AMANHA, [item("1", "Aguardando", "nova regra"), item("2", "Aguardando"), item("3", "Aguardando"), item("4", "Aguardando")])
     vistos = {i["chave"]: (i["etapa"], i["situacao"], i["mensagem"]) for i in store.itens(AMANHA)}
-    assert vistos["1"] == ("na_lista", "Aguardando", "nova regra")
+    assert vistos["1"] == ("na_lista", "Aguardando", "nova regra") and vistos["4"][:2] == ("na_lista", "Aguardando")
     assert vistos["2"][:2] == ("concluido", "Autorizada") and vistos["3"][:2] == ("concluido", "Para uma pessoa")
