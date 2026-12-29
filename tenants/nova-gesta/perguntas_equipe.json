@@ -223,7 +223,7 @@
     {
       "id": "fono-saude-caixa",
       "tema": "Terapias",
-      "pergunta": "Fonoaudiologia no Saúde Caixa: na lista de códigos do iGUT (aba -TIPO-) estão 50000586 (consulta de fono) e 50000616 (sessão de fono). Qual vocês usam, e como pedem: uma guia por mês com as sessões do mês, como na psicologia (50000470)?",
+      "pergunta": "Fonoaudiologia: o sistema agora pede a guia com 50000616 (sessão individual de fono), que está na lista do iGUT (aba -TIPO-) e combina com o pedido SESSÃO FONO. Está certo? Em 28/12 uma guia da equipe no Saúde Caixa saiu com 50000144: quando vocês usam esse? E a fono é uma guia por mês com as sessões do mês, como na psicologia (50000470)?",
       "por_que": "No portal não achei guia de fono da equipe para ver como fazem. Sem isso, a fono do Saúde Caixa ainda fica para uma pessoa.",
       "exemplos": [
         "30/12 10:20 (Saúde Caixa): consulta de 40 min com a fonoaudióloga",
