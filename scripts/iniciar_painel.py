@@ -24,7 +24,10 @@ def ok(texto: str) -> None:
 
 def problema(texto: str) -> None:
     print(f"\n  [PROBLEMA] {texto}\n")
-    input("Aperte ENTER para fechar...")
+    try:
+        input("Aperte ENTER para fechar...")
+    except EOFError:  # sem teclado (rodando por outro programa): só fecha
+        pass
     raise SystemExit(1)
 
 
@@ -128,10 +131,13 @@ def main() -> None:
 
     from core.api.app import app  # a mesma API de sempre, agora com o painel
 
+    abrir_navegador = os.getenv("PAINEL_SEM_NAVEGADOR", "").strip().lower() not in ("1", "true", "sim")
+
     def abrir_quando_pronto() -> None:
         for _ in range(60):
             if responde(f"http://127.0.0.1:{porta}/health"):
-                webbrowser.open(url)
+                if abrir_navegador:
+                    webbrowser.open(url)
                 print(f"\n  Painel aberto em {url}")
                 print("  Deixe esta janela aberta enquanto usa o painel. Para fechar o painel, feche esta janela.\n")
                 return
