@@ -275,12 +275,17 @@ class IgutOrderAssistant:
         raise OrderPreparationError(f"Não encontrei na tela: {what}.")
 
     async def logged_doctor(self) -> str:
-        """Nome do login no topo da página, no formato NOME.SOBRENOME."""
+        """Nome do login no topo da página, no formato NOME.SOBRENOME.
+
+        O que está dentro de uma janela aberta não conta: a do agendamento mostra o login de quem marcou o horário, e o programa
+        achava que o iGUT estava com outra pessoa (25 atendimentos parados em 29/12/2026).
+        """
         names = await self.page.evaluate(
             "() => {" + _JS + r"""
                 const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('').trim();
                 return [...document.querySelectorAll('body *')]
-                    .filter(e => /^[A-ZÀ-Ü]+(\.[A-ZÀ-Ü]+)+$/i.test(own(e)) && seen(e) && e.getBoundingClientRect().top < 60).map(own);
+                    .filter(e => /^[A-ZÀ-Ü]+(\.[A-ZÀ-Ü]+)+$/i.test(own(e)) && !e.closest('.modal, .jconfirm, .ui-dialog') && seen(e)
+                        && e.getBoundingClientRect().top < 60).map(own);
             }"""
         )
         return names[0] if len(set(names)) == 1 else ""

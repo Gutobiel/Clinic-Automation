@@ -1000,15 +1000,10 @@ class MaidaGdfConnector:
         # CBO do executante (2ª ocorrência de "Código CBO" na página; lista vinculada ao médico selecionado).
         # Só o CBO do cadastro: antes, sem ele na lista, pegava "ginecologista", "pediatra" ou o primeiro,
         # e a guia de uma mastologista sairia como ginecologista.
-        picked_cbo = await self._select_maida_dropdown(
-            "Código CBO",
-            occurrence=1,
-            search_terms=None,
-            preferred_tokens=[cbo or DEFAULT_CBO],
-            required_any_tokens=[cbo or DEFAULT_CBO],
-            required=True,
-            fallback_first=False,
-        )
+        # `_choose` espera a lista chegar: olhando uma vez só, com o portal lento, três consultas pararam aqui (29/12/2026).
+        executing_cbo = cbo or DEFAULT_CBO
+        picked_cbo = await self._choose(
+            "Código CBO", executing_cbo, lambda option: _norm(option.partition(" - ")[0]) == _norm(executing_cbo), occurrence=1)
         logger.info("GDF Código CBO executante selecionado: %s", picked_cbo)
 
         # 3. Dados do atendimento e procedimento realizado

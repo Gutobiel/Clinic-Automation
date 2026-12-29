@@ -13,6 +13,7 @@ from test_medical_orders import EM_USO, appt
 from core.api.app import create_app
 from core.api.painel import Painel
 from core.config.settings import AppSettings
+from core.database.painel_store import PainelStore
 from core.domain.models import GuideJob, GuideJobStatus
 from core.orchestrator.runner import GuideOrchestrator
 
@@ -561,3 +562,22 @@ def test_tirar_um_atendimento_nao_muda_o_dia_da_execucao(painel) -> None:
     p.dia = "2027-01-05"
     assert cliente.post("/painel/api/lista/remover", json={"dia": AMANHA, "chave": item["chave"]}).status_code == 200
     assert p.dia == "2027-01-05"
+
+
+@pytest.mark.parametrize(("mensagem", "guia", "volta"), [
+    ("O programa parou nesta paciente: O iGUT não está aberto com o login de DR. FICTICIO.", "", True),
+    ("PRECISA DE ALGUÉM: A guia 13200001 do GDF é de outro procedimento (não tem 10101012). Confira; o programa não pede outra.", "13200001", True),
+    ("PRECISA DE ALGUÉM: Auditoria Anti-Glosa bloqueou a guia:\n- [MISSING_CARD_NUMBER] Número da carteirinha", "", True),
+    ("PRECISA DE ALGUÉM: MaidaLookupError: Nenhuma opção no campo 'Código CBO'", "", True),
+    ("PRECISA DE ALGUÉM: O GDF já tem guia de consulta desta paciente pedida nos últimos 10 dias (nº 13200002).", "", False),
+    ("PRECISA DE ALGUÉM: A guia 13200003 do GDF é de outro procedimento (não tem 41401514). Confira.", "13200003", False),
+])
+def test_o_que_parou_por_defeito_do_programa_volta_ao_carregar(tmp_path, mensagem, guia, volta) -> None:
+    store = PainelStore(str(tmp_path / "p.db"))
+    item = {"chave": "1", "atendimento": "1", "horario": "08:00", "paciente": "ANA FICTICIA", "cpf": "", "tipo": "TRIAGEM", "convenio": "GDF",
+            "profissional": "", "decisao": "PULAR", "resumo": "", "situacao": "Aguardando", "mensagem": "", "plano": {}, "portal": "gdf_saude"}
+    store.salvar_lista(AMANHA, [item])
+    store.atualizar_item(AMANHA, "1", etapa="concluido", situacao="Precisa de alguém", mensagem=mensagem, guia=guia)
+    store.salvar_lista(AMANHA, [item])
+    [depois] = store.itens(AMANHA)
+    assert (depois["etapa"], depois["situacao"]) == (("na_lista", "Aguardando") if volta else ("concluido", "Precisa de alguém"))

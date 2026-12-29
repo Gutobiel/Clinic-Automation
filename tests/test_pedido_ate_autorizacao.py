@@ -892,6 +892,8 @@ async def test_fechar_a_guia_separada_nao_mexe_na_da_consulta(settings, tmp_path
         async def evaluate(self, script, *_):
             if script is igut_web._PDF_ROWS:
                 return list(files)
+            if script is igut_web._CLOSE_WINDOWS:  # deixar a tela limpa no fim não grava nada
+                return None
             scripts.append(script)
             return {"ok": True, "pid": "2"}
 
@@ -2351,6 +2353,8 @@ async def test_fechar_a_segunda_guia_nao_mexe_na_primeira(settings, tmp_path) ->
         async def evaluate(self, script, *_):
             if script is igut_web._PDF_ROWS:
                 return list(files)
+            if script is igut_web._CLOSE_WINDOWS:  # deixar a tela limpa no fim não grava nada
+                return None
             scripts.append(script)
             return {"ok": True, "pid": "2"}
 

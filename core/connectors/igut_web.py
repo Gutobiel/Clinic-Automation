@@ -106,6 +106,17 @@ _PDF_ROWS = r"""async path => {
     return [...page.querySelectorAll('tr')].map(r => r.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
 }"""
 
+# Só fecha as janelas que o lançamento da guia abre; não grava nada.
+_CLOSE_WINDOWS = """() => {
+    for (const id of ['#myModalExamesNovo', '#myModalConsultaPdf', '#myModal2']) {
+        const box = document.querySelector(id);
+        if (!box || !(box.classList.contains('in') || box.classList.contains('show'))) continue;
+        if (window.jQuery && window.jQuery.fn && window.jQuery.fn.modal) window.jQuery(box).modal('hide');
+        else box.classList.remove('in', 'show');
+    }
+}"""
+
+
 class IgutWebScraper:
     """Integração Playwright com o iGUT Web para leitura e fechamento de guias."""
 
@@ -233,7 +244,22 @@ class IgutWebScraper:
     # Fechamento da guia (passo pós-autorização)
     # ------------------------------------------------------------------
 
-    async def close_guide(
+    async def close_guide(self, **guide: Any) -> dict[str, Any]:
+        """Fecha a guia no iGUT (ver `_close_guide`) e deixa a tela limpa para o próximo passo."""
+        try:
+            return await self._close_guide(**guide)
+        finally:
+            if not self.dry_run:
+                await self._close_windows()
+
+    async def _close_windows(self) -> None:
+        """Fecha as janelas que o lançamento da guia abriu. Abertas, atrapalham quem usa a mesma aba depois (o pedido da próxima paciente)."""
+        try:
+            await self._page.evaluate(_CLOSE_WINDOWS)
+        except Exception as exc:
+            logger.warning("iGUT: não consegui fechar a janela do agendamento: %s", exc)
+
+    async def _close_guide(
         self,
         *,
         appointment_id: str,
