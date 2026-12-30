@@ -27,7 +27,7 @@ import logging
 import os
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -35,6 +35,8 @@ from typing import Any
 
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 from playwright.async_api import Error as PlaywrightError
+
+from core.domain.guide_decision import ANALISE, AUTORIZADA, CANCELADA, ESPERAR, EXECUTADA, NEGADA, PARCIAL, PESSOA, USAR, Decisao, Guia
 
 logger = logging.getLogger(__name__)
 
@@ -44,12 +46,16 @@ DEFAULT_HISTORY_URL = "https://gdf.maida.health/solicitacoes/historico/solicitac
 DEFAULT_SP_SADT_URL = "https://gdf.maida.health/solicitacoes/sp-sadt"
 # De onde a página do histórico lê cada guia SP/SADT.
 SP_SADT_API = "https://df-sp-sadt-api-live.gdf.live.maida.health/guiaspsadt-v2"
+# E a guia de consulta (visto no portal em 29/12/2026: traz dataVencimento, 60 dias depois do pedido).
+CONSULTA_API = "https://df-consulta-cadastro-api-live.gdf.live.maida.health/guia-consulta-cadastro"
 DEFAULT_REQUESTER_DOCTOR = "MARCONDES CARNEIRO LEITE JUNIOR"
 DEFAULT_REQUESTER_CRM = "17641"
 DEFAULT_CBO = "225250"
 # Antes de pedir guia de consulta: uma guia de consulta desta paciente pedida há menos de 10 dias para tudo e chama uma
 # pessoa (pode ser desta consulta, pedida por outro computador ou pela equipe). Curto para não barrar o pré-natal mensal.
 CONSULTA_RECENTE_DIAS = 10
+# Com a conferência do iGUT (de que atendimento é cada guia), olha mais para trás: a equipe pede guia com até 3 meses de antecedência.
+GUIAS_ANTES_DIAS = 90
 MAX_ITENS_GUIA = 4  # o GDF aceita até 4 itens por guia SP/SADT (portal_flows.json); a conferência já barra antes
 
 
@@ -91,6 +97,8 @@ class SpSadtRequest:
     package_month: str = ""
     sessions: int = 0
     session_code: str = ""
+    package_name: str = "fisioterapia"
+    consult_codes: tuple[str, ...] = ()  # a guia da primeira consulta tem um destes: não serve de modelo para as sessões
 
     def quantity(self, code: str) -> int:
         return dict(self.quantities).get(code, 1)
@@ -152,6 +160,19 @@ def resolve_gdf_specialty(specialty: str) -> str:
     if "FONO" in spec:
         return "FONOAUDIOLOGIA"
     return spec or "GINECOLOGIA E OBSTETRICIA"
+
+
+GDF_NO_CBO = "999999"  # "CBO do prestador desconhecido ou não informado": é o que o GDF tem no cadastro de vários médicos
+
+
+def gdf_only_cbo(options: list[str]) -> str:
+    """O CBO que o cadastro do GDF tem para o profissional, quando não é o esperado: o único da lista ou o "não informado".
+
+    A lista já é só daquele profissional. Caso real (29/12/2026): o Dr. Marcondes e outros só têm o 999999 lá, e o programa
+    insistia no 225250; nas guias da equipe também sai 999999. Havendo mais de um CBO de verdade, não escolhe.
+    """
+    unknown = [o for o in options if _norm(o.partition(" - ")[0]) == GDF_NO_CBO]
+    return unknown[0] if unknown else options[0] if len({_norm(o) for o in options}) == 1 else ""
 
 
 def resolve_gdf_consultation_type(appointment_type: str) -> str:
@@ -277,6 +298,24 @@ def check_sp_sadt_summary(body: str, request: SpSadtRequest, rules: dict[str, st
     if sum(_norm(line) == _norm(rules["anexo"]) for line in seen.get("ANEXOS") or []) != 1:
         wrong.append("o pedido médico anexado")
     return wrong
+
+
+def gdf_situation(situation: str) -> str:
+    """A situação do histórico nas palavras da regra de decisão. O que não é resposta final ainda está com o convênio."""
+    text = _norm(situation).replace("_", " ")
+    if "PARCIAL" in text:
+        return PARCIAL
+    return {"AUTORIZADA": AUTORIZADA, "EXECUTADA": EXECUTADA, "CAPTURADA": EXECUTADA, "NEGADA": NEGADA, "CANCELADA": CANCELADA}.get(text, ANALISE)
+
+
+LIMITE_DO_PERIODO = "quantidade máxima"  # "O beneficiário atingiu a quantidade máxima de solicitações do item para o período."
+
+
+def denial_text(details: dict[str, Any]) -> str:
+    """Por que o GDF negou, pelas críticas de cada item da guia. Vazio quando nenhum item foi negado ou o portal não diz."""
+    items = details.get("procedimentosSolicitados") or [(details.get("dadosAtendimento") or {}).get("procedimento") or {}]
+    said = [str(c.get("mensagem") or "").strip() for i in items if "NEGAD" in str(i.get("status") or "").upper() for c in i.get("criticas") or [] if isinstance(c, dict)]
+    return " ".join(dict.fromkeys(m for m in said if m))
 
 
 def gdf_guide_status(situation: str) -> str:
@@ -441,6 +480,9 @@ class MaidaGdfConnector:
         self._context: BrowserContext | None = None
         self._page: Page | None = None
         self._history: dict[str, Any] = {}  # como a página do histórico lê as guias desta clínica
+        self._clinica: tuple[str, list[dict[str, Any]]] | None = None  # conferência: o histórico inteiro da clínica desde um dia, lido uma vez
+        self._form_open = False  # guia preenchida na tela: ler o histórico não pode sair dela
+        self.on_number: Callable[[str], None] | None = None  # chamado assim que o número da guia aparece
 
     async def __aenter__(self) -> "MaidaGdfConnector":
         await self.start()
@@ -1001,9 +1043,9 @@ class MaidaGdfConnector:
         # Só o CBO do cadastro: antes, sem ele na lista, pegava "ginecologista", "pediatra" ou o primeiro,
         # e a guia de uma mastologista sairia como ginecologista.
         # `_choose` espera a lista chegar: olhando uma vez só, com o portal lento, três consultas pararam aqui (29/12/2026).
-        executing_cbo = cbo or DEFAULT_CBO
         picked_cbo = await self._choose(
-            "Código CBO", executing_cbo, lambda option: _norm(option.partition(" - ")[0]) == _norm(executing_cbo), occurrence=1)
+            "Código CBO", cbo or f"o CBO de {doctor_name}", lambda option: bool(cbo) and _norm(option.partition(" - ")[0]) == _norm(cbo),
+            occurrence=1, fallback=gdf_only_cbo)
         logger.info("GDF Código CBO executante selecionado: %s", picked_cbo)
 
         # 3. Dados do atendimento e procedimento realizado
@@ -1123,7 +1165,9 @@ class MaidaGdfConnector:
             fallback_first=False,
         )
 
-    async def _submit_and_confirm(self, sent: Callable[[], None] | None = None) -> dict[str, Any]:
+    async def _submit_and_confirm(
+        self, sent: Callable[[], None] | None = None, ready: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
         next_btn = self._p.get_by_role("button", name=re.compile(r"Pr[oó]ximo", re.I)).first
         await next_btn.click(timeout=15_000)
         await asyncio.sleep(2.5)
@@ -1152,6 +1196,8 @@ class MaidaGdfConnector:
         ).first
         await conclude_btn.wait_for(state="visible", timeout=20_000)
         await conclude_btn.scroll_into_view_if_needed()
+        if ready:
+            await ready()
         if sent:
             sent()
         await conclude_btn.click(timeout=15_000)
@@ -1407,6 +1453,7 @@ class MaidaGdfConnector:
         cid: str = "",
         pdf_dest: str | Path | None = None,
         sent: Callable[[], None] | None = None,
+        guide_check: Any = None,
     ) -> dict[str, Any]:
         """Emite e captura uma guia de Consulta no portal INAS — GDF Saúde (Maida).
 
@@ -1443,7 +1490,14 @@ class MaidaGdfConnector:
 
             # Outro computador (ou a equipe) pode já ter pedido a guia desta consulta, e ela ainda não estar no iGUT
             # (em análise, ou pedida agora há pouco). O histórico do próprio GDF é o mesmo para todos: olha antes.
-            recentes = await self.recent_consultation_guides(card_number=card_number, patient_cpf=patient_cpf)
+            same_patient = {"card_number": card_number, "patient_cpf": patient_cpf}
+            known: list[dict[str, Any]] = []
+            if guide_check:
+                known, mine = await self._before_request(guide_check, **same_patient, codes=(tuss_code,), consulta=True, steps=result["steps"])
+                if mine:
+                    await self._follow(mine, result, pdf_dest, **same_patient, since=str(mine["data"])[:10])
+                    return result
+            recentes = [] if guide_check else await self.recent_consultation_guides(**same_patient)
             if recentes:
                 quais = "; ".join(
                     f"nº {g.get('numeroGuia') or g.get('numeroGuiaPrestador') or 'sem número'} de {_br_date(g.get('data'))}"
@@ -1452,7 +1506,8 @@ class MaidaGdfConnector:
                     f"O GDF já tem guia de consulta desta paciente pedida nos últimos {CONSULTA_RECENTE_DIAS} dias ({quais}). "
                     "Confira se é desta consulta; o programa não pede outra."
                 )
-            result["steps"].append("Histórico do GDF conferido: nenhuma guia de consulta recente")
+            if not guide_check:
+                result["steps"].append("Histórico do GDF conferido: nenhuma guia de consulta recente")
 
             await self._open_consultation_form()
             result["steps"].append("Tela Solicitação de consulta aberta")
@@ -1476,8 +1531,14 @@ class MaidaGdfConnector:
             )
             result["steps"].append(f"Formulário preenchido (TUSS {tuss_code}, CID {resolved_cid})")
 
-            created = await self._submit_and_confirm(sent)
+            async def ready() -> None:
+                if guide_check:
+                    await self._still_none(known, **same_patient, codes=(tuss_code,), consulta=True)
+
+            created = await self._submit_and_confirm(sent, ready)
             guide_number = created.get("guide_number") or ""
+            if guide_number and self.on_number:  # guarda já: se algo falhar daqui em diante, o número não se perde
+                self.on_number(guide_number)
             result["guide_number"] = guide_number
             result["authorization"] = guide_number
             result["steps"].append(f"Guia emitida: {guide_number} (status inicial: {created.get('status')})")
@@ -1501,6 +1562,7 @@ class MaidaGdfConnector:
                     f"Guia GDF {guide_number} permaneceu EM ANÁLISE após aguardar "
                     f"{self.in_analysis_wait_seconds}s. Acompanhar autorização no portal."
                 )
+                result["igut_print"] = "em_analise"
                 result["screenshot_path"] = await self._screenshot("em_analise_gdf")
                 return result
 
@@ -1566,9 +1628,13 @@ class MaidaGdfConnector:
         return field
 
     async def _choose(
-        self, label: str, wanted: str, accept: Callable[[str], bool], *, searches: list[str] | None = None, occurrence: int = 0
+        self, label: str, wanted: str, accept: Callable[[str], bool], *, searches: list[str] | None = None, occurrence: int = 0,
+        fallback: Callable[[list[str]], str] | None = None,
     ) -> str:
-        """Escolhe numa lista só quando exatamente uma opção serve. Nunca fica com uma parecida."""
+        """Escolhe numa lista só quando exatamente uma opção serve. Nunca fica com uma parecida.
+
+        `fallback` recebe a lista inteira, já parada, quando nenhuma opção serve, e diz qual usar (ou vazio).
+        """
         field = await self._field(label, occurrence)
         if field["disabled"]:
             raise MaidaLookupError(f"O campo '{label}' está bloqueado na guia do GDF.")
@@ -1579,6 +1645,7 @@ class MaidaGdfConnector:
                 await self._p.keyboard.press("Control+A")
                 await self._p.keyboard.type(search, delay=self._TYPING_MS)
             shown: list[str] = []
+            still = 0  # quantas vezes seguidas a lista veio igual
             for _ in range(30):
                 await asyncio.sleep(0.3)
                 now = await self._p.evaluate(
@@ -1586,6 +1653,9 @@ class MaidaGdfConnector:
                 )
                 good = [option for option in now if accept(option)]
                 settled, shown = now == shown, now
+                still = still + 1 if settled and now else 0
+                if not good and fallback and still >= 5 and (other := fallback(now)):
+                    good = [other]
                 if not good or not settled:  # a lista ainda está mudando
                     continue
                 if len({_norm(option) for option in good}) > 1:  # a mesma opção repetida na lista é uma só
@@ -1596,10 +1666,11 @@ class MaidaGdfConnector:
                     await self._p.locator(options).filter(has_text=text).first.click(timeout=2_000)
                 except PlaywrightError:
                     continue
-                await asyncio.sleep(0.5)
-                if _norm(good[0]) not in _norm((await self._field(label, occurrence))["text"]):
-                    raise MaidaLookupError(f"O campo '{label}' do GDF não ficou com {wanted}.")
-                return good[0]
+                for _ in range(10):  # com o portal lento, o campo demora a mostrar o que foi escolhido
+                    await asyncio.sleep(0.5)
+                    if _norm(good[0]) in _norm((await self._field(label, occurrence))["text"]):
+                        return good[0]
+                raise MaidaLookupError(f"O campo '{label}' do GDF não ficou com {wanted}.")
         await self._p.keyboard.press("Escape")
         raise MaidaLookupError(f"No campo '{label}' do GDF não há a opção {wanted}.")
 
@@ -1625,8 +1696,8 @@ class MaidaGdfConnector:
         """Preenche a guia, anexa o pedido e confere no formulário e no resumo. Não envia."""
         picked: list[tuple[str, int, str]] = []
 
-        async def choose(label: str, wanted: str, accept: Callable[[str], bool], *, searches: list[str] | None = None, occurrence: int = 0) -> None:
-            picked.append((label, occurrence, await self._choose(label, wanted, accept, searches=searches, occurrence=occurrence)))
+        async def choose(label: str, wanted: str, accept: Callable[[str], bool], *, occurrence: int = 0, **how: Any) -> None:
+            picked.append((label, occurrence, await self._choose(label, wanted, accept, occurrence=occurrence, **how)))
 
         def exact(text: str) -> Callable[[str], bool]:
             return lambda option: _norm(option) == _norm(text)
@@ -1654,7 +1725,7 @@ class MaidaGdfConnector:
         accept, searches = doctor(request.executor_name, request.executor_crm)
         await choose("Profissional executante", request.executor_name, accept, searches=searches)
         await asyncio.sleep(1)
-        await choose("Código CBO", rules["cbo"], code(rules["cbo"]), occurrence=1)
+        await choose("Código CBO", rules["cbo"], code(rules["cbo"]), occurrence=1, fallback=gdf_only_cbo)
 
         for item in request.codes:
             await self._choose("Tabela", rules["tabela"], exact(rules["tabela"]))
@@ -1703,7 +1774,18 @@ class MaidaGdfConnector:
     # -- histórico: o que já foi pedido e a resposta do convênio
 
     async def _open_history(self) -> None:
-        """Abre o histórico e guarda como a própria página lê as guias desta clínica."""
+        """Abre o histórico e guarda como a própria página lê as guias desta clínica. Se não abrir, tenta mais duas vezes."""
+        for again in (True, True, False):
+            try:
+                return await self._open_history_once()
+            except (MaidaGdfError, PlaywrightError):
+                if not again:
+                    raise
+                await asyncio.sleep(self._HISTORY_RETRY_SECONDS)
+
+    _HISTORY_RETRY_SECONDS = 4.0
+
+    async def _open_history_once(self) -> None:
         found: dict[str, Any] = {}
 
         def listen(request: Any) -> None:
@@ -1723,12 +1805,14 @@ class MaidaGdfConnector:
             self._p.remove_listener("request", listen)
         if not found:
             await self._check_portal_instability("abrir o histórico")
-            raise MaidaGdfError("O histórico de guias do GDF não abriu.")
+            raise MaidaGdfError("O histórico de guias do GDF não abriu, em 3 tentativas. Nada foi pedido. Tente de novo mais tarde.")
         self._history = found
 
     async def _read(self, url: str) -> dict[str, Any]:
-        for retry in (True, False):
+        for retry in (not self._form_open, False):
             if not self._history:
+                if self._form_open:  # abrir o histórico agora tiraria a guia preenchida da tela
+                    raise MaidaGdfError("O GDF não deixou conferir o histórico logo antes do envio. Nada foi enviado.")
                 await self._open_history()
             answer = await self._context.request.get(url, headers=self._history["headers"], timeout=20_000)  # type: ignore[union-attr]
             if answer.ok:
@@ -1740,20 +1824,93 @@ class MaidaGdfConnector:
 
     async def patient_guides(self, *, card_number: str, patient_cpf: str, since: str) -> list[dict[str, Any]]:
         """Guias desta beneficiária no histórico da clínica desde `since` (AAAA-MM-DD), da mais nova para a mais antiga."""
+        card, cpf = _digits(card_number), _digits(patient_cpf)
+
+        def dela(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [g for g in rows if str(g.get("data") or "")[:10] >= since
+                    and ((card and _digits(g.get("codBeneficiario")) == card) or (cpf and _digits(g.get("cpfBeneficiario")) == cpf))]
+
+        if self._clinica and self._clinica[0] <= since:
+            return dela(self._clinica[1])
+        return dela(await self._clinic_rows(since))
+
+    async def _clinic_rows(self, since: str) -> list[dict[str, Any]]:
+        """As guias desta clínica desde `since`, de todas as pacientes, da mais nova para a mais antiga."""
         if not self._history:
             await self._open_history()
-        card, cpf, guides = _digits(card_number), _digits(patient_cpf), []
+        every: list[dict[str, Any]] = []
         for page in range(40):
             url = f"{self._history['url']}?idPrestador={self._history['provider']}&page={page}&size=100"
             rows = (await self._read(url)).get("content") or []
-            guides += [
-                g for g in rows
-                if str(g.get("data") or "")[:10] >= since
-                and ((card and _digits(g.get("codBeneficiario")) == card) or (cpf and _digits(g.get("cpfBeneficiario")) == cpf))
-            ]
+            every += rows
             if len(rows) < 100 or str(rows[-1].get("data") or "")[:10] < since:
-                return guides
+                return every
         raise MaidaGdfError("O histórico do GDF é maior do que o esperado; não deu para ver se a guia já existe.")
+
+    async def abrir_para_ler(self, since: str) -> None:
+        """Conferência sem gravar: entra e lê o histórico da clínica uma vez, para todas as pacientes. Nunca usar para pedir guia."""
+        await self._login()
+        self._clinica = (since, await self._clinic_rows(since))
+
+    async def olhar(self, check: Any, *, card_number: str, patient_cpf: str, patient_name: str = "", codes: tuple[str, ...], consulta: bool) -> Decisao:
+        """A decisão que a execução tomaria com as guias que a paciente já tem no GDF. Só lê."""
+        since = (date.today() - timedelta(days=GUIAS_ANTES_DIAS)).isoformat()
+        rows = await self.patient_guides(card_number=card_number, patient_cpf=patient_cpf, since=since)
+        return await check.decidir([g for g, _ in await self._as_guides(rows, codes, consulta)])
+
+    async def _why_denied(self, guide: dict[str, Any]) -> str:
+        """O motivo da negativa, como o GDF escreve em cada item. A guia já foi negada: sem conseguir ler, manda ver no portal."""
+        try:
+            text = denial_text(await self._read(f"{SP_SADT_API if guide.get('tipoGuia') == 'SP_SADT' else CONSULTA_API}/{guide['idGuia']}"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Não li o motivo da negativa no GDF: %s", exc)
+            text = ""
+        return f'Motivo no portal: "{text}"' if text else "O motivo está na carta de negativa, no portal."
+
+    async def _as_guides(self, rows: list[dict[str, Any]], codes: tuple[str, ...], consulta: bool) -> list[tuple[Guia, dict[str, Any]]]:
+        """As guias do histórico que têm a ver com este pedido, na forma da regra de decisão: consulta com consulta, exame com exame."""
+        found = []
+        for row in rows:
+            if (row.get("tipoGuia") == "GUIA_DE_CONSULTA") != consulta:
+                continue
+            details = await self._read(f"{CONSULTA_API if consulta else SP_SADT_API}/{row['idGuia']}")
+            asked = frozenset() if consulta else frozenset(str(i.get("codigoProcedimento")) for i in details.get("procedimentosSolicitados") or [])
+            if not consulta and not asked & set(codes):
+                continue
+            expires = str(details.get("dataVencimento") or "")[:10]
+            found.append((Guia(
+                numero=str(row.get("numeroGuia") or row.get("numeroGuiaPrestador") or ""), pedida_em=date.fromisoformat(str(row["data"])[:10]),
+                situacao=gdf_situation(str(row.get("situacaoAtual") or "")), codigos=asked, consulta=consulta,
+                validade=date.fromisoformat(expires) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", expires) else None,
+                medico=str(row.get("nomeMedicoSolicitante") or ""), motivo=denial_text(details),
+            ), row))
+        return found
+
+    async def _before_request(self, check: Any, *, card_number: str, patient_cpf: str, codes: tuple[str, ...], consulta: bool,
+                              steps: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Antes de pedir: as guias que a paciente já tem no GDF e, se uma delas serve, ela. `check` diz no iGUT de que atendimento é cada uma."""
+        since = (date.today() - timedelta(days=GUIAS_ANTES_DIAS)).isoformat()
+        rows = await self.patient_guides(card_number=card_number, patient_cpf=patient_cpf, since=since)
+        found = await self._as_guides(rows, codes, consulta)
+        decision = await check.decidir([g for g, _ in found])
+        steps.append(f"Guias da paciente no GDF conferidas com o iGUT ({len(found)} do mesmo tipo): {decision.motivo}")
+        if decision.fazer == PESSOA:
+            raise MaidaNeedsPersonError(decision.motivo)
+        if decision.fazer in (USAR, ESPERAR):
+            return rows, next(row for g, row in found if g is decision.guia)
+        return rows, None
+
+    async def _still_none(self, known: list[dict[str, Any]], *, card_number: str, patient_cpf: str, codes: tuple[str, ...], consulta: bool) -> None:
+        """Logo antes do clique que envia: outra pessoa ou outro computador pode ter pedido esta guia enquanto a tela era preenchida."""
+        before = {g["idGuia"] for g in known}
+        self._form_open = True
+        try:
+            now = await self.patient_guides(card_number=card_number, patient_cpf=patient_cpf, since=(date.today() - timedelta(days=2)).isoformat())
+            new = await self._as_guides([g for g in now if g["idGuia"] not in before], codes, consulta)
+        finally:
+            self._form_open = False
+        if new:
+            raise MaidaNeedsPersonError(f"Enquanto o pedido era preenchido, apareceu no GDF a guia {new[0][0]} para esta paciente. Nada foi enviado.")
 
     async def recent_consultation_guides(self, *, card_number: str, patient_cpf: str) -> list[dict[str, Any]]:
         """Guias de consulta desta paciente pedidas nos últimos CONSULTA_RECENTE_DIAS dias, sem as canceladas e as negadas."""
@@ -1773,7 +1930,10 @@ class MaidaGdfConnector:
         return same
 
     async def _package(self, request: SpSadtRequest) -> tuple[SpSadtRequest, dict[str, Any] | None]:
-        """Fisioterapia, uma guia por mês: a guia deste mês, se já existe; senão, os códigos da última guia de fisioterapia."""
+        """Terapia, uma guia por mês: a guia deste mês, se já existe; senão, os códigos da última guia de sessão.
+
+        A paciente nova não chega aqui: a primeira guia dela é de consulta. Sem guia de sessão no histórico, vão os códigos do pedido.
+        """
         start = date.fromisoformat(f"{request.package_month}-01")
         guides = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf,
                                            since=(start - timedelta(days=150)).isoformat())
@@ -1783,7 +1943,7 @@ class MaidaGdfConnector:
                 continue
             details = await self._read(f"{SP_SADT_API}/{guide['idGuia']}")
             codes = list(dict.fromkeys(str(i.get("codigoProcedimento")) for i in details.get("procedimentosSolicitados") or []))
-            if request.session_code in codes:
+            if request.session_code in codes and not set(request.consult_codes) & set(codes):
                 physio.append((guide, codes))
         valid = [(g, c) for g, c in physio if _norm(g.get("situacaoAtual")) not in ("CANCELADA", "NEGADA")]
         # A guia do mês costuma ser pedida nos primeiros dias; uma pedida na última semana do mês anterior também vale.
@@ -1791,14 +1951,47 @@ class MaidaGdfConnector:
         month = [g for g, _ in valid if floor <= str(g.get("data") or "")[:10] and str(g.get("data") or "")[:7] <= request.package_month]
         if month:
             return request, month[0]
-        if not valid:
-            raise MaidaNeedsPersonError("É a primeira guia de fisioterapia desta paciente no GDF: a equipe diz quais códigos pedir.")
-        codes = tuple(valid[0][1])
+        denied = [g for g, _ in physio if _norm(g.get("situacaoAtual")) == "NEGADA" and floor <= str(g.get("data") or "")[:10]]
+        if denied:
+            raise MaidaNeedsPersonError(f"O GDF negou a guia de {request.package_name} deste mês, pedida em {_br_date(denied[0].get('data'))}. "
+                                        "Veja o motivo no portal antes de pedir outra.")
+        if not valid and request.session_code not in request.codes:
+            raise MaidaNeedsPersonError(f"Não achei no GDF uma guia de sessão de {request.package_name} desta paciente: a equipe diz quais códigos pedir.")
+        codes = tuple(valid[0][1]) if valid else request.codes
         if len(codes) > MAX_ITENS_GUIA:
-            raise MaidaNeedsPersonError(f"A última guia de fisioterapia tem {len(codes)} códigos; o GDF aceita até {MAX_ITENS_GUIA}.")
+            raise MaidaNeedsPersonError(f"A última guia de {request.package_name} tem {len(codes)} códigos; o GDF aceita até {MAX_ITENS_GUIA}.")
         if request.sessions < 1:
             raise MaidaNeedsPersonError("Não sei quantas sessões a paciente tem no mês.")
         return replace(request, codes=codes, quantities=tuple((c, request.sessions) for c in codes)), None
+
+    async def _show_guide(self, guide: dict[str, Any], number: str) -> None:
+        """Abre a página da guia, para o print. Se ela não abrir, o print fica com a tela em que estava."""
+        try:
+            await self._p.goto(f"{self.history_url}/detalhes/{self._PAGES[guide['tipoGuia']]}/{guide['idGuia']}", wait_until="domcontentloaded", timeout=self.timeout_ms)
+            for _ in range(20):
+                await asyncio.sleep(0.5)
+                if number and number in await self._body_text():
+                    return
+        except (PlaywrightError, KeyError) as exc:
+            logger.info("GDF: a página da guia não abriu para o print: %s", type(exc).__name__)
+
+    async def _partial_items(self, guide: dict[str, Any], number: str) -> str:
+        """O que foi e o que não foi autorizado, item por item, em português."""
+        head = f"O GDF autorizou só uma parte da guia {number}."
+        try:
+            details = await self._read(f"{SP_SADT_API if guide['tipoGuia'] == 'SP_SADT' else CONSULTA_API}/{guide['idGuia']}")
+        except (MaidaGdfError, PlaywrightError):
+            return f"{head} Não consegui ler os itens: veja no portal o que faltou."
+        yes, no = [], []
+        for item in details.get("procedimentosSolicitados") or []:
+            asked, given = int(item.get("quantidadeSolicitada") or 1), int(item.get("quantidadeAprovada") or 0)
+            name = f"{str(item.get('descricaoProcedimento') or '').strip()} ({item.get('codigoProcedimento')})"
+            if given:
+                yes.append(name + (f", {given} de {asked}" if asked > 1 or given != asked else ""))
+            if given < asked:
+                no.append(name + (f", {asked - given} de {asked}" if given else ""))
+        return (f"{head} Autorizado: {'; '.join(yes) or 'nada'}. Não autorizado: {'; '.join(no) or 'o portal não diz'}. "
+                "Uma pessoa decide se recorre ou se atende só com o que saiu.")
 
     async def _new_guide(self, known: list[dict[str, Any]], request: SpSadtRequest) -> dict[str, Any]:
         """A guia que apareceu no histórico depois do envio."""
@@ -1818,6 +2011,7 @@ class MaidaGdfConnector:
         *,
         sent: Callable[[], None],
         pdf_dest: str | Path | None = None,
+        guide_check: Any = None,
     ) -> dict[str, Any]:
         """Pede a guia com o pedido médico anexado. Envia uma vez só, e só se tudo bater com o pedido.
 
@@ -1842,18 +2036,26 @@ class MaidaGdfConnector:
             if request.package_month:
                 request, month_guide = await self._package(request)
                 if month_guide:  # a guia do mês já existe: só acompanha, nunca pede outra
-                    result["steps"].append(f"A guia de fisioterapia de {request.package_month} já existe no GDF: nada foi enviado")
+                    result["steps"].append(f"A guia de {request.package_name} de {request.package_month} já existe no GDF: nada foi enviado")
                     await self._follow(month_guide, result, pdf_dest, card_number=request.card_number, patient_cpf=request.patient_cpf,
                                        since=str(month_guide.get("data") or "")[:10] or request.order_date)
                     return result
-                result["steps"].append(f"Pacote de {request.package_month}: {request.sessions} sessões, códigos da última guia de fisioterapia "
+                result["steps"].append(f"Pacote de {request.package_month}: {request.sessions} sessões de {request.package_name} "
                                        f"({', '.join(request.codes)})")
             # Desde o pedido, ou dos últimos dias se o pedido é recente: a equipe pode ter pedido a mesma guia com outro pedido
             # (que não está no iGUT) antes do pedido do sistema.
             since = min(request.order_date[:10], (date.today() - timedelta(days=CONSULTA_RECENTE_DIAS)).isoformat())
             rules = sp_sadt_rules(rules, request.codes)  # depois do pacote do mês, que pode trocar os códigos
-            known = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=since)
-            same = await self._same_guides(known, request.codes)
+            same_patient = {"card_number": request.card_number, "patient_cpf": request.patient_cpf}
+            if guide_check and not request.package_month:
+                known, mine = await self._before_request(guide_check, **same_patient, codes=request.codes, consulta=False, steps=result["steps"])
+                if mine:
+                    await self._follow(mine, result, pdf_dest, **same_patient, since=str(mine["data"])[:10])
+                    return result
+                same = []
+            else:
+                known = await self.patient_guides(**same_patient, since=since)
+                same = await self._same_guides(known, request.codes)
             if same:
                 numbers = ", ".join(f"{g.get('numeroGuia') or 'sem número'} de {_br_date(g.get('data'))}" for g in same)
                 raise MaidaNeedsPersonError(
@@ -1866,11 +2068,15 @@ class MaidaGdfConnector:
             await self._fill_sp_sadt(request, rules)
             result["steps"].append(f"Guia preenchida e conferida com o pedido ({', '.join(request.codes)}, CID {request.cid})")
             button = await self._button("Enviar solicitação")
+            await self._still_none(known, **same_patient, codes=request.codes, consulta=False)
             sent()
             clicked = True
             await button.click(timeout=15_000)
             guide = await self._new_guide(known, request)
             result["steps"].append("Solicitação enviada uma vez")
+            number = str(guide.get("numeroGuia") or guide.get("numeroGuiaPrestador") or "")
+            if number and self.on_number:
+                self.on_number(number)
             await self._follow(
                 guide, result, pdf_dest, card_number=request.card_number, patient_cpf=request.patient_cpf, since=request.order_date
             )
@@ -1920,10 +2126,17 @@ class MaidaGdfConnector:
         shown = situation.replace("_", " ").capitalize()
         if status != "AUTHORIZED":
             result["status"] = status
+            await self._show_guide(guide, number)  # o print que vai para o iGUT é o desta guia, e não o da tela anterior
+            if gdf_situation(situation) == PARCIAL:
+                result["igut_print"] = "parcial"
+                result["denial_reason"] = await self._partial_items(guide, number)
+                result["screenshot_path"] = await self._screenshot("resposta_gdf")
+                return
             result["denial_reason"] = {
-                "DENIED": f"O GDF negou a guia {number}. O motivo está na carta de negativa, no portal.",
+                "DENIED": f"O GDF negou a guia {number}. " + await self._why_denied(guide),
                 "NEEDS_PERSON": f"A guia {number} do GDF está como '{shown}'. Uma pessoa precisa ver no portal.",
             }.get(status, f"A guia {number} do GDF está em análise ('{shown}').")
+            result["igut_print"] = "em_analise" if status == "IN_ANALYSIS" else ""
             result["screenshot_path"] = await self._screenshot("resposta_gdf")
             return
 
@@ -1939,9 +2152,14 @@ class MaidaGdfConnector:
                 break
         else:
             raise MaidaGdfError(f"A página da guia {number} não abriu no GDF.")
-        if guide["tipoGuia"] == "SP_SADT":
-            expires = re.match(r"(\d{4})-(\d{2})-(\d{2})", str((await self._read(f"{SP_SADT_API}/{guide['idGuia']}")).get("dataVencimento") or ""))
-            result["validity_date"] = "/".join(reversed(expires.groups())) if expires else ""
+        try:
+            details = await self._read(f"{SP_SADT_API if guide['tipoGuia'] == 'SP_SADT' else CONSULTA_API}/{guide['idGuia']}")
+        except (MaidaGdfError, PlaywrightError):
+            if guide["tipoGuia"] == "SP_SADT":
+                raise
+            details = {}  # a validade da consulta é um dado a mais: sem ela, a guia segue
+        expires = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(details.get("dataVencimento") or ""))
+        result["validity_date"] = "/".join(reversed(expires.groups())) if expires else ""
         dest = Path(pdf_dest) if pdf_dest else self.downloads_dir / "guias" / f"guia_gdf_{number}.pdf"
         if _norm(situation) == "AUTORIZADA":
             result["pdf_path"] = await self._capture_and_print_guide(number, dest)

@@ -31,6 +31,17 @@ def problema(texto: str) -> None:
     raise SystemExit(1)
 
 
+def registrar(texto: str) -> None:
+    """Quando o painel abriu e por que fechou, em data/painel_inicio.log (só neste computador). Falhar aqui não impede de abrir."""
+    try:
+        arquivo = ROOT / "data" / "painel_inicio.log"
+        arquivo.parent.mkdir(exist_ok=True)
+        with arquivo.open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%d/%m/%Y %H:%M:%S')} {texto}\n")
+    except OSError:
+        pass
+
+
 def responde(url: str) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=2) as resposta:
@@ -121,9 +132,11 @@ def main() -> None:
         ocupada = teste.connect_ex(("127.0.0.1", porta)) == 0
     if ocupada:
         if responde(f"http://127.0.0.1:{porta}/health"):
-            ok("O painel já estava aberto: abrindo o navegador.")
+            ok("O painel já está aberto em OUTRA janela: abrindo só o navegador.")
+            print("\n  Esta janela fecha sozinha em 10 segundos. Não feche a outra: é ela que mantém o painel funcionando.\n")
+            registrar("já estava aberto em outra janela: abri só o navegador")
             webbrowser.open(url)
-            time.sleep(2)
+            time.sleep(10)
             return
         problema(f"A porta {porta} está ocupada por outro programa. Feche-o ou defina PAINEL_PORTA no .env.")
 
@@ -146,7 +159,15 @@ def main() -> None:
 
     threading.Thread(target=abrir_quando_pronto, daemon=True).start()
     print("\n  Iniciando o painel (só neste computador)...")
-    uvicorn.run(app, host="127.0.0.1", port=porta, log_level="warning")
+    registrar("painel aberto")
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=porta, log_level="warning")
+    except BaseException as exc:
+        registrar(f"o painel parou: {type(exc).__name__}: {exc}")
+        if not isinstance(exc, KeyboardInterrupt):
+            problema(f"O painel parou ({type(exc).__name__}). Abra de novo pelo INICIAR_PAINEL.bat.")
+        raise
+    registrar("painel fechado")
 
 
 if __name__ == "__main__":

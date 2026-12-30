@@ -137,11 +137,20 @@ class IgutRecords:
         """Número do cadastro, pela mesma busca da aba Emergência: NOME|CPF|número|..."""
         patient = plan.appointment["patient"]
         name = " ".join(str(patient["name"]).split())
-        found = await self._json(f"/pacientes/lista?query={quote(name)}", "a busca de pacientes")
-        rows = [str(s.get("value") if isinstance(s, dict) else s).split("|") for s in found.get("suggestions") or []]
-        rows = [r for r in rows if len(r) > 2 and _digits(r[1]) == _digits(patient["cpf"])]
+        cpf = _digits(patient["cpf"])
+        rows: list[list[str]] = []
+        # Alguns cadastros o iGUT não acha pelo nome, só pelo CPF com pontos (dois casos de janeiro/2027, um em cada convênio).
+        for term in (name, f"{cpf[:3]}.{cpf[3:6]}.{cpf[6:9]}-{cpf[9:]}" if len(cpf) == 11 else ""):
+            if not term or rows:
+                continue
+            found = await self._json(f"/pacientes/lista?query={quote(term)}", "a busca de pacientes")
+            listed = [str(s.get("value") if isinstance(s, dict) else s).split("|") for s in found.get("suggestions") or []]
+            rows = [r for r in listed if len(r) > 2 and _digits(r[1]) == cpf]
         if len(rows) != 1:
-            raise OrderPreparationError(f"Achei {len(rows)} cadastros no iGUT com o CPF da agenda. Confira qual é o certo.")
+            raise OrderPreparationError(
+                f"Achei {len(rows)} cadastros no iGUT com o CPF da agenda. Confira qual é o certo." if rows
+                else "Não achei no iGUT um cadastro com o nome e o CPF que estão na agenda. Confira o CPF no cadastro da paciente."
+            )
         if _alnum(rows[0][0]) != _alnum(name) or not rows[0][2].isdigit():
             raise OrderPreparationError(f"O nome no iGUT ({rows[0][0]}) é diferente do nome na agenda ({name}).")
         return rows[0][2]

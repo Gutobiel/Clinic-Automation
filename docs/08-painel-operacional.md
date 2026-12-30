@@ -21,13 +21,13 @@ O painel é a tela onde a equipe carrega a agenda do dia, o médico aprova os pe
    - **Uma pessoa confere**: a agenda não diz com clareza o que fazer. O programa não mexe nesse atendimento.
 2. Se quiser, clique em **Conferir sem gravar**. O painel diz, em cada linha, o que faria: se já existe guia, se falta código, se falta o login do portal… Nada é gravado nem enviado.
 3. **Tire da lista** quem não deve ser feito (botão *Tirar* na linha). Dá para devolver depois.
-4. O **médico** entra e clica em **Aprovar pedidos**. A aprovação vale só para aquele dia e para aqueles pedidos: se um pedido mudar depois, ele não é feito sem nova aprovação.
+4. O **médico** entra e clica em **Aprovar pedidos**. A aprovação vale 30 dias, só para aqueles pedidos: se um pedido mudar depois, ele não é feito sem nova aprovação.
 5. Abra o iGUT: clique no selo **iGUT** no alto da tela. Se o Chrome do iGUT estiver fechado, o painel abre. Entre com o login do médico. O selo fica **iGUT: pronto**.
 6. Clique em **Iniciar**. A automação faz uma paciente por vez: pedido assinado no iGUT, PDF no Drive, guia no convênio, PDF da guia no Drive e número no iGUT.
 
 ## Agenda no iGUT (sem carregar a lista)
 
-O quadro **Agenda no iGUT**, abaixo dos números, mostra de hoje até 7, 14 ou 30 dias à frente quantos atendimentos estão agendados, quantos já estão como **Autorizado** na agenda do iGUT e quantos **faltam**. Conta só os convênios que o sistema faz (hoje, o GDF) e não conta particular.
+O quadro **Agenda no iGUT**, abaixo dos números, mostra de hoje até 7, 14 ou 30 dias à frente quantos atendimentos estão agendados, quantos já estão como **Autorizado** na agenda do iGUT e quantos **faltam**. Conta só os convênios que o sistema faz (hoje, o GDF e o Saúde Caixa) e não conta particular.
 
 - Não precisa carregar a lista: lê direto a agenda do iGUT, em uns 20 segundos. Fica guardado por 10 minutos e se atualiza sozinho; o botão **Atualizar** lê na hora.
 - **Precisam de alguém**: agenda com Retorno, Em análise ou Carteirinha vencida.
@@ -38,9 +38,36 @@ O quadro **Agenda no iGUT**, abaixo dos números, mostra de hoje até 7, 14 ou 3
 
 Cada computador tem o próprio banco do painel: a lista, a aprovação do médico, o histórico, os problemas e as respostas da aba Perguntas ficam só nele. O que o sistema grava no iGUT, no Drive e no portal aparece para todos: uma guia autorizada num computador aparece como **Autorizada** no outro, e ele não pede de novo.
 
-O risco está em **dois computadores rodando ao mesmo tempo**: os dois podem pegar a mesma paciente antes de a guia chegar ao iGUT. Por isso, **só um computador por vez aperta Iniciar**. Os outros podem carregar a lista e acompanhar. O painel lembra disso na faixa laranja perto dos botões e ao clicar em Iniciar. Como proteção extra, antes de pedir uma guia o sistema olha o histórico do próprio portal do GDF, que é o mesmo para todos:
-- **guia de exame**: para se já houver guia daquele exame depois do pedido médico;
-- **guia de consulta**: para se já houver guia de consulta da paciente pedida nos últimos 10 dias. O prazo é curto para não barrar o pré-natal mensal.
+O risco está em **dois computadores rodando ao mesmo tempo**: os dois podem pegar a mesma paciente antes de a guia chegar ao iGUT. Por isso, **só um computador por vez aperta Iniciar**. Os outros podem carregar a lista e acompanhar. O painel lembra disso na faixa laranja perto dos botões e ao clicar em Iniciar. Como proteção extra, antes de pedir uma guia o sistema olha o próprio portal do convênio, que é o mesmo para todos:
+- o portal é visto de novo **logo antes de enviar**, porque a equipe pode ter pedido nesse meio tempo;
+- cada guia encontrada passa pelas regras de *Antes de pedir uma guia*, abaixo.
+
+## Antes de pedir uma guia
+
+O sistema olha três lugares: o **portal do convênio**, **Códigos e Guia** e **Arquivos e Imagens**, no iGUT. Se um deles não abrir, ele não pede. Vale para o GDF e para o Saúde Caixa.
+
+| A guia que ele achou | O que ele faz |
+| :--- | :--- |
+| Mesmo procedimento, livre e válida no dia | Usa essa. Não pede outra. |
+| Já usada em um atendimento feito | Pede nova, depois de ver se não é retorno. |
+| É de outro atendimento marcado | Pede nova. |
+| Em análise | Espera. |
+| Vencida ou cancelada | Pede nova. Se o portal diz "executada" e a paciente não veio a nenhuma consulta depois dela: chama uma pessoa. |
+| Negada | Chama uma pessoa. |
+| O convênio pediu documentos | Chama uma pessoa, com o que falta e o prazo (no Saúde Caixa, 2 dias úteis). |
+| De um atendimento desmarcado ou com falta | Usa, se for do mesmo procedimento. Na consulta, só se for do mesmo médico; de outro médico, pede nova. |
+| De um atendimento passado que ninguém finalizou | Pede nova. |
+| Pedida há mais de 30 dias e fora de qualquer atendimento no iGUT | Pede nova. |
+| Não dá para saber de qual atendimento é, e a paciente já foi atendida depois dela | Pede nova (Lucas, 30/12/2026). |
+| Os sinais não combinam | Chama uma pessoa, com os números e as datas. |
+
+"Executada" sozinho não quer dizer usada: no GDF, a guia fica assim segundos depois do pedido (em 30/12/2026, as 21 guias de consultas que ainda iam acontecer já apareciam assim). Só conta como usada se houve atendimento depois. Atendimento em *Finalizado*, *Fila de Espera* ou *Em Andamento* conta como feito.
+
+Quando a equipe não lança o número no iGUT, o sistema faz a conta: **cada atendimento feito gasta uma guia, a mais antiga que servia**. Na consulta, compara o médico. Em triagem, coleta e exames, compara o procedimento, porque o nome na guia é o de quem assinou o pedido, e não o de quem atendeu. Laboratório e medicação não gastam guia da clínica. Também contam como usadas a triagem e a coleta de uma consulta já feita que não tinha horário próprio para elas na agenda, e as que receberam em *Códigos e Guia* o mesmo número da consulta do dia.
+
+No Saúde Caixa, o exame que passa pela auditoria continua "Aberta" na tela principal da guia, mesmo depois de autorizado. A resposta fica na aba **Resumo**, e é ela que o sistema lê.
+
+**Retorno** é a consulta com o mesmo profissional pouco tempo depois da última: até 15 dias, não pede guia; depois disso, pede uma nova. Vale para o GDF e para o Saúde Caixa. Pré-natal e sessões (fisioterapia, fono, psicologia) não entram nessa regra.
 
 ## Vários dias
 
@@ -97,7 +124,7 @@ Os números vêm do banco da automação. Sem lista, tudo fica em zero. A aba **
 
 ## Problemas
 
-Vão para a aba **Problemas**, com o motivo: guia negada, documento faltando, PDF de outra pessoa, nome ou CPF diferente, portal fora do ar, falta de código ou de login… Depois de resolver (por exemplo, a equipe autorizou à mão), clique em **Marcar como resolvido** e escreva o que foi feito. Fica registrado quem resolveu e quando.
+Vão para a aba **Problemas**, com o motivo: guia negada, documento faltando, PDF de outra pessoa, nome ou CPF diferente, portal fora do ar, falta de código ou de login… Depois de resolver (por exemplo, a equipe autorizou à mão), clique em **Marcar como resolvido** e escreva o que foi feito. Fica registrado quem resolveu e quando. Quando a causa some (por exemplo, a guia aparece no iGUT), o problema se fecha sozinho na próxima conferência.
 
 ## O que o sistema nunca faz
 

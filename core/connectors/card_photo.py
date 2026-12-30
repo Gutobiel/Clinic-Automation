@@ -8,11 +8,14 @@ Nos arquivos há RG, CNH, OAB, guia e carteirinha de outro convênio ou do titul
 - pelo menos três das cinco leituras da foto, em tamanhos diferentes, dão os mesmos dígitos, e nenhuma dá outros;
 - no Saúde Caixa, os 12 primeiros dígitos são os do "Código beneficiário", impresso na mesma carteirinha.
 Duas fotos com números diferentes: quem decide é uma pessoa.
+
+Antes das fotos vêm as guias já autorizadas da paciente (`card_from_guides`): o convênio aceitou o número que está nelas.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import re
 import sys
@@ -61,6 +64,12 @@ def _same_name(text: str, patient: str) -> bool:
     return worst[0] >= 0.6 and worst[1] >= 0.75
 
 
+def _name_above(lines: list[str], at: int, patient: str) -> bool:
+    """Na carteirinha antiga de plástico do Saúde Caixa, o nome vem na linha de cima do número."""
+    above = [normalize_text(line).strip() for line in lines[max(0, at - 3):at]]
+    return any(_same_name(" ".join(above[-n:]), patient) for n in range(1, len(above) + 1))
+
+
 def _name_below(lines: list[str], at: int, patient: str) -> bool:
     """O nome da paciente vem logo depois do número (pode ocupar duas linhas), antes das datas e dos outros nomes."""
     below: list[str] = []
@@ -87,7 +96,8 @@ def card_in(lines: list[str], patient: str, rule: dict[str, Any]) -> tuple[set[s
     if prefix:  # o cartão e o código do beneficiário, impressos na mesma carteirinha, têm de concordar
         codes = {n for n, _ in numbers if len(n) == prefix}
         cards = [(n, i) for n, i in cards if not codes or n[:prefix] in codes]
-    named = {n for n, i in cards if _name_below(lines, i, patient)}
+    above = any(mark in whole for mark in rule.get("nome_acima") or [])
+    named = {n for n, i in cards if _name_below(lines, i, patient) or (above and _name_above(lines, i, patient))}
     return {n for n, _ in cards}, next(iter(named)) if len(named) == 1 else ""
 
 
@@ -141,8 +151,54 @@ async def read_photos(paths: list[Path], marks: str = ".", *, seconds: float = 9
 
 _MAX_FOTOS = 8
 _MAX_BYTES = 12_000_000
-_FOTO = {b"\xff\xd8\xff": ".jpg", b"\x89PNG": ".png", b"RIFF": ".webp", b"BM": ".bmp"}
+_FOTO = {b"\xff\xd8\xff": ".jpg", b"\x89PNG": ".png", b"RIFF": ".webp", b"BM": ".bmp", b"%PDF": ".pdf"}
 _CARTEIRINHA = re.compile(r"\bCART", re.I)
+_GUIA = re.compile(r"\bAUT|GUIA|report", re.I)  # a recepção também guarda a guia só com um número no nome
+_MAX_GUIAS = 10
+
+
+def _cnpj(n: str) -> bool:
+    """CNPJ válido: na guia, o da operadora e o do contratado têm 14 dígitos, como a carteirinha do GDF."""
+    def digit(base: str) -> str:
+        weights = [*range(len(base) - 7, 1, -1), *range(9, 1, -1)]
+        rest = sum(int(d) * w for d, w in zip(base, weights)) % 11
+        return "0" if rest < 2 else str(11 - rest)
+
+    return len(n) == 14 and len(set(n)) > 1 and n[12:] == (a := digit(n[:12])) + digit(n[:12] + a)
+
+
+def card_in_guide(text: str, patient: str, rule: dict[str, Any]) -> str:
+    """O número da carteirinha numa guia deste convênio, com o nome desta paciente. Dois candidatos na mesma guia: nenhum."""
+    flat = normalize_text(text)
+    words = [w for w in re.findall(r"[A-Z]+", normalize_text(patient)) if len(w) > 2]
+    if not rule.get("guia") or "NUMERO DA CARTEIRA" not in flat or not re.search(rule["guia"], flat) or len(words) < 2:
+        return ""
+    present = [w for w in words if re.search(rf"\b{w}\b", flat)]
+    if words[0] not in present or len(present) < max(2, len(words) - 1):
+        return ""
+    flat = re.sub(r"(\d{16})(?=\s?[NS]?\d\d/\d\d/)", r"\1 ", flat)  # no PDF do Saúde Caixa a validade vem colada no número
+    found = {re.sub(r"\D", "", x) for x in re.findall(r"(?<![\d.,/\-])\d(?:[\d.\-]{6,20})\d(?![\d/,])", flat)}
+    found = {n for n in found if len(n) in rule["tamanhos"] and not _cnpj(n)}
+    return found.pop() if len(found) == 1 else ""
+
+
+async def card_from_guides(records: Any, appointment_id: str, patient: str, rule: dict[str, Any]) -> CardResult:
+    """O número da guia autorizada mais nova da paciente, neste convênio, guardada em Arquivos e Imagens."""
+    from pypdf import PdfReader
+
+    if not rule.get("guia"):
+        return CardResult(motivo="O programa ainda não sabe ler a guia deste convênio.")
+    files = [(n, u) for n, u in await records.files(appointment_id) if not _CARTEIRINHA.search(n) and re.search(r"\.pdf\b", f"{n} {u}", re.I)]
+    files.sort(key=lambda f: not _GUIA.search(f[0]))  # quem decide se é guia é o texto do PDF
+    for _, url in files[:_MAX_GUIAS]:  # da mais nova para a mais velha
+        raw = base64.b64decode(await records.file(url))
+        try:
+            text = " ".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(raw)).pages[:2])
+        except Exception:  # noqa: BLE001 - PDF estragado ou só imagem: a próxima guia
+            continue
+        if number := card_in_guide(text, patient, rule):
+            return CardResult(numero=number, achados=[number])
+    return CardResult(motivo="Não há guia anterior deste convênio com o número da carteirinha.")
 
 
 async def card_from_files(records: Any, appointment_id: str, patient: str, rule: dict[str, Any]) -> CardResult:
@@ -154,8 +210,8 @@ async def card_from_files(records: Any, appointment_id: str, patient: str, rule:
         for name, url in files[: 3 * _MAX_FOTOS]:
             if len(paths) == _MAX_FOTOS:
                 break
-            if re.search(r"\.pdf\b", f"{name} {url}", re.I):
-                continue
+            if re.search(r"\.pdf\b", f"{name} {url}", re.I) and not _CARTEIRINHA.search(name):
+                continue  # os outros PDFs são guias, pedidos e laudos
             raw = base64.b64decode(await records.file(url))
             ext = next((e for magic, e in _FOTO.items() if raw.startswith(magic)), "")
             if ext and len(raw) <= _MAX_BYTES:

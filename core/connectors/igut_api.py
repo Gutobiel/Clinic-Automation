@@ -14,6 +14,7 @@ from core.config.settings import AppSettings
 logger = logging.getLogger(__name__)
 
 IGUT_BASE_URL = "https://api.igut.med.br"
+JA_VEIO = (2, 1, 5)  # Finalizado, Fila de Espera, Em Andamento
 _RETRYABLE_STATUSES = {502, 503, 504}
 
 
@@ -187,8 +188,13 @@ class IgutApiConnector:
         cpf: str | None = None,
         phone: str | None = None,
         include_cancelled: bool = False,
+        status: int = 3,
     ) -> list[dict[str, Any]]:
-        """Lista todos os agendamentos de um paciente (id, CPF ou celular)."""
+        """Lista os agendamentos de um paciente (id, CPF ou celular): `status` 3 = agendados, 2 = a paciente já veio.
+
+        Já veio: Finalizado (2), Fila de Espera (1) e Em Andamento (5). Caso real (18/12/2026): a consulta feita ficou em Fila de Espera,
+        e a guia dela parecia livre.
+        """
         payload: dict[str, Any] = {}
         if patient_id:
             payload["Paciente.id"] = str(patient_id).strip()
@@ -198,9 +204,11 @@ class IgutApiConnector:
             payload["Paciente.celular"] = str(phone).strip()
         else:
             raise ValueError("Informe patient_id, cpf ou phone.")
-        payload["Agendamento.status"] = 3
-        response = await self._request("POST", "/v2/consultas/buscar", payload)
-        return self._normalize_many(response, include_cancelled=include_cancelled)
+        found: dict[str, dict[str, Any]] = {}
+        for code in JA_VEIO if status == 2 else (status,):
+            response = await self._request("POST", "/v2/consultas/buscar", {**payload, "Agendamento.status": code})
+            found |= {a["appointment_id"]: a for a in self._normalize_many(response, include_cancelled=include_cancelled)}
+        return list(found.values())
 
     @staticmethod
     def _extract_procedures(

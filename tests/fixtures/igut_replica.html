@@ -59,7 +59,7 @@ const T = {'Todos Exames':{},
  'Ecografia':{'SEM CATEGORIA':[['TRIAGEM','OXIMETRIA NÃO INVASIVA'],'R06.0'],'ECOGRAFIA TRANSVAGINAL':[['ECOGRAFIA TRANSVAGINAL'],'Z01.4'],
   'COMBO GINECOLOGICO':[['ECOGRAFIA DE ABDOME TOTAL','ECOGRAFIA TRANSVAGINAL COM DOPPLER FLUXOMETRIA','ECOGRAFIA MAMÁRIA BILATERAL','ECOGRAFIA AXILAR BILATERAL','ECOGRAFIA TIREÓIDE COM DOPPLERFLUXOMETRIA','ECOGRAFIA DE ARTÉRIAS CARÓTIDAS E VERTEBRAIS COM DOPPLERFLUXOMETRIA'],'Z01.4'],
   'MORFOLÓGICA DO I TRIMESTRE':[['OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO','DOPPLER ISOLADO DE ÓRGÃOS (ARTÉRIAS UTERINAS)'],'Z34'],
-  'MORFOLÓGICA DO II TRIMESTRE':[['ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE'],'Z34'],'ECOCARDIOGRAMA FETAL':[['ECOCARDIOGRAMA FETAL'],'Z34'],
+  'MORFOLÓGICA DO II TRIMESTRE':[['ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO','DOPPLER ISOLADO DE ÓRGÃOS (ARTÉRIAS UTERINAS)'],'Z34'],'ECOCARDIOGRAMA FETAL':[['ECOCARDIOGRAMA FETAL'],'Z34'],
   'ENDOVAGINAL':[['ECOGRAFIA OBSTÉTRICA DO I TRIMESTRE - ENDOVAGINAL'],'Z34'],'OBSTÉTRICA COM DOPPLERFLUXOMETRIA':[['ECOGRAFIA OBSTÉTRICA COM DOPPLERFLUXOMETRIA'],'Z34'],
   'OBSTÉTRICA SIMPLES + TRANSVAGINAL':[['ECOGRAFIA OBSTÉTRICA SIMPLES','ECOGRAFIA TRANSVAGINAL PARA AVALIAR COLO UTERINO'],'Z34']},
  'Cardiologia':{'MAPA E HOLTER':[['ECG CONVENCIONAL DE 12 DERIVAÇÕES','HOLTER 24H'].concat(liga('doisholter') ? ['HOLTER 24H'] : []),'I10'],'CARDIOLÓGICOS':[['ECG CONVENCIONAL DE 12 DERIVAÇÕES','ECOCARDIOGRAMA','DOPPLER COLORIDO DAS ARETRIAS E CAROTIDAS'],'I10']},
@@ -87,15 +87,17 @@ if (liga('outrosexames')) document.querySelector('[placeholder="Outros Exames"]'
 // ?redesenha: a lista se refaz, em outra ordem, quando o mouse chega nela
 if (liga('redesenha')) sug.onmousemove = () => { sug.onmousemove = null; PACIENTES.reverse(); buscar(document.querySelector('#emerg input').value); };
 function buscar(q) { sug.innerHTML = ''; if (q.length < 5) return;
- PACIENTES.filter(p => strip(p[0]).startsWith(strip(q).slice(0, 14))).forEach(p => { const li = novo(sug, 'li', '');
+ PACIENTES.filter(p => /^\d/.test(q) ? p[1] === q : !liga('soporcpf') && strip(p[0]).startsWith(strip(q).slice(0, 14))).forEach(p => { const li = novo(sug, 'li', '');
   const a = novo(li, 'a', '', () => { sug.innerHTML = ''; abreFicha(p); }); novo(a, 'b', p[0].slice(0, 9)); a.append(`${p[0].slice(9)}|${p[1]}|${p[2]}|77|${CONV}||(61)90000-0000`); }); }
 function abreFicha(p) { atual = p; fnome.textContent = p[0]; fcpf.textContent = liga('fichaerrada') ? '111.111.111-11' : p[1]; fconv.textContent = CONV; tela('ficha'); }
 // Como no iGUT, a consulta fica aberta até alguém finalizar, mesmo que a página seja aberta de novo.
 function enviar() { if (uni.selectedOptions[0].text !== 'Unidade Asa Norte') window.unidadeErrada = 1; unidade.hidden = true;
- if (liga('aberta') || sessionStorage.aberta) { tela('inicio'); setTimeout(() => aviso.hidden = false, 400); } else setTimeout(consulta, 200); }
+ if ((liga('aberta') && !sessionStorage.fechou) || sessionStorage.aberta) { tela('inicio'); setTimeout(() => aviso.hidden = false, 400); } else setTimeout(consulta, 200); }
 function consulta() { sessionStorage.aberta = 1; const p = liga('outra') ? PACIENTES[0] : atual; cnome.textContent = p[0]; cpront.textContent = p[2]; ccpf.textContent = p[1];
  cconv.textContent = Q.get('convconsulta') || CONV; novo(econv, 'option', Q.get('convexame') || CONV);
- dt.textContent = liga('antiga') ? '1/1/2020' : `${hoje.getDate()}/${hoje.getMonth()+1}/${hoje.getFullYear()}`;
+ // O iGUT guarda sozinho a consulta que está na tela.
+ if (location.protocol === 'http:') setTimeout(() => fetch('/consultas/edit/9', {method: 'POST', body: new URLSearchParams({sozinho: 1})}).then(() => window.gravou = 1, () => window.barrou = 1), 50);
+ dt.textContent = liga('antiga') && !sessionStorage.fechou ? '1/1/2020' : `${hoje.getDate()}/${hoje.getMonth()+1}/${hoje.getFullYear()}`;
  historico(hex, ['07/08/2020'].concat(liga('jatem') ? [HOJE] : [])); historico(hrel, ['13/08/2020'], 'Pedido nutri'); tela('cons'); aba('pront'); }
 // Como no iGUT: o histórico do relatório mostra o nome do modelo salvo antes, igual ao nome na lista de modelos.
 const historico = (pai, datas, modelo) => datas.forEach(d => { const x = novo(pai, 'div', ''); if (modelo) novo(x, 'div', modelo); novo(x, 'a', d); novo(x, 'button', '▾'); });
@@ -115,7 +117,7 @@ function finalizar() { window.finalizou = (window.finalizou || 0) + 1; const per
   ['Encaminhar paciente? Selecione a agenda para encaminhamento.', 'Encaminhar', 'Não encaminhar']);
  if (liga('avisofinal')) perguntas.push(['Paciente com pendência no caixa', 'Cancelar', 'Finalizar']);
  const proxima = () => { const p = perguntas.shift(); if (p) return perguntar(p, proxima);
-  manda('/consultas/finalizaratendimento/9').then(r => { if (r.ok) { delete sessionStorage.aberta; tela('inicio'); } else novo(document.body, 'div', 'Opa! Algo esta errado'); }); };
+  manda('/consultas/finalizaratendimento/9').then(r => { if (r.ok) { delete sessionStorage.aberta; sessionStorage.fechou = 1; tela('inicio'); } else novo(document.body, 'div', 'Opa! Algo esta errado'); }); };
  proxima(); }
 function perguntar([texto, nao, sim], depois) { const j = novo(document.body, 'div', ''); j.className = 'jconfirm jconfirm-open'; novo(j, 'p', texto);
  novo(j, 'button', nao, () => window.emitiu = 1); novo(j, 'button', sim, () => { setTimeout(() => j.remove(), 400); depois(); }); }

@@ -14,9 +14,11 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import os
 import secrets
 import time
+from collections import deque
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -27,17 +29,19 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from core.config.settings import AppSettings
+from core.connectors.igut_session import IgutForaDoAr
 from core.database.painel_store import PainelStore
 from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, MedicalOrderCatalog, OrderPlan
 from core.domain.medical_order_policy import normalize_text
-from core.domain.order_approval import DailyApproval
+from core.domain.order_approval import SEM_APROVACAO, VALE_DIAS, DailyApproval
+from core.domain.simple_notice import aviso_simples
 
 STATIC = Path(__file__).with_name("painel_static")
 MAX_DIAS = 31  # quantos dias dá para escolher de uma vez no calendário
 # Enquanto o painel não mediu o próprio tempo (manual: 2 a 4 minutos por paciente), em segundos.
 TEMPO_INICIAL = {"pedido": 240.0, "guia": 120.0, "carregar": 150.0, "conferir": 90.0}
 AGENDA_VALIDA_SEGUNDOS = 600  # o resumo da agenda é lido de novo no iGUT depois de 10 minutos (ou no botão Atualizar)
-AVISOS_DA_AGENDA = {"RETORNO", "EM ANALISE", "CARTEIRINHA VENCIDA"}  # status da agenda que vão para uma pessoa
+AVISOS_DA_AGENDA = {"RETORNO", "EM ANALISE", "CARTEIRINHA VENCIDA"}  # já pedidas ou com aviso da equipe: não contam como "falta pedir"
 
 def _motivo(exc: BaseException) -> str:
     """O porquê de um erro, nunca em branco (o tempo esgotado do iGUT vem sem texto)."""
@@ -49,6 +53,30 @@ def _motivo(exc: BaseException) -> str:
     return f"erro sem mensagem ({type(exc).__name__}). Tente de novo; se repetir, avise."
 
 
+def _sem_guia(motivo: str) -> str:
+    """O rótulo de quem não pede guia: o que a automação ainda não faz é diferente do que não precisa de guia."""
+    return SITUACOES["fora" if motivo.startswith("Fora da automação") else "sem_guia"][0]
+
+
+def _nada_a_fazer() -> tuple[str, ...]:
+    """Situações em que não falta pedir nada: a equipe já autorizou ou já pediu, vai na guia do mês, não pede guia ou está fora."""
+    return tuple(SITUACOES[k][0] for k in ("ja_tem_guia", "em_analise", "no_pacote", "sem_guia", "fora"))
+
+
+def grupo_do_problema(p: dict[str, Any], hoje: str) -> str:
+    """Em que lista da aba Problemas ele aparece: 'passou', 'carteirinha' (uma pessoa pede a nova), 'cbo' (um aviso por
+    profissional) ou 'resolver'."""
+    texto = str(p.get("mensagem") or "")
+    if p["dia"] < hoje:
+        return "passou"
+    if "Falta o CBO" in texto:
+        return "cbo"
+    if re.search(r"carteirinha", texto, re.I) and re.search(r"FALTA|sem número|vencid|vence|não (?:achei|encontr)|incompleta", texto, re.I) \
+            and "Paciente não encontrada" not in texto:
+        return "carteirinha"
+    return "resolver"
+
+
 # O que cada resultado vira na tela, e se é um problema que alguém precisa resolver.
 SITUACOES: dict[str, tuple[str, bool]] = {
     "autorizada": ("Autorizada", False),
@@ -56,12 +84,13 @@ SITUACOES: dict[str, tuple[str, bool]] = {
     "negada": ("Negada", True),
     "ja_tem_guia": ("Autorizada (equipe)", False),
     "no_pacote": ("Na guia do mês", False),  # sessão de fisioterapia: vai na guia do mês, pedida com a primeira sessão
-    "sem_guia": ("Não pede guia", False),  # laboratório, só particular, o que a clínica não faz
+    "sem_guia": ("Não pede guia", False),  # retorno, só particular, o que a clínica não faz
+    "fora": ("Fora da automação", False),  # laboratório, medicação, Dra. Thauana: a equipe cuida, não é problema
     "guia_velha": ("Guia vencida", True),
     "sem_portal": ("Convênio sem portal", False),
     "sem_login": ("Falta login do portal", True),
     "sem_pedido": ("Sem pedido no Drive", True),
-    "sem_aprovacao": ("Falta aprovação do médico", True),
+    "sem_aprovacao": ("Falta aprovação do médico", False),
     "conferir": ("Para uma pessoa", True),
     "pessoa": ("Precisa de alguém", True),
 }
@@ -74,13 +103,22 @@ class Automacao(Protocol):
 
     async def igut(self) -> dict[str, Any]: ...
 
+    async def igut_pronto(self) -> str: ...
+
     async def abrir_igut(self) -> None: ...
 
     async def processar(self, plans: list[OrderPlan], approval: DailyApproval | None, renew: set[str]) -> dict[str, dict[str, str]]: ...
 
     async def conferir(self, plans: list[OrderPlan]) -> dict[str, tuple[str, str]]: ...
 
+    async def abrir_portais(self) -> None: ...
+
+    async def fechar_portais(self) -> None: ...
+
     async def agenda(self, de: str, ate: str) -> list[dict[str, Any]]: ...
+
+
+VIGIA_OLHA_A_CADA = 600.0  # segundos: de quanto em quanto tempo o painel vê se já é hora de olhar as guias em análise
 
 
 class AutomacaoReal:
@@ -88,6 +126,7 @@ class AutomacaoReal:
 
     def __init__(self, settings: AppSettings) -> None:
         self.settings = settings
+        self._leitor: Any = None  # os portais abertos só para ler, durante a conferência
 
     @staticmethod
     def _programa() -> Any:
@@ -128,6 +167,33 @@ class AutomacaoReal:
                 ok = False
             return {"aberto": True, "logado": bool(ok), "mensagem": "iGUT pronto." if ok else "Entre no iGUT com o login do médico."}
 
+    async def igut_pronto(self) -> str:
+        """Vazio se o iGUT está aberto com o login do médico dos pedidos; senão, o que falta."""
+        from playwright.async_api import async_playwright
+
+        from core.connectors.igut_records import igut_tab
+        from core.connectors.igut_session import garantir
+
+        if not self._programa().cdp_ready():
+            return "O Chrome do iGUT está fechado. Clique no selo iGUT, lá em cima, e entre com o login do médico."
+        async with async_playwright() as pw:
+            try:
+                browser = await self._browser(pw)
+                page = igut_tab(browser.contexts[0].pages, self.settings.igut_web_url)
+                if page is None:
+                    return "O Chrome está aberto, mas sem o iGUT. Clique no selo iGUT, lá em cima, e entre com o login do médico."
+                await garantir(page, self.settings.igut_web_url, self._medico(), esperas=(0,))
+            except IgutForaDoAr as exc:
+                return str(exc)
+            except Exception as exc:  # o Chrome fechou no meio da conferência
+                return f"O iGUT não respondeu: {_motivo(exc)}"
+        return ""
+
+    def _medico(self) -> str:
+        from core.config.settings import load_tenant_pack
+
+        return str((load_tenant_pack(self.settings.tenant_slug).medical_orders or {}).get("medico") or "")
+
     async def abrir_igut(self) -> None:
         import subprocess
 
@@ -155,38 +221,53 @@ class AutomacaoReal:
     async def processar(self, plans: list[OrderPlan], approval: DailyApproval | None, renew: set[str]) -> dict[str, dict[str, str]]:
         from playwright.async_api import async_playwright
 
+        from core.connectors.igut_session import falha_do_igut, garantir, tela_inicial
+
         programa = self._programa()
         os.environ.setdefault("IGUT_CDP_URL", f"http://127.0.0.1:{programa.DEBUG_PORT}")  # o registro da guia usa esta janela
-        unidade = "Asa Norte"
-        results: dict[str, dict[str, str]] = {}
+        if not programa.cdp_ready():
+            raise IgutForaDoAr("O Chrome do iGUT está fechado. Clique no selo iGUT, lá em cima, e entre com o login do médico.")
         async with async_playwright() as pw:
             browser = await self._browser(pw)
-            done = programa.load_done()
-            orders = [p for p in plans if p.decisao == PREPARAR and "pdf" not in done.get(p.chave, {}) and p.chave not in renew]
-            if orders:
-                # Se o iGUT já tem a guia (a equipe autorizou), não há pedido a fazer: só conferir a guia.
-                from core.connectors.igut_records import IgutRecords
+            page = await programa.igut_page(browser, self.settings, programa.refuse)
+            await garantir(page, self.settings.igut_web_url, self._medico())  # antes de começar: aberto e com o login do médico
+            try:
+                results = await self._uma_paciente(browser, page, plans, approval, renew)
+            finally:  # com ou sem erro: volta para a tela inicial e fecha os avisos, para a próxima paciente começar limpa
+                await tela_inicial(page, self.settings.igut_web_url)
+        for res in results.values():
+            if res["situacao"] == "pessoa" and falha_do_igut(res["mensagem"]):
+                res["situacao"] = "igut_fora"  # não é problema da paciente: a fila refaz sozinha
+        return results
 
-                page = await programa.igut_page(browser, self.settings, programa.refuse)
-                keep = []
-                for plan in orders:
-                    try:
-                        known = await IgutRecords(page).guide(str(plan.appointment["appointment_id"])) if not plan.guia else {}
-                    except Exception:
-                        known = {}
-                    # já autorizado na agenda (mesmo sem número no iGUT): não faz pedido novo
-                    if not (known or {}).get("numero") and not programa.autorizado_na_agenda(plan.appointment):
-                        keep.append(plan)
-                orders = keep + [p for p in plans if p.decisao == PREPARAR and p.chave in renew and "pdf" not in done.get(p.chave, {})]
-            if orders and approval:
-                for plan, reason in await programa.run_list(browser, self.settings, unidade, orders, approval=approval):
-                    results[plan.chave] = {"situacao": "pessoa", "mensagem": reason, "guia": ""}
-            elif orders:
-                for plan in orders:
-                    results[plan.chave] = {"situacao": "sem_aprovacao", "mensagem": "O médico ainda não aprovou este pedido.", "guia": ""}
-            guides = [p for p in plans if p.decisao in (PREPARAR, PULAR) and p.chave not in results]
-            if guides:
-                results |= await programa.authorize(browser, self.settings, unidade, guides, renew=renew)
+    async def _uma_paciente(self, browser: Any, page: Any, plans: list[OrderPlan], approval: DailyApproval | None, renew: set[str]) -> dict[str, dict[str, str]]:
+        programa = self._programa()
+        unidade = "Asa Norte"
+        results: dict[str, dict[str, str]] = {}
+        programa.drop_expired(self.settings, [p for p in plans if p.decisao == PREPARAR])  # pedido que venceu: vai um novo
+        done = programa.load_done()
+        orders = [p for p in plans if p.decisao == PREPARAR and "pdf" not in done.get(p.chave, {}) and p.chave not in renew]
+        if orders:
+            # Se o iGUT já tem a guia (a equipe autorizou), não há pedido a fazer: só conferir a guia.
+            from core.connectors.igut_records import IgutRecords
+
+            keep = []
+            for plan in orders:
+                try:
+                    known = await IgutRecords(page).guide(str(plan.appointment["appointment_id"])) if not plan.guia else {}
+                except Exception:
+                    known = {}
+                # já autorizado ou em análise na agenda (mesmo sem número no iGUT): não faz pedido novo
+                if not (known or {}).get("numero") and not programa.guia_na_agenda(plan.appointment):
+                    keep.append(plan)
+            orders = keep + [p for p in plans if p.decisao == PREPARAR and p.chave in renew and "pdf" not in done.get(p.chave, {})]
+        if orders:
+            # Sem aprovação nenhuma também entra: o pedido que já está assinado no iGUT é usado; só o novo precisa dela.
+            for plan, reason in await programa.run_list(browser, self.settings, unidade, orders, approval=approval or DailyApproval.nenhuma()):
+                results[plan.chave] = {"situacao": "sem_aprovacao" if reason.startswith(SEM_APROVACAO) else "pessoa", "mensagem": reason, "guia": ""}
+        guides = [p for p in plans if p.decisao in (PREPARAR, PULAR) and p.chave not in results]
+        if guides:
+            results |= await programa.authorize(browser, self.settings, unidade, guides, renew=renew)
         return results
 
     async def agenda(self, de: str, ate: str) -> list[dict[str, Any]]:
@@ -212,8 +293,20 @@ class AutomacaoReal:
 
         out: dict[str, tuple[str, str]] = {}
         async with async_playwright() as pw:
-            await self._programa().simulate(await self._browser(pw), self.settings, "Asa Norte", plans, out=out)
+            await self._programa().simulate(await self._browser(pw), self.settings, "Asa Norte", plans, out=out, leitor=self._leitor)
         return out
+
+    async def abrir_portais(self) -> None:
+        """Para a conferência: um leitor só para todos os dias escolhidos, que abre o portal quando precisar."""
+        from core.connectors.portal_reader import LeitorDosPortais
+        from core.orchestrator.runner import GuideOrchestrator
+
+        self._leitor = LeitorDosPortais(GuideOrchestrator(self.settings))
+
+    async def fechar_portais(self) -> None:
+        leitor, self._leitor = self._leitor, None
+        if leitor:
+            await leitor.close()
 
 
 # ---------------------------------------------------------------------- quem está usando
@@ -314,6 +407,12 @@ class Painel:
         self.portais = [p.strip() for p in (os.getenv("PAINEL_PORTAIS") or "gdf_saude,saude_caixa").split(",") if p.strip()]
         self._agenda: dict[tuple[str, str], dict[str, Any]] = {}  # resumo da agenda por período, com a hora da leitura
         self._agenda_vez = asyncio.Lock()  # uma leitura da agenda por vez
+        self._inicio: date | None = None  # o dia em que a execução atual começou
+        self._passados_em = ""  # em que dia os problemas de atendimentos passados foram guardados no Histórico
+        self.aviso_igut = ""  # por que a fila está esperando o iGUT (um aviso só, para todas)
+        self.espera_igut = 30.0  # de quanto em quanto tempo olha se ele voltou, em segundos
+        self._so_analise = False  # a execução atual só vê as guias que estão em análise
+        self._vigia: asyncio.Task | None = None  # vê sozinho as guias em análise, de tempos em tempos
 
     def _medico_das_regras(self) -> str:
         """O médico que assina os pedidos, das regras da clínica (medical_orders.json)."""
@@ -371,12 +470,15 @@ class Painel:
                 if plan.decisao == CONFERIR and a.get("anotacao"):
                     motivo = f"{motivo} Anotação da agenda: \"{a['anotacao']}\"."
                 # O "Autorizado" que a equipe marca na agenda do iGUT já aparece ao carregar; a conferência confirma a guia.
-                autorizado = normalize_text(a.get("status_avulso")) == "AUTORIZADO"
+                estado = " ".join(normalize_text(a.get("status_avulso")).split())
+                autorizado, em_analise = estado == "AUTORIZADO", estado == "EM ANALISE"
                 if autorizado:
                     motivo = "No iGUT, este atendimento já está como Autorizado."
+                if em_analise:
+                    motivo = "No iGUT, este atendimento já está como Em Análise: a guia foi pedida. O sistema acompanha e não pede outra."
                 if a.get("coberto_por"):
                     motivo = a["coberto_por"]
-                sem_guia = "" if autorizado or a.get("coberto_por") else catalogo.no_guide(a)
+                sem_guia = "" if autorizado or em_analise or a.get("coberto_por") else catalogo.no_guide(a)
                 motivo = sem_guia or motivo
                 rota = router.resolve(a["insurance"]["name"], (a.get("professional") or {}).get("specialty") or "",
                                       a.get("appointment_type") or "", a.get("explicit_tuss_codes"))
@@ -388,12 +490,16 @@ class Painel:
                     "profissional": str((a.get("professional") or {}).get("name") or ""), "decisao": plan.decisao,
                     "resumo": plan.resumo() if plan.decisao == PREPARAR else "",
                     "situacao": SITUACOES["no_pacote"][0] if a.get("coberto_por") else SITUACOES["ja_tem_guia"][0] if autorizado
-                    else SITUACOES["sem_guia"][0] if sem_guia
+                    else SITUACOES["em_analise"][0] if em_analise
+                    else _sem_guia(sem_guia) if sem_guia
                     else "Para uma pessoa" if plan.decisao == CONFERIR else "Aguardando",
                     "mensagem": motivo,
                     "plano": asdict(plan),
                 })
             self.store.salvar_lista(dia, itens)
+            # Só em dia que ainda vem: no próprio dia, o atendimento já feito também sai da agenda. Agenda vazia não fecha nada.
+            if itens and dia > date.today().isoformat() and (sairam := self.store.sairam_da_agenda(dia, {i["chave"] for i in itens})):
+                self.registrar(f"{sairam} problema(s) fechado(s): o atendimento saiu da agenda (remarcado ou desmarcado).")
             self.registrar(f"Lista carregada: {len(itens)} atendimento(s) de convênio.")
             return len(itens)
         except HTTPException:
@@ -411,9 +517,12 @@ class Painel:
         self.ocupado, self.ocupado_conta = "conferindo", (0, len(dias))
         conferidos = 0
         try:
+            await self.automacao.abrir_portais()
             for n, dia in enumerate(dias):
                 self.ocupado_dia, self.ocupado_conta, self.dia = dia, (n, len(dias)), dia
-                itens = [i for i in self.itens_ativos(dia) if not i["removido"] and i["etapa"] == "na_lista"]
+                abertos = {p["chave"] for p in self.store.problemas(dia, abertos=True)}
+                # O que já terminou com problema também é conferido de novo: se a equipe resolveu, o problema fecha sozinho.
+                itens = [i for i in self.itens_ativos(dia) if not i["removido"] and (i["etapa"] == "na_lista" or (i["etapa"] == "concluido" and i["chave"] in abertos))]
                 if not itens:
                     continue
                 inicio = time.perf_counter()
@@ -423,21 +532,60 @@ class Painel:
                     raise HTTPException(502, f"Não consegui conferir {date.fromisoformat(dia):%d/%m}: {exc}") from exc
                 self.store.tempo("conferir", time.perf_counter() - inicio)
                 # O que a conferência achou já aparece na situação da linha (a guia da equipe aparece como autorizada).
-                rotulos = {"O PROGRAMA FARIA": "Aguardando", "JÁ TEM GUIA": SITUACOES["ja_tem_guia"][0], "GUIA VENCIDA": "Guia vencida",
+                rotulos = {"O PROGRAMA FARIA": "Aguardando", "JÁ TEM GUIA": SITUACOES["ja_tem_guia"][0], "EM ANÁLISE": SITUACOES["em_analise"][0], "GUIA VENCIDA": "Guia vencida",
                            "SEM LOGIN DO PORTAL": "Falta login do portal", "PARA UMA PESSOA": "Para uma pessoa", "SEM AUTORIZAÇÃO": "Convênio sem portal",
-                           "NA GUIA DO MÊS": SITUACOES["no_pacote"][0], "NÃO PEDE GUIA": SITUACOES["sem_guia"][0]}
+                           "NA GUIA DO MÊS": SITUACOES["no_pacote"][0], "NÃO PEDE GUIA": SITUACOES["sem_guia"][0], "FORA DA AUTOMAÇÃO": SITUACOES["fora"][0]}
+                etapa = {i["chave"]: i["etapa"] for i in itens}
                 for chave, (grupo, texto) in out.items():
+                    self._reconferido(dia, chave, etapa.get(chave, ""), grupo, aviso_simples(texto), rotulos.get(grupo, ""), chave in abertos)
                     # Só "faz o pedido" pede a aprovação do médico; guia que já existe, pedido que já existe e dúvidas não.
                     novo = grupo == "O PROGRAMA FARIA" and "faz o pedido" in texto
-                    self.store.previsao(dia, chave, f"Conferido: {texto}", novo, rotulos.get(grupo, ""))
+                    self.store.previsao(dia, chave, f"Conferido: {aviso_simples(texto)}", novo, rotulos.get(grupo, ""))
                 self.registrar(f"Conferência sem gravar: {len(out)} atendimento(s) analisados.")
                 conferidos += len(out)
         finally:
+            await self.automacao.fechar_portais()
             self.ocupado, self.ocupado_dia, self.ocupado_conta = "", "", (0, 0)
         return conferidos
 
+    def _reconferido(self, dia: str, chave: str, etapa: str, grupo: str, texto: str, rotulo: str, aberto: bool) -> None:
+        """Conferir de novo cada problema antes de mostrar: resolvido, fecha; continua, fica com o motivo de agora."""
+        if not aberto:
+            return
+        resolvido = grupo in ("JÁ TEM GUIA", "EM ANÁLISE", "NA GUIA DO MÊS", "NÃO PEDE GUIA", "FORA DA AUTOMAÇÃO")
+        if resolvido:
+            self.store.fechar_problema(dia, chave, f"Conferido de novo e resolvido: {texto}")
+            if etapa == "concluido":  # tinha guia com problema (parcial, negada) e a equipe já resolveu
+                self.store.atualizar_item(dia, chave, situacao=rotulo, mensagem=f"Conferido: {texto}")
+        elif etapa == "na_lista" and grupo == "O PROGRAMA FARIA":
+            self.store.fechar_problema(dia, chave, "Conferido de novo: o sistema já consegue fazer. Voltou para a lista.")
+        elif etapa == "na_lista" and rotulo:
+            self.store.problema(dia, chave, f"{rotulo}: {texto}")
+
     def _pedidos(self, dia: str) -> list[dict[str, Any]]:
         return [i for i in self.itens_ativos(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
+
+    def _para_aprovar(self, dia: str) -> list[dict[str, Any]]:
+        """Todos os pedidos que o sistema pode ter de fazer: os novos e os que devem usar um pedido já assinado.
+
+        Caso real (29/12/2026): cinco pedidos de 04, 13 e 20/01 iam usar um pedido que já existia, por isso ficaram fora da
+        aprovação; na hora o pedido antigo não serviu, era preciso um novo, e eles pararam por falta de aprovação.
+        """
+        return [i for i in self._pedidos(dia) if i["situacao"] in ("Aguardando", SITUACOES["sem_aprovacao"][0])]
+
+    def _cobertura(self, dia: str) -> dict[str, Any]:
+        """Quantos dos pedidos do dia estão aprovados agora, e quais faltam, com o motivo."""
+        from scripts.preparar_pedidos_medicos import plan_from_dict
+
+        aprovacao, itens = self.aprovacao(dia) or DailyApproval.nenhuma(), self._para_aprovar(dia)
+        faltam = []
+        for i in itens:
+            motivo = aprovacao.why_not(plan_from_dict(i["plano"]), date.today()) if i["plano"].get("appointment") else ""
+            if motivo:
+                faltam.append({"dia": dia, "chave": i["chave"], "horario": i["horario"], "paciente": i["paciente"], "motivo": motivo.removeprefix(f"{SEM_APROVACAO}: ")})
+        fora = [{"dia": dia, "chave": i["chave"], "horario": i["horario"], "paciente": i["paciente"], "motivo": i["mensagem"] or i["situacao"]}
+                for i in self.itens_ativos(dia) if not i["removido"] and i["etapa"] == "na_lista" and i["situacao"] in ("Para uma pessoa", "Guia vencida", "Falta login do portal")]
+        return {"aprovados": len(itens) - len(faltam), "total": len(itens), "faltam": faltam, "fora": fora}
 
     def aprovar(self, dia: str, por: str, chaves: list[str] | None) -> int:
         return self.aprovar_varios([dia], por, chaves)
@@ -448,15 +596,15 @@ class Painel:
         sem_conferir = [d for d in dias if any(i["precisa_pedido"] == -1 for i in self._pedidos(d))]
         if sem_conferir:
             quais = ", ".join(f"{date.fromisoformat(d):%d/%m}" for d in sem_conferir)
-            raise HTTPException(400, "Clique em 'Conferir sem gravar' antes: o médico aprova só os pedidos que vão ser feitos de verdade"
+            raise HTTPException(400, "Clique em 'Conferir sem gravar' antes: o médico aprova o que a conferência mostra"
                                 + (f" (falta conferir {quais})." if len(dias) > 1 else "."))
         total = sum(self._aprovar_dia(dia, por, chaves) for dia in dias)
         if not total:
-            raise HTTPException(400, "Não há pedido novo para aprovar: os outros já têm guia ou pedido, ou vão para uma pessoa.")
+            raise HTTPException(400, "Não há pedido para aprovar: os atendimentos já têm guia ou vão para uma pessoa.")
         return total
 
     def _aprovar_dia(self, dia: str, por: str, chaves: list[str] | None) -> int:
-        itens = [i for i in self._pedidos(dia) if i["precisa_pedido"] == 1]
+        itens = self._para_aprovar(dia)
         if chaves is not None:
             itens = [i for i in itens if i["chave"] in set(chaves)]
         if not itens:
@@ -465,23 +613,75 @@ class Painel:
 
         plans = [plan_from_dict(i["plano"]) for i in itens]
         approval = DailyApproval.of(por, plans)
-        self.store.aprovar(dia, approval.por, approval.em.isoformat(timespec="seconds"), sorted(approval.pedidos), [i["chave"] for i in itens])
-        self.dia = dia
-        self.registrar(f"{approval.por} aprovou {len(itens)} pedido(s) médico(s).")
+        self.store.aprovar(dia, approval.por, approval.em.isoformat(timespec="seconds"), approval.conteudos)
+        for i in itens:  # o que tinha parado por falta de aprovação volta para a fila
+            if i["situacao"] == SITUACOES["sem_aprovacao"][0]:
+                self.store.atualizar_item(dia, i["chave"], situacao="Aguardando", mensagem="Aprovado. Entra na próxima execução.")
+        # Direto no registro do dia: mexer em self.dia com a automação rodando faria a tela dizer que ela parou.
+        self.store.log(dia, f"{approval.por} aprovou {len(itens)} pedido(s) médico(s).")
         return len(itens)
 
     def aprovacao(self, dia: str) -> DailyApproval | None:
+        """O que o médico aprovou para o dia e ainda vale (30 dias), contando, com a automação rodando, do dia em que ela começou:
+        a execução que atravessa a meia-noite termina com a mesma aprovação. O que já venceu fica junto só se nada valer, para o
+        aviso dizer de quando é."""
         saved = self.store.aprovacao(dia)
         if not saved:
             return None
-        return DailyApproval(saved["por"], datetime.fromisoformat(saved["em"]).replace(tzinfo=None), frozenset(saved["pedidos"]))
+        inicio = min(self._inicio or date.today(), date.today()) - timedelta(days=VALE_DIAS)
+        horas = {k: datetime.fromisoformat(v).replace(tzinfo=None) for k, v in saved["horas"].items()}
+        valendo = {k: c for k, c in saved["conteudos"].items() if horas[k].date() >= inicio}
+        em = min((horas[k] for k in valendo), default=max(horas.values()))
+        if valendo and em.date() + timedelta(days=VALE_DIAS) < date.today():  # venceu à meia-noite, com a execução no meio
+            em = datetime.combine(date.today(), datetime.min.time()) - timedelta(days=VALE_DIAS)
+        return DailyApproval(saved["por"], em, valendo or saved["conteudos"])
 
     # -------------------------------------------------------------- controle
 
     def _fila(self, dia: str) -> list[dict[str, Any]]:
-        return [i for i in self.itens_ativos(dia) if not i["removido"] and i["etapa"] in ("na_lista", "interrompido")]
+        """O que falta fazer no dia. As guias em análise entram sempre: o sistema vê se o convênio já respondeu e não pede outra."""
+        itens = [i for i in self.itens_ativos(dia) if not i["removido"]]
+        analise = [i for i in itens if i["situacao"] == SITUACOES["em_analise"][0] and i["etapa"] != "processando"]
+        if self._so_analise:
+            return analise
+        return [i for i in itens if i["etapa"] in ("na_lista", "interrompido") or i in analise]
 
-    def iniciar(self, dias: str | list[str], por: str) -> int:
+    def acompanhar(self, por: str) -> int:
+        """Vê no portal só as guias em análise, de todos os dias carregados. Autorizada, a agenda muda para Autorizado. Não pede nada."""
+        dias = self.store.dias_com_situacao(SITUACOES["em_analise"][0], (date.today() - timedelta(days=60)).isoformat())
+        if not dias:
+            raise HTTPException(409, "Não há guia em análise nos dias carregados.")
+        return self.iniciar(dias, por, so_analise=True)
+
+    def _horas_da_vigia(self) -> float:
+        from core.config.settings import load_tenant_pack
+
+        try:
+            regra = load_tenant_pack(self.settings.tenant_slug).medical_orders.get("acompanhar_em_analise") or {}
+            return float(regra.get("a_cada_horas") or 0)
+        except (OSError, ValueError, AttributeError):
+            return 0.0
+
+    def vigiar(self) -> None:
+        """Começa a ver sozinho as guias em análise, se a clínica ligou isso nas regras (acompanhar_em_analise)."""
+        if self._vigia and not self._vigia.done():
+            return
+        if horas := self._horas_da_vigia():
+            self._vigia = asyncio.create_task(self._vigiar(horas * 3600))
+
+    async def _vigiar(self, segundos: float) -> None:
+        """A hora da última vez fica guardada: fechar e abrir o painel não atrasa nem repete. Sem o iGUT aberto e logado, espera por ele."""
+        while True:
+            await asyncio.sleep(min(segundos, VIGIA_OLHA_A_CADA))
+            ultima = self.store.ultima_execucao_de("Sistema")
+            if ultima and (datetime.now().astimezone() - datetime.fromisoformat(ultima)).total_seconds() < segundos:
+                continue
+            if self.estado != "parada" or self.ocupado or await self.automacao.igut_pronto():
+                continue
+            with contextlib.suppress(HTTPException):  # nada em análise, ou modo de demonstração
+                self.acompanhar("Sistema")
+
+    def iniciar(self, dias: str | list[str], por: str, *, so_analise: bool = False) -> int:
         dias = [dias] if isinstance(dias, str) else list(dias)
         if self.settings.automation_mode == "SHADOW":
             raise HTTPException(409, DEMONSTRACAO)
@@ -492,12 +692,16 @@ class Painel:
         com_lista = [d for d in dias if self.store.itens(d)]
         if not com_lista:
             raise HTTPException(400, "Carregue a lista do dia antes de iniciar.")
+        self._so_analise = so_analise
+        for d in ([] if so_analise else com_lista):  # o que parou antes só porque o iGUT não estava aberto entra de novo, sem ninguém precisar pedir
+            if voltou := self.store.devolver_falhas_do_igut(d):
+                self.store.log(d, f"{voltou} atendimento(s) que tinham parado porque o iGUT não respondeu voltaram para a fila.")
         # Um dia depois do outro, só os que ainda têm o que fazer (cada dia fica com a sua execução no histórico).
         fila = [d for d in com_lista if self._fila(d)] or com_lista[:1]
-        self.dias_execucao, self.dia, self.estado = fila, fila[0], "rodando"
+        self.dias_execucao, self.dia, self.estado, self._inicio = fila, fila[0], "rodando", date.today()
         self.execucao = self.store.nova_execucao(fila[0], por)
         self._continuar.set()
-        self.registrar(f"Execução iniciada por {por}." + (f" Dias: {', '.join(f'{date.fromisoformat(d):%d/%m}' for d in fila)}." if len(fila) > 1 else ""))
+        self.registrar(f"{'Conferindo as guias em análise, a pedido de' if so_analise else 'Execução iniciada por'} {por}." + (f" Dias: {', '.join(f'{date.fromisoformat(d):%d/%m}' for d in fila)}." if len(fila) > 1 else ""))
         self._tarefa = asyncio.create_task(self._rodar_dias(fila, por))
         return self.execucao
 
@@ -535,6 +739,28 @@ class Painel:
         await self._continuar.wait()
         return self.estado == "rodando"
 
+    async def _esperar_igut(self, motivo: str) -> bool:
+        """O iGUT caiu: a fila inteira para, com um aviso só, e continua sozinha quando ele voltar. Falso se mandarem parar."""
+        if self.estado == "parando":
+            return False
+        self.atual, self.aviso_igut, self.estado = {}, motivo, "pausada"
+        self.store.estado_execucao(self.execucao, "pausada")
+        self._continuar.clear()
+        self.registrar(f"A fila parou para esperar o iGUT. {motivo} Quando ele voltar, o sistema continua sozinho.", "erro")
+        while self.estado == "pausada":
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._continuar.wait(), self.espera_igut)
+            if self.estado != "pausada":  # alguém clicou em Retomar ou em Parar
+                break
+            self.aviso_igut = await self.automacao.igut_pronto()
+            if not self.aviso_igut and self.estado == "pausada":
+                self.estado = "rodando"
+                self.store.estado_execucao(self.execucao, "rodando")
+                self._continuar.set()
+                self.registrar("O iGUT voltou. Continuo de onde parei.")
+        self.aviso_igut = ""
+        return self.estado == "rodando"
+
     async def _rodar_dias(self, dias: list[str], por: str) -> None:
         try:
             for n, dia in enumerate(dias):
@@ -546,14 +772,13 @@ class Painel:
                 if await self._rodar(dia) != "concluida":
                     break
         finally:
-            self.atual, self.dias_execucao = {}, []
+            self.atual, self.dias_execucao, self._inicio, self.aviso_igut, self._so_analise = {}, [], None, "", False
             self.estado = "parada"
             self._continuar.set()
 
     async def _rodar(self, dia: str) -> str:
         final = "concluida"
         try:
-            aprovacao = self.aprovacao(dia)
             fila = self._fila(dia)
             # A mesma paciente (todas as guias dela) vai de uma vez, do começo ao fim.
             grupos: dict[str, list[dict[str, Any]]] = {}
@@ -562,12 +787,17 @@ class Painel:
             self.registrar(f"{len(fila)} atendimento(s) de {len(grupos)} paciente(s) para fazer.")
             from scripts.preparar_pedidos_medicos import plan_from_dict
 
-            for itens in grupos.values():
+            espera = deque(grupos.values())
+            refeitos: set[str] = set()  # o que já foi refeito uma vez por falha do iGUT
+            while espera:
+                itens = espera.popleft()
                 if not await self._vez():
                     final = "parada"
                     break
                 for item in itens:
-                    if item["decisao"] == CONFERIR:
+                    if item["decisao"] == CONFERIR and item["situacao"] in _nada_a_fazer():  # a equipe já pediu ou já autorizou
+                        self.store.atualizar_item(dia, item["chave"], etapa="concluido")
+                    elif item["decisao"] == CONFERIR:
                         self._resultado(dia, item, {"situacao": "conferir", "mensagem": item["mensagem"] or "A agenda não diz o que fazer."})
                 fazer = [i for i in itens if i["decisao"] != CONFERIR]
                 if not fazer:
@@ -580,20 +810,44 @@ class Painel:
                 renew = {i["chave"] for i in fazer if i["nova_guia"]}
                 registro = _Registro(self)
                 inicio = time.perf_counter()
+                caiu = ""
                 try:
                     with contextlib.redirect_stdout(registro):
-                        results = await self.automacao.processar(plans, aprovacao, renew)
+                        results = await self.automacao.processar(plans, self.aprovacao(dia), renew)
                     # Quanto esta paciente levou: é a base do tempo estimado (com pedido novo e só guia à parte).
                     self.store.tempo("pedido" if any(i["decisao"] == PREPARAR and i["precisa_pedido"] == 1 for i in fazer) else "guia",
                                      time.perf_counter() - inicio)
-                except Exception as exc:  # um erro nesta paciente não para as outras
-                    results = {i["chave"]: {"situacao": "pessoa", "mensagem": f"O programa parou nesta paciente: {exc}"} for i in fazer}
+                except IgutForaDoAr as exc:  # nem começou: nada foi feito com esta paciente
+                    caiu = str(exc)
+                    results = {i["chave"]: {"situacao": "igut_fora", "mensagem": caiu} for i in fazer}
+                except Exception as exc:  # um erro nesta paciente não para as outras; a guia que já foi pedida continua em análise
+                    parou = f"O programa parou nesta paciente: {_motivo(exc)}"
+                    results = {i["chave"]: {"situacao": "em_analise", "mensagem": f"Não consegui ver a resposta do convênio agora. {parou}", "guia": i["guia"]}
+                               if i["situacao"] == SITUACOES["em_analise"][0] else {"situacao": "pessoa", "mensagem": parou} for i in fazer}
                 finally:
                     registro.flush()
                     self.chave_atual = ""
+                # O que falhou só porque o iGUT não respondeu volta para a frente da fila e é refeito sozinho.
+                falhou = [i for i in fazer if (results.get(i["chave"]) or {}).get("situacao") == "igut_fora"]
+                if falhou:
+                    caiu = caiu or await self.automacao.igut_pronto()
+                    de_novo = [i for i in falhou if caiu or i["chave"] not in refeitos]
+                    for item in falhou:
+                        if item in de_novo:
+                            self.store.atualizar_item(dia, item["chave"], etapa="na_lista", situacao="Aguardando", mensagem="O iGUT não respondeu. O sistema refaz sozinho.")
+                        else:  # o iGUT está bom e falhou de novo: aí é com uma pessoa
+                            results[item["chave"]]["situacao"] = "pessoa"
+                    if de_novo:
+                        espera.appendleft(de_novo)
+                        fazer = [i for i in fazer if i not in de_novo]
+                        if not caiu:
+                            refeitos |= {i["chave"] for i in de_novo}
                 for item in fazer:
                     self._resultado(dia, item, results.get(item["chave"]) or {
                         "situacao": "pessoa", "mensagem": "O programa não disse o que aconteceu com este atendimento."})
+                if caiu and not await self._esperar_igut(caiu):
+                    final = "parada"
+                    break
         except Exception as exc:
             final = "erro"
             self.registrar(f"A execução parou com erro: {exc}", "erro")
@@ -609,16 +863,21 @@ class Painel:
     def _resultado(self, dia: str, item: dict[str, Any], res: dict[str, str]) -> None:
         situacao = res.get("situacao") or "pessoa"
         rotulo, problema = SITUACOES.get(situacao, ("Precisa de alguém", True))
-        mensagem = res.get("mensagem") or ""
+        mensagem = aviso_simples(res.get("mensagem") or "")
         if res.get("pendencias"):
-            mensagem = f"{mensagem} Pendência: {res['pendencias']}"
+            mensagem = f"{mensagem} Pendência: {aviso_simples(res['pendencias'])}"
             problema = True
-        self.store.atualizar_item(dia, item["chave"], etapa="concluido", situacao=rotulo, mensagem=mensagem, guia=res.get("guia") or "")
+        # Falta de aprovação não é problema para alguém investigar: nada foi enviado, o atendimento fica na lista e entra
+        # na próxima execução, depois que o médico aprovar. A tela mostra "X de Y pedidos aprovados" e quais faltam.
+        espera = situacao == "sem_aprovacao"
+        self.store.atualizar_item(dia, item["chave"], etapa="na_lista" if espera else "concluido", situacao=rotulo, mensagem=mensagem, guia=res.get("guia") or "")
         # O resultado fica no passo a passo da paciente e no registro geral.
         self.store.log(dia, f"{item['horario']} {item['paciente']} | {item['tipo']}: {rotulo}" + (f" — {mensagem}" if mensagem else ""),
                        execucao=self.execucao, chave=item["chave"], nivel="erro" if problema else "info")
         if problema:
             self.store.problema(dia, item["chave"], f"{rotulo}: {mensagem}" if mensagem else rotulo)
+        else:
+            self.store.fechar_problema(dia, item["chave"], f"Resolvido na execução: {rotulo.lower()}.")
 
     # -------------------------------------------------------------- o que a tela mostra
 
@@ -631,8 +890,7 @@ class Painel:
         itens = [i for i in todos if not i["removido"] and i.get("portal") in self.portais]
         conta = {rotulo: sum(i["situacao"] == rotulo for i in itens) for rotulo, _ in SITUACOES.values()}
         equipe = conta[SITUACOES["ja_tem_guia"][0]]
-        nada = (SITUACOES["ja_tem_guia"][0], SITUACOES["no_pacote"][0], SITUACOES["sem_guia"][0])  # a equipe já autorizou, ou vai na guia do mês: nada a fazer
-        com_equipe = [i for i in itens if i["etapa"] == "na_lista" and i["situacao"] in nada]
+        com_equipe = [i for i in itens if i["etapa"] == "na_lista" and i["situacao"] in _nada_a_fazer()]
         feitos = sum(i["etapa"] == "concluido" for i in itens) + len(com_equipe)  # já autorizado pela equipe: nada a fazer
         return {
             "total": len(itens),
@@ -648,6 +906,13 @@ class Painel:
             "progresso": round(100 * feitos / len(itens)) if itens else 0,
         }
 
+    def _problemas(self, dia: str) -> list[dict[str, Any]]:
+        hoje = date.today().isoformat()
+        if self._passados_em != hoje:  # uma vez por dia: o que já passou sai da lista e vai para o Histórico
+            self._passados_em = hoje
+            self.store.guardar_passados(hoje)
+        return [{**p, "grupo": grupo_do_problema(p, hoje)} for p in self.store.problemas(dia)]
+
     def situacao(self, dia: str, *, desde: int = 0) -> dict[str, Any]:
         aprovacao = self.store.aprovacao(dia)
         return {
@@ -655,16 +920,19 @@ class Painel:
             "estado": self.estado if (not self.dia or self.dia == dia) else "parada",
             "dia_em_execucao": self.dia if self.estado != "parada" else "",
             "ocupado": self.ocupado,
+            "aviso_igut": self.aviso_igut,
             "atual": self.atual,
             "execucao": self.execucao,
             "aprovacao": aprovacao and {k: aprovacao[k] for k in ("por", "em", "chaves")},
+            "cobertura": self._cobertura(dia),
             "indicadores": self.indicadores(dia),
             "itens": [{**{k: v for k, v in i.items() if k not in ("plano", "plano_json", "cpf")}, "automatizado": i.get("portal") in self.portais,
                        "procedimento": procedimento(i),
+                       "telefone": str(((i["plano"].get("appointment") or {}).get("patient") or {}).get("phone") or ""),
                        "especialidade": str(((i["plano"].get("appointment") or {}).get("professional") or {}).get("specialty") or "")}
                       for i in self.store.itens(dia)],
             "portais_ativos": self.portais,
-            "problemas": self.store.problemas(dia),
+            "problemas": self._problemas(dia),
             "log": self.store.logs(dia, desde=desde),
         }
 
@@ -686,9 +954,12 @@ class Painel:
             "ocupado": self.ocupado, "ocupado_dia": self.ocupado_dia,
             "ocupado_conta": {"prontos": conta[0], "total": conta[1]},
             "atual": self.atual if rodando else {},
+            "aviso_igut": self.aviso_igut if rodando else "",
             "execucao": self.execucao,
             "aprovacao": ultima and {"por": ultima["por"], "em": ultima["em"], "chaves": [c for a in aprovadas for c in a["chaves"]],
                                      "dias": len(aprovadas)},
+            "cobertura": {"aprovados": sum(p["cobertura"]["aprovados"] for p in partes), "total": sum(p["cobertura"]["total"] for p in partes),
+                          "faltam": [f for p in partes for f in p["cobertura"]["faltam"]], "fora": [f for p in partes for f in p["cobertura"]["fora"]]},
             "indicadores": ind,
             "itens": [{**i, "dia": p["dia"]} for p in partes for i in p["itens"]],
             "portais_ativos": self.portais,
@@ -759,12 +1030,11 @@ class Painel:
         (a mediana das últimas; antes de medir, o do manual). Paciente com pedido novo demora mais que só guia."""
         com_pedido: set[tuple[str, str]] = set()
         so_guia: set[tuple[str, str]] = set()
-        equipe = SITUACOES["ja_tem_guia"][0]
         for dia in dias:
             for i in self.itens_ativos(dia):
                 if i["removido"] or i["decisao"] == CONFERIR or i["etapa"] not in ("na_lista", "interrompido", "processando"):
                     continue
-                if i["situacao"] in (equipe, SITUACOES["no_pacote"][0], SITUACOES["sem_guia"][0]):  # a equipe já autorizou, ou vai na guia do mês: nada a fazer
+                if i["situacao"] in _nada_a_fazer():
                     continue
                 quem = (dia, i["cpf"] or i["chave"])  # a mesma paciente faz todas as guias de uma vez
                 (com_pedido if i["decisao"] == PREPARAR and i["precisa_pedido"] != 0 else so_guia).add(quem)
@@ -882,6 +1152,7 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
     @rotas.get("/painel/api/situacao")
     async def situacao(dia: str = "", dias: str = "", desde: int = 0, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
         escolhidos = dias_validos(Dia(dia=dia, dias=[d for d in dias.split(",") if d] or None))
+        painel.vigiar()
         dados = painel.situacao_varios(escolhidos, desde=desde)
         guias: dict[str, int] = {}
         for d in escolhidos if guide_summary else []:
@@ -931,7 +1202,7 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
 
     @rotas.get("/painel/api/historico")
     async def historico(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
-        return {"execucoes": painel.store.execucoes()}
+        return {"execucoes": painel.store.execucoes(), **painel.store.passados(date.today().isoformat())}
 
     @rotas.get("/painel/api/registro")
     async def registro(dia: str, chave: str = "", quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
@@ -969,7 +1240,11 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
 
     @rotas.post("/painel/api/lista/aprovar")
     async def aprovar(dados: Aprovacao, quem: dict[str, Any] = Depends(medico)) -> dict[str, Any]:
-        return {"aprovados": painel.aprovar_varios(dias_validos(dados), quem["nome"], dados.chaves)}
+        dias = dias_validos(dados)
+        aprovados = painel.aprovar_varios(dias, quem["nome"], dados.chaves)
+        partes = [painel._cobertura(d) for d in dias]
+        return {"aprovados": aprovados, "total": sum(p["total"] for p in partes), "faltam": [f for p in partes for f in p["faltam"]],
+                "fora": [f for p in partes for f in p["fora"]]}
 
     @rotas.post("/painel/api/lista/conferir")
     async def conferir(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
@@ -979,6 +1254,10 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
     @rotas.post("/painel/api/execucao/iniciar")
     async def iniciar(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
         return {"execucao": painel.iniciar(dias_validos(dados), quem["nome"])}
+
+    @rotas.post("/painel/api/execucao/acompanhar")
+    async def acompanhar(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:
+        return {"execucao": painel.acompanhar(quem["nome"])}
 
     @rotas.post("/painel/api/execucao/pausar")
     async def pausar(quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:

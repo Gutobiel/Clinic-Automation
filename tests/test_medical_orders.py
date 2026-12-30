@@ -192,7 +192,7 @@ def test_todo_pedido_leva_cid_e_so_modelo_permitido() -> None:
     ("Ecografia obstétrica + transvaginal com doppler", O, "CIDs diferentes"),
     ("Consulta US - Obstétrica com Doppler colorido US - Transvaginal (útero, ovário, anexos e vagina)", GO, "CIDs diferentes"),
     ("Consulta US - Obstétrica morfológica US - Transvaginal (útero, ovário, anexos e vagina)", GO, "I e o II trimestre"),
-    ("Implante de dispositivo intra uterino (DIU) hormonal", GO, "Não reconheci"), ("Colposcopia por vídeo", GO, "Não reconheci"),
+    ("Implante de dispositivo intra uterino (DIU) hormonal", GO, "Não reconheci"),
     ("Consulta retorno", "Nutrição", "RETORNO"),
     ("Consulta online", "Psicologia", "ONLINE"),
     ("Consulta", "", "especialidade"),
@@ -462,6 +462,7 @@ async def test_para_quando_a_paciente_ou_a_consulta_nao_bate() -> None:
     cases = [
         ("?dobrado", "Triagem", G, {}, "2 cadastros"),
         ("?outronome", "Triagem", G, {}, "diferente do nome"),
+        ("?soporcpf&outronome", "Triagem", G, {}, "diferente do nome"),  # achada pelo CPF, o nome continua sendo conferido
         ("?fichaerrada", "Triagem", G, {}, "CPF da ficha"),
         ("?aberta&antiga", "Triagem", G, {}, "não de hoje"),
         ("?aberta&outra", "Triagem", G, {}, "não é da paciente"),
@@ -591,7 +592,7 @@ def test_coleta_e_triagem_com_agendamento_proprio_nao_entram_na_consulta() -> No
 
 
 @pytest.mark.parametrize(("estado", "trecho"), [
-    ("Retorno", "Retorno"), ("Em Análise", "já pediu a guia"), ("Carteirinha vencida", "carteirinha como vencida"),
+    ("Retorno", "Retorno"), ("Carteirinha vencida", "carteirinha como vencida"),
     ("Autorização Negada", "autorização como negada"), ("Cortesia", "cortesia"),
 ])
 def test_estado_da_agenda_que_pede_uma_pessoa(estado: str, trecho: str) -> None:
@@ -640,9 +641,13 @@ def test_combo_sem_abdome_marca_os_quatro_exames_do_combo_sem_o_abdome() -> None
     ("Ecografia ambulatorial - 30 min", ["40901300", "40901386"], PREPARAR, "ECOGRAFIA TRANSVAGINAL COM DOPPLER"),
     ("Procedimento", ["40901300"], PREPARAR, "ECOGRAFIA TRANSVAGINAL"),
     ("Procedimento - Ambulatório", ["41301099"], PREPARAR, "COLETA DE PREVENTIVO"),
+    ("Rotina Preventivo", ["41401514"], PREPARAR, "TRIAGEM"),  # caso real de 06/01/2027: a oximetria é a triagem
     # Um código que o catálogo não sabe ler: uma pessoa, com o nome que o iGUT mostra.
-    ("Ecografia ambulatorial - 30 min", ["40901211", "40901122", "40901300", "40901386"], CONFERIR, "US - Órgãos superficiais (40901211)"),
-    ("Procedimento", ["41301544"], CONFERIR, "Colposcopia por vídeo (41301544)"),
+    ("Ecografia ambulatorial - 30 min", ["40901211"], CONFERIR, "US - Órgãos superficiais (40901211)"),
+    ("Ecografia ambulatorial - 30 min", ["40901211", "40901386"], CONFERIR, "US - Órgãos superficiais (40901211)"),
+    # Junto dos outros exames são as axilas, mesmo com quantidade 1 na agenda (187 das 195 guias do GDF em 2026 levam 2).
+    ("Ecografia ambulatorial - 30 min", ["40901211", "40901122", "40901300", "40901386"], PREPARAR, "AXILAR BILATERAL"),
+    ("Procedimento", ["41301544"], PREPARAR, "COLPO/VULVO/ANUS"),  # tabela liberada pelo Lucas em 30/12/2026
     ("Procedimento", ["40901386"], CONFERIR, "(40901386)"),  # Doppler sozinho: de quê?
     ("Ecografia ambulatorial - 30 min", [], CONFERIR, "não diz com clareza"),
 ])
@@ -666,8 +671,9 @@ def test_tipo_que_diz_o_exame_nao_e_generico() -> None:
     (["40901203", "40901122", "40901300", "40901386"], {"40901386": 2}, PREPARAR, "TIREÓIDE COM DOPPLER"),
     # Axilas: 40901211 com quantidade 2, como em todos os COMBOs do GDF.
     (["40901203", "40901114", "40901211", "40901300", "40901386"], {"40901211": 2, "40901386": 2}, PREPARAR, "AXILAR BILATERAL"),
-    # Um Doppler só para dois exames: de qual? Uma pessoa.
-    (["40901203", "40901300", "40901386"], {"40901386": 1}, CONFERIR, "(40901203)"),
+    # Um Doppler só para dois exames: o pedido da tireoide no iGUT só existe com Doppler, e a equipe o usa mesmo quando a guia não
+    # leva o Doppler (65 guias de abdome, tireoide e axilas no GDF em 2026). Tabela liberada em 30/12/2026.
+    (["40901203", "40901300", "40901386"], {"40901386": 1}, PREPARAR, "TIREÓIDE COM DOPPLER"),
     # 40901211 com quantidade 1: uma estrutura superficial só, não se sabe qual.
     (["40901211"], {"40901211": 1}, CONFERIR, "(40901211)"),
 ])
@@ -687,8 +693,8 @@ def test_tipo_desconhecido_usa_os_codigos_do_igut() -> None:
     com = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["40901300", "40901386"]})
     assert com.decisao == PREPARAR and "TRANSVAGINAL COM DOPPLER" in com.resumo()
     assert any("valem os códigos lançados em Códigos e Guia" in a for a in com.avisos)
-    estranho = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["41301544"], "igut_nomes": {"41301544": "Colposcopia por vídeo"}})
-    assert estranho.decisao == CONFERIR and "Colposcopia por vídeo (41301544)" in estranho.motivo
+    estranho = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["31303072"], "igut_nomes": {"31303072": "Excisão de pólipo cervical"}})
+    assert estranho.decisao == CONFERIR and "Excisão de pólipo cervical (31303072)" in estranho.motivo
 
 
 @pytest.mark.parametrize(("codigos", "trecho"), [
@@ -700,9 +706,9 @@ def test_ecografia_obstetrica_pelo_codigo_do_igut(codigos: list[str], trecho: st
     plan = EM_USO.plan({**appt("ECOGRAFIA AMBULATORIAL - 15 MIN", esp="Ultrassonografia Obstétrica e Ginecológica", conv="SAUDE CAIXA"),
                         "igut_codes": codigos})
     assert plan.decisao == PREPARAR and trecho in plan.resumo() and plan.cids == ["Z34"], (plan.motivo, plan.resumo())
-    # A morfológica não diz o trimestre: uma pessoa.
+    # 40901262 é a do II trimestre (a do I é a translucência, 40901254): tabela liberada em 30/12/2026.
     morfo = EM_USO.plan({**appt("ECOGRAFIA AMBULATORIAL - 15 MIN", conv="SAUDE CAIXA"), "igut_codes": ["40901262"]})
-    assert morfo.decisao == CONFERIR and "(40901262)" in morfo.motivo
+    assert morfo.decisao == PREPARAR and "MORFOLÓGICA DO II TRIMESTRE" in morfo.resumo() and morfo.cids == ["Z34"]
 
 
 @pytest.mark.parametrize(("tipo", "esp", "principais", "junto"), [
@@ -726,3 +732,10 @@ def test_consulta_da_pediatra_sem_especialidade_no_igut_nao_pede_pedido() -> Non
     assert EM_USO.no_guide(plan.appointment) == ""  # sem pedido médico, mas a guia da consulta continua
     outra = {**a, "professional": {**a["professional"], "id": "1"}}
     assert EM_USO.plan_agenda([outra])[0].decisao == CONFERIR  # quem ninguém informou segue para uma pessoa
+
+
+@pytest.mark.asyncio
+async def test_paciente_que_o_igut_so_acha_pelo_cpf() -> None:
+    """A busca pelo nome não traz ninguém; pelo CPF com pontos, traz, e o nome é conferido do mesmo jeito."""
+    async with replica("?aberta&soporcpf") as page:
+        assert "CID: R06.0" in (await prepare(page, "Triagem", "Ginecologia"))["conteudo"]

@@ -145,22 +145,38 @@ function desenharEstado(d) {
   const comecou = d.itens.some((i) => !i.removido && ["concluido", "interrompido"].includes(i.etapa));
   $("retomar").disabled = !(["pausada", "pausando"].includes(d.estado) || (livre && pend > 0 && comecou));
   $("parar").disabled = !["rodando", "pausada", "pausando"].includes(d.estado);
-  // Só pedido NOVO precisa da aprovação: o que já tem guia ou pedido não. Quem diz é a conferência.
+  // A aprovação cobre TODOS os pedidos da tela: os novos e os que devem usar um pedido já assinado (se ele não servir, é
+  // preciso um novo). Quem conta o que está aprovado e o que falta, com o motivo, é o servidor.
   const pedidos = d.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista");
   const semConferir = pedidos.filter((i) => i.precisa_pedido === -1).length;
-  const novos = pedidos.filter((i) => i.precisa_pedido === 1);
-  const jaAprovados = new Set(d.aprovacao ? d.aprovacao.chaves : []);
-  const faltam = novos.filter((i) => !jaAprovados.has(i.chave));
-  $("aprovar").disabled = !livre || semConferir > 0 || faltam.length === 0;
-  $("aprovar").textContent = semConferir ? "Confira antes de aprovar" : faltam.length ? `Aprovar ${faltam.length} pedido(s) novo(s)` : (jaAprovados.size ? "Pedidos aprovados" : "Nenhum pedido novo");
-  $("aprovacao").textContent = d.aprovacao ? `Aprovado por ${d.aprovacao.por} em ${dataHora(d.aprovacao.em)} (${d.aprovacao.chaves.length} pedido(s))`
-    : semConferir ? "" : faltam.length ? `${faltam.length} pedido(s) novo(s) aguardando a aprovação do médico` : "";
-  desenharPassos(d, { semConferir, faltam: faltam.length, livre });
+  const cob = d.cobertura || { aprovados: 0, total: 0, faltam: [], fora: [] };
+  const faltam = cob.faltam.length;
+  $("aprovar").disabled = !livre || semConferir > 0 || faltam === 0;
+  $("aprovar").textContent = semConferir ? "Confira antes de aprovar" : faltam ? `Aprovar ${faltam} pedido(s)` : (cob.total ? "Pedidos aprovados" : "Nenhum pedido para aprovar");
+  $("aprovacao").textContent = semConferir || !cob.total ? "" : `${cob.aprovados} de ${cob.total} pedidos aprovados`
+    + (d.aprovacao ? ` · ${d.aprovacao.por}, ${dataHora(d.aprovacao.em)}` : "");
+  desenharCobertura(semConferir ? null : cob);
+  desenharPassos(d, { semConferir, faltam, livre });
   desenharCarregando(d);
-  explicarBotoes(d, { tem, livre, pend, semConferir, faltam: faltam.length, jaAprovados: jaAprovados.size });
+  explicarBotoes(d, { tem, livre, pend, semConferir, faltam, total: cob.total });
   const a = d.atual || {};
-  $("agora").textContent = d.estado === "parada" ? (d.ocupado ? (d.ocupado === "carregando" ? "Lendo a agenda no iGUT…" : "Conferindo, sem gravar…") : "Parada.")
+  $("agora").textContent = d.aviso_igut ? `Esperando o iGUT. ${d.aviso_igut} Quando ele voltar, continuo sozinho.`
+    : d.estado === "parada" ? (d.ocupado ? (d.ocupado === "carregando" ? "Lendo a agenda no iGUT…" : "Conferindo, sem gravar…") : "Parada.")
     : a.paciente ? `${NOMES_ESTADO[d.estado]}: ${a.horario} ${a.paciente} — ${a.tipo}` : NOMES_ESTADO[d.estado];
+}
+
+// Quantos pedidos estão aprovados e, dos que não estão, quais são e por quê (e os que não entram na aprovação).
+function desenharCobertura(cob) {
+  const caixa = $("cobertura");
+  caixa.hidden = !cob || !cob.total;
+  if (caixa.hidden) return;
+  const linha = (f) => `<li>${esc(curta(f.dia))} ${esc(f.horario)} <b>${esc(f.paciente)}</b>: ${esc(f.motivo)}</li>`;
+  $("cobertura-titulo").textContent = `${cob.aprovados} de ${cob.total} pedidos aprovados` + (cob.faltam.length ? `. Faltam ${cob.faltam.length}: veja quais e por quê` : "")
+    + (cob.fora.length ? ` · ${cob.fora.length} atendimento(s) fora da aprovação` : "");
+  caixa.classList.toggle("ok", !cob.faltam.length);
+  const html = (cob.faltam.length ? `<li class="titulo">Faltam aprovar</li>${cob.faltam.map(linha).join("")}` : "")
+    + (cob.fora.length ? `<li class="titulo">Não entram na aprovação (uma pessoa resolve antes)</li>${cob.fora.map(linha).join("")}` : "");
+  if (caixa.dataset.html !== html) { caixa.dataset.html = html; $("cobertura-lista").innerHTML = html; }
 }
 
 // Enquanto lê a agenda ou confere: rodinha, o que está fazendo e há quanto tempo.
@@ -194,10 +210,11 @@ function desenharPassos(d, { semConferir, faltam, livre }) {
   const texto = {
     1: "Escolha o dia (ou vários) no calendário e clique em Carregar lista. O painel lê a agenda no iGUT e já confere quem tem guia, sem gravar nada (leva alguns minutos por dia).",
     2: "Clique em Conferir sem gravar. Cada linha vai mostrar o que o sistema faria. Nada é salvo nem enviado.",
-    3: medico ? `Confira a lista e clique em "Aprovar ${faltam} pedido(s) novo(s)". O sistema vai assiná-los com o seu certificado.`
-      : `Há ${faltam} pedido(s) novo(s). O médico precisa entrar no painel (botão Sair > perfil Médico) e clicar em Aprovar.`,
+    3: medico ? `Confira a lista e clique em "Aprovar ${faltam} pedido(s)". O sistema assina com o seu certificado os que precisarem de pedido novo.`
+      : `Faltam ${faltam} pedido(s) para aprovar. O médico precisa entrar no painel (botão Sair > perfil Médico) e clicar em Aprovar.`,
     4: "Clique no selo iGUT, lá em cima. Se o Chrome do iGUT estiver fechado, o painel abre; entre nele com o login do médico e clique no selo de novo.",
     5: d.estado === "rodando" ? "Trabalhando. Acompanhe à direita. Pausar e Parar esperam a paciente atual terminar."
+      : d.aviso_igut ? `${d.aviso_igut} A fila está esperando e continua sozinha quando o iGUT voltar.`
       : d.estado === "pausada" ? "Pausado. Clique em Retomar para continuar de onde parou."
       : d.estado !== "parada" ? "Terminando a paciente atual…"
       : estado.eu && estado.eu.modo === "SHADOW" ? "Modo demonstração: este computador não faz pedidos nem envia guias. Para trabalhar de verdade, use CONFIGURAR_ACESSOS.bat."
@@ -221,6 +238,7 @@ function desenharIndicadores(i) {
   }
   $("i-total").textContent = i.total; $("i-autorizadas").textContent = i.autorizadas;
   $("i-analise").textContent = i.em_analise; $("i-negadas").textContent = i.negadas;
+  $("ver-analise").hidden = !i.em_analise || (estado.dados || {}).estado !== "parada";
   $("i-pendentes").textContent = i.pendentes; $("i-problemas").textContent = i.problemas;
   $("barra").style.width = `${i.progresso}%`;
   $("i-progresso").textContent = `${i.feitos} de ${i.total} feitos (${i.progresso}%)`;
@@ -229,7 +247,7 @@ function desenharIndicadores(i) {
 }
 
 function classe(situacao) {
-  if (["Autorizada", "Autorizada (equipe)", "Na guia do mês", "Não pede guia"].includes(situacao)) return "ok";
+  if (["Autorizada", "Autorizada (equipe)", "Na guia do mês", "Não pede guia", "Fora da automação"].includes(situacao)) return "ok";
   if (situacao === "Em análise") return "analise";
   if (["Negada", "Precisa de alguém"].includes(situacao)) return "ruim";
   if (situacao === "Em andamento") return "andamento";
@@ -325,16 +343,38 @@ function desenharRegistro(log) {
   if (fundo) lista.scrollTop = lista.scrollHeight;
 }
 
-function desenharProblemas(problemas) {
-  $("sem-problemas").hidden = problemas.length > 0;
-  $("lista-problemas").innerHTML = problemas.map((p) => `
+const quemE = (p, comDia) => `<b>${comDia ? `${esc(curta(p.dia))} · ` : ""}${esc(p.horario || "")} ${esc(p.paciente || p.chave)}</b> · ${esc(p.tipo || "")} · ${esc(p.convenio || "")}${p.profissional ? ` · ${esc(p.profissional)}` : ""} · ${p.telefone ? `Tel. ${esc(p.telefone)}` : "sem telefone no iGUT"}`;
+const umProblema = (p, comDia) => `
     <li class="${p.resolvido_em ? "resolvido" : ""}">
-      <div><b>${estado.dias.length > 1 ? `${esc(curta(p.dia))} · ` : ""}${esc(p.horario || "")} ${esc(p.paciente || p.chave)}</b> · ${esc(p.tipo || "")} · ${esc(p.convenio || "")}
+      <div>${quemE(p, comDia)}
         <small>${esc(p.mensagem)}</small>
         <small>Aberto em ${dataHora(p.criado_em)}${p.resolvido_em ? ` · Resolvido por ${esc(p.resolvido_por)} em ${dataHora(p.resolvido_em)}${p.nota ? `: ${esc(p.nota)}` : ""}` : ""}</small>
       </div>
       ${p.resolvido_em ? "" : `<button class="botao pequeno" data-problema="${p.id}">Marcar como resolvido</button>`}
-    </li>`).join("");
+    </li>`;
+// Um aviso só por profissional: os atendimentos dele ficam dentro do mesmo aviso.
+function porMensagem(lista) {
+  const juntos = new Map();
+  for (const p of lista) juntos.set(p.mensagem, [...(juntos.get(p.mensagem) || []), p]);
+  return [...juntos].map(([texto, ps]) => `<li><div><b>${esc(texto.replace(/^[^:]+: /, ""))}</b>
+    <small>${ps.length} atendimento(s): ${ps.map((p) => `${esc(curta(p.dia))} ${esc(p.horario || "")}`).join(", ")}</small></div></li>`).join("");
+}
+
+function desenharProblemas(problemas) {
+  $("sem-problemas").hidden = problemas.length > 0;
+  const comDia = estado.dias.length > 1;
+  const abertos = problemas.filter((p) => !p.resolvido_em);
+  const de = (grupo) => abertos.filter((p) => (p.grupo || "resolver") === grupo);
+  const parte = (titulo, nota, lista, desenho) => (lista.length
+    ? `<h3 class="grupo-problemas">${titulo} <span class="etiqueta">${lista.length}</span></h3>${nota ? `<p class="nota">${nota}</p>` : ""}<ul class="problemas">${desenho(lista)}</ul>` : "");
+  const todos = (lista) => lista.map((p) => umProblema(p, comDia)).join("");
+  const resolvidos = problemas.filter((p) => p.resolvido_em);
+  $("lista-problemas").innerHTML =
+    parte("Para resolver", "", de("resolver"), todos)
+    + parte("Carteirinhas", "Sem o número ou vencida, a guia não é pedida. Peça a nova e digite no cadastro do iGUT. O sistema ainda não avisa a paciente.", de("carteirinha"), todos)
+    + parte("Falta o CBO do profissional", "Um aviso por profissional. Informe uma vez e vale para todos os atendimentos dele.", de("cbo"), porMensagem)
+    + parte("Já passaram (ginecologia e laboratório)", "Ainda podem ter guia no dia ou depois.", de("passou"), todos)
+    + (resolvidos.length ? `<details class="resolvidos"><summary>Resolvidos (${resolvidos.length})</summary><ul class="problemas">${todos(resolvidos)}</ul></details>` : "");
 }
 
 function desenharGuias(contagem) {
@@ -353,6 +393,12 @@ async function desenharHistorico() {
     <td>${e.id}</td><td>${esc(e.dia.split("-").reverse().join("/"))}</td><td>${esc(e.iniciado_por)}</td>
     <td>${dataHora(e.iniciado_em)}</td><td>${dataHora(e.terminado_em)}</td><td>${esc(nomes[e.estado] || e.estado)}</td>
     <td>${e.resumo.autorizadas ?? "—"}</td><td>${e.resumo.problemas ?? "—"}</td></tr>`).join("");
+  const parte = (titulo, linhas) => (linhas.length ? `<h3 class="grupo-problemas">${titulo} <span class="etiqueta">${linhas.length}</span></h3><ul class="problemas">${linhas.join("")}</ul>` : "");
+  const linha = (p) => `<li class="${p.resolvido_em ? "resolvido" : ""}"><div>${quemE(p, true)}<small>${esc(p.mensagem)}</small></div></li>`;
+  $("historico-passados").innerHTML =
+    parte("Já passaram e ainda podem ter guia (ginecologia e laboratório)", (h.podem_ter_guia || []).map(linha))
+    + parte("Consultas antigas finalizadas pelo sistema", (h.consultas_finalizadas || []).map((c) => `<li class="resolvido"><div>${esc(c.texto)}<small>${dataHora(c.momento)}</small></div></li>`))
+    + parte("Problemas de atendimentos que já passaram", (h.guardados || []).map(linha));
 }
 
 // ------------------------------------------------------------------ ações
@@ -412,11 +458,15 @@ $("carregar").addEventListener("click", (e) => acao(e.target, async () => {
   + (r.erroConferir ? ` Não consegui conferir agora (${r.erroConferir}); clique em Conferir sem gravar.` : " Já conferida no iGUT, sem gravar nada.")));
 $("conferir").addEventListener("click", (e) => acao(e.target, () => api("lista/conferir", { dias: estado.dias }), (r) => `Conferido sem gravar: ${r.conferidos} atendimento(s). Veja a previsão em cada linha.`));
 $("aprovar").addEventListener("click", (e) => {
-  const jaAprovados = new Set(estado.dados.aprovacao ? estado.dados.aprovacao.chaves : []);
-  const n = estado.dados.itens.filter((i) => i.decisao === "PREPARAR" && !i.removido && i.etapa === "na_lista" && i.precisa_pedido === 1 && !jaAprovados.has(i.chave)).length;
+  const cob = estado.dados.cobertura;
+  const chaves = new Set(cob.faltam.map((f) => `${f.dia}|${f.chave}`));
+  const novos = estado.dados.itens.filter((i) => chaves.has(`${i.dia}|${i.chave}`) && i.precisa_pedido === 1).length, outros = cob.faltam.length - novos;
   const quando = estado.dias.length > 1 ? ` de ${curta(estado.dias[0])} a ${curta(estado.dias[estado.dias.length - 1])}` : "";
-  if (!confirm(`Aprovar ${n} pedido(s) médico(s) novo(s)${quando}? O programa vai salvar cada um no iGUT com a sua assinatura digital e finalizar.`)) return;
-  acao(e.target, () => api("lista/aprovar", { dias: estado.dias }), (r) => `${r.aprovados} pedido(s) aprovados.`);
+  if (!confirm(`Aprovar ${cob.faltam.length} pedido(s) médico(s)${quando}?\n\n`
+    + `${novos} vão ser feitos agora: o programa salva cada um no iGUT com a sua assinatura digital e finaliza.`
+    + (outros ? `\n${outros} devem usar um pedido que já está assinado no iGUT. Se ele não servir, o programa faz um novo, também com a sua assinatura.` : ""))) return;
+  acao(e.target, () => api("lista/aprovar", { dias: estado.dias }), (r) => `${r.total - r.faltam.length} de ${r.total} pedidos aprovados.`
+    + (r.faltam.length ? ` Faltam ${r.faltam.length}: veja quais em cima da lista.` : ""));
 });
 $("iniciar").addEventListener("click", (e) => {
   const est = estado.dados && estado.dados.estimativa;
@@ -427,6 +477,7 @@ $("iniciar").addEventListener("click", (e) => {
     + "(cada computador tem a sua lista e não vê o que o outro está fazendo; os dois juntos podem pedir a mesma guia duas vezes).")) return;
   acao(e.target, () => api("execucao/iniciar", { dias: estado.dias }), "Automação iniciada.");
 });
+$("ver-analise").addEventListener("click", (e) => acao(e.target, () => api("execucao/acompanhar", {}), "Vendo as guias em análise no portal. Nenhuma guia nova é pedida."));
 $("pausar").addEventListener("click", (e) => acao(e.target, () => api("execucao/pausar", {}), "Pausa pedida: termina a paciente atual e espera."));
 $("retomar").addEventListener("click", (e) => acao(e.target, () => api("execucao/retomar", { dias: estado.dias }), "Retomado: continua de onde parou."));
 $("parar").addEventListener("click", (e) => {
@@ -449,7 +500,7 @@ $("tabela").addEventListener("click", (ev) => {
 
 async function detalhe(item) {
   $("d-titulo").textContent = `${estado.dias.length > 1 ? `${curta(item.dia)} ` : ""}${item.horario} ${item.paciente}`;
-  const campos = [["Atendimento", `${item.tipo} (nº ${item.atendimento})`], ["O que vai ser feito", item.procedimento || "—"], ["Convênio", item.convenio], ["Profissional", item.profissional],
+  const campos = [["Atendimento", `${item.tipo} (nº ${item.atendimento})`], ["Dia e hora", `${curta(item.dia)} ${item.horario}`], ["Telefone", item.telefone || "não está no cadastro do iGUT"], ["O que vai ser feito", item.procedimento || "—"], ["Convênio", item.convenio], ["Profissional", item.profissional],
     ["O que faz", item.decisao === "PREPARAR" ? `Pedido médico: ${item.resumo}` : item.decisao === "PULAR" ? "Só a guia" : "Uma pessoa confere"],
     ["Situação", item.removido ? `Tirado da lista por ${item.removido_por}` : item.situacao], ["Mensagem", item.mensagem || "—"], ["Guia", item.guia || "—"]];
   $("d-dados").innerHTML = campos.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
@@ -875,7 +926,7 @@ const Particulas = (() => {
 // ------------------------------------------------------------------ agenda no iGUT, sem carregar a lista
 // Conta direto da agenda do iGUT (uns 20 s para 14 dias). O servidor guarda por 10 minutos; o botão lê de novo.
 
-const NOMES_PORTAIS = { gdf_saude: "GDF" };
+const NOMES_PORTAIS = { gdf_saude: "GDF", saude_caixa: "Saúde Caixa" };
 const nomePortais = () => ((estado.agenda && estado.agenda.portais) || ["gdf_saude"]).map((p) => NOMES_PORTAIS[p] || p).join(", ");
 
 async function lerAgenda(forcar = false) {
@@ -955,7 +1006,7 @@ function desenharTempo(d) {
 const DICAS = {
   carregar: "Carregar lista|Lê no iGUT a agenda dos dias escolhidos no calendário e monta a lista dos atendimentos de convênio. Logo em seguida confere sozinho quem já tem guia ou pedido. Só lê: nada é gravado no iGUT nem enviado ao convênio.",
   conferir: "Conferir sem gravar|Olha, para cada atendimento da lista, se o iGUT ou o portal já têm guia ou pedido médico, e escreve na linha o que o sistema faria: fazer o pedido, só pedir a guia ou deixar para uma pessoa. Não grava nem envia nada. Use depois de mexer na agenda ou de tirar alguém da lista.",
-  aprovar: "Aprovar pedidos (só o médico)|Autoriza o sistema a salvar no iGUT, com o certificado digital do médico, os pedidos médicos NOVOS da lista (os que a conferência marcou como \"faz o pedido\"). Vale só para esses pedidos e esses dias: se um pedido mudar, precisa aprovar de novo.",
+  aprovar: "Aprovar pedidos (só o médico)|Autoriza o sistema a salvar no iGUT, com o certificado digital do médico, todos os pedidos médicos da lista, de todos os dias escolhidos: os novos e os que devem usar um pedido já assinado (se ele não servir, o sistema faz um novo). Mudar o horário ou o texto da agenda não derruba a aprovação. Mudar a paciente, o exame, o código, a quantidade ou o CID, sim: a tela diz o que mudou. Vale 30 dias.",
   iniciar: "Iniciar|Começa a fazer a lista: uma paciente por vez, do começo ao fim (pedido assinado, PDF no Drive, guia no convênio, PDF da guia no Drive e no iGUT). Com vários dias, faz um dia depois do outro. Quem já tem guia é pulado.",
   pausar: "Pausar|Termina a paciente atual e espera. Nunca para no meio de um salvamento no iGUT nem de um envio ao convênio.",
   retomar: "Retomar|Continua de onde parou, sem refazer quem já foi feito.",
@@ -992,7 +1043,7 @@ const DICAS_LINHA = {
 const DICAS_PASSO = {
   1: "1. Carregar a lista|Escolha os dias no calendário e clique em Carregar lista.",
   2: "2. Conferir|O sistema olha quem já tem guia ou pedido, sem gravar nada.",
-  3: "3. Aprovar|O médico entra no painel e aprova os pedidos novos, que serão assinados com o certificado dele.",
+  3: "3. Aprovar|O médico entra no painel e aprova todos os pedidos da tela. Os novos são assinados com o certificado dele.",
   4: "4. iGUT pronto|O Chrome do iGUT aberto e com o login do médico (selo verde lá em cima).",
   5: "5. Iniciar|O sistema faz uma paciente por vez e mostra tudo no registro.",
 };
@@ -1006,7 +1057,7 @@ function prepararDicas() {
 }
 
 // O porquê de cada botão desligado, para ninguém ficar sem saber o que fazer.
-function explicarBotoes(d, { tem, livre, pend, semConferir, faltam, jaAprovados }) {
+function explicarBotoes(d, { tem, livre, pend, semConferir, faltam, total }) {
   const ocupado = d.ocupado ? "Espere terminar: o painel está " + (d.ocupado === "carregando" ? "carregando a lista." : "conferindo.") : "";
   const rodando = d.estado !== "parada" ? "A automação está rodando. Pause ou pare antes." : "";
   const semLista = !tem ? "Carregue a lista antes." : "";
@@ -1014,8 +1065,8 @@ function explicarBotoes(d, { tem, livre, pend, semConferir, faltam, jaAprovados 
   const porque = {
     carregar: rodando || ocupado,
     conferir: rodando || ocupado || semLista,
-    aprovar: rodando || ocupado || semLista || (semConferir ? "Clique em Conferir sem gravar antes: o médico aprova só os pedidos que vão ser feitos." : "")
-      || (!faltam ? (jaAprovados ? "Os pedidos novos destes dias já foram aprovados." : "Não há pedido novo: os outros já têm guia ou pedido, ou vão para uma pessoa.") : ""),
+    aprovar: rodando || ocupado || semLista || (semConferir ? "Clique em Conferir sem gravar antes: o médico aprova o que a conferência mostra." : "")
+      || (!faltam ? (total ? "Todos os pedidos destes dias já foram aprovados." : "Não há pedido para aprovar: os atendimentos já têm guia ou vão para uma pessoa.") : ""),
     iniciar: rodando || ocupado || semLista || (pend === 0 ? "Nada pendente: tudo já foi feito ou está com a equipe." : ""),
     pausar: d.estado !== "rodando" ? "Só dá para pausar enquanto a automação está rodando." : "",
     retomar: "Só depois de uma pausa, ou para continuar uma lista que o sistema já começou e parou no meio. Para começar, use Iniciar.",

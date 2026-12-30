@@ -2,16 +2,6 @@
   "_": "Perguntas que o sistema precisa que a equipe responda. Aparecem na aba Perguntas do painel; as respostas ficam no banco (fora do GitHub). Sem nome de paciente aqui: o arquivo vai para o GitHub.",
   "perguntas": [
     {
-      "id": "triagem-coleta-consulta",
-      "tema": "Consulta de ginecologia e obstetrícia",
-      "pergunta": "Na consulta de ginecologia ou obstetrícia, vocês sempre marcam também a triagem (oximetria) e a coleta do preventivo como agendamentos separados antes de autorizar? Em todos os convênios ou só em alguns? Tem caso em que não marcam?",
-      "por_que": "Em 28/12 várias consultas do GDF tinham consulta + coleta + oximetria, mas nem todas. Hoje o sistema não acrescenta triagem nem coleta sozinho: só faz o que está marcado na agenda.",
-      "exemplos": [
-        "28/12 08:20, 09:40 e 10:00 (Dra. Márcia, GDF): consulta + coleta + triagem",
-        "04/01 (GDF): consultas ainda só com a consulta marcada"
-      ]
-    },
-    {
       "id": "nutricao-bioimpedancia",
       "tema": "Nutrição",
       "pergunta": "Na guia de nutrição, vocês sempre colocam junto a antropometria (20101090) e a bioimpedância (20101104 e 41301048)? Em toda consulta, só na primeira, ou depende do convênio?",
@@ -31,24 +21,6 @@
         "26/11 (nutrição, AMIL)",
         "23/11 (nutrição, PROASA)",
         "23/10 (psicologia, GDF)"
-      ]
-    },
-    {
-      "id": "retorno",
-      "tema": "Estados da agenda",
-      "pergunta": "Atendimento marcado como \"Retorno\" na agenda precisa de guia nova? Depende do convênio ou do prazo desde a última consulta?",
-      "por_que": "Em 29/12 há dois atendimentos marcados como Retorno. Hoje o sistema não pede guia para eles e deixa para uma pessoa.",
-      "exemplos": [
-        "29/12 12:00 (obstetrícia, GDF): consulta e cardiotocografia como Retorno"
-      ]
-    },
-    {
-      "id": "em-analise",
-      "tema": "Estados da agenda",
-      "pergunta": "Quando vocês marcam \"Em Análise\" na agenda, é porque a guia já foi pedida ao convênio e está esperando resposta? Quem acompanha e marca \"Autorizado\" depois?",
-      "por_que": "Se já foi pedida, o sistema não pode pedir de novo (seria guia duplicada). Hoje ele deixa esses para uma pessoa.",
-      "exemplos": [
-        "29/12: um atendimento Em Análise"
       ]
     },
     {
@@ -94,16 +66,6 @@
         "07/01 08:30 (GDF): 3 sessões em janeiro (07, 14 e 27/01)",
         "06/01 15:30 e 07/01 13:30 (GDF): 1 sessão em janeiro",
         "28/12 (Saúde Caixa): guia 50000233 x10 pedida pela equipe para uma paciente de fisioterapia; o sistema ainda deixa a fisioterapia do Saúde Caixa para uma pessoa"
-      ]
-    },
-    {
-      "id": "procedimento-generico",
-      "tema": "Exames",
-      "pergunta": "Agendamentos com o tipo só \"Procedimento\": o sistema agora lê o que vocês lançam em Códigos e Guia. Colposcopia por vídeo (41301544): precisa de pedido médico? Qual exame o médico marca no pedido do iGUT?",
-      "por_que": "A coleta (41301099) e as ecografias ele já sabe pedir pelo código. A colposcopia ainda não: fica para uma pessoa, a não ser que a guia já esteja lançada.",
-      "exemplos": [
-        "06/01 10:40 (GDF): Procedimento com Colposcopia por vídeo, guia já lançada pela equipe",
-        "25/11 \"Procedimento\" (GDF): autorizado com o código da coleta, 41301099"
       ]
     },
     {
@@ -218,25 +180,6 @@
       "exemplos": [
         "28/12 (Saúde Caixa): consulta 10101012, fono 50000144 e fisioterapia 50000233 pedidas no dia",
         "18/12 (Saúde Caixa): triagem 41401514 da mesma paciente"
-      ]
-    },
-    {
-      "id": "fono-saude-caixa",
-      "tema": "Terapias",
-      "pergunta": "Fonoaudiologia: o sistema agora pede a guia com 50000616 (sessão individual de fono), que está na lista do iGUT (aba -TIPO-) e combina com o pedido SESSÃO FONO. Está certo? No Saúde Caixa ele não está em Config > Tabelas, só na aba -TIPO-. E a fono é uma guia por mês com as sessões do mês, como na psicologia (50000470)?",
-      "por_que": "No portal não achei guia de fono da equipe para ver como fazem. Sem isso, a fono do Saúde Caixa ainda fica para uma pessoa.",
-      "exemplos": [
-        "30/12 10:20 (Saúde Caixa): consulta de 40 min com a fonoaudióloga",
-        "08/01 10:40 (Saúde Caixa)"
-      ]
-    },
-    {
-      "id": "fisio-saude-caixa-pacote",
-      "tema": "Terapias",
-      "pergunta": "Fisioterapia no Saúde Caixa: a guia de 28/12 foi 50000233 com quantidade 10. É sempre um pacote de 10 sessões? Quando pedem o próximo: quando as 10 acabam, ou uma por mês?",
-      "por_que": "Com só um exemplo no portal, o sistema não sabe quando o pacote acaba. Por isso a fisioterapia do Saúde Caixa ainda fica para uma pessoa.",
-      "exemplos": [
-        "28/12 (Saúde Caixa): guia 50000233 x10 pedida pela equipe"
       ]
     }
   ]

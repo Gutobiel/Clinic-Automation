@@ -114,14 +114,17 @@ def test_a_aba_certa_do_igut() -> None:
 TELA = """<script>
 let banco = DADOS, extra = EXTRA;
 window.fetch = async u => ({ok: true, url: u, json: async () => ({Paciente: {...banco}})});
-const $ = s => ({modal(x) { window.aberta = x === 'show' ? true : x === 'hide' ? false : !window.aberta; }, hasClass: c => c === 'in' && !!window.aberta});
+const $ = s => ({modal(x) { window.aberta = x === 'show' ? true : x === 'hide' ? false : !window.aberta;
+  document.getElementById('myModalEditProntuario').style.display = window.aberta ? 'block' : 'none'; }, hasClass: c => c === 'in' && !!window.aberta});
 function campo(k) { return document.getElementById(k + 'EditProntuario'); }
-function carregarDadosPaciente(id) { document.cookie = 'paciente_id=' + id + '; path=/';
-  setTimeout(() => { for (const k of ['id', 'nome', 'cpf', 'telefone']) if (k !== extra.falta) campo(k).value = banco[k]; }, 300); }
+window.jQuery = {active: 5};  // o iGUT real nunca volta a zero
+function carregarDadosPaciente(id) { document.cookie = 'paciente_id=' + id + '; path=/'; jQuery.active++;
+  setTimeout(() => { jQuery.active--; for (const k of ['id', 'nome', 'cpf', 'telefone']) if (k !== extra.falta) campo(k).value = banco[k];
+    $('#myModalEditProntuario').modal(); }, 300); }  // como no iGUT: abre se estava fechada e fecha se estava aberta
 function salvarEditProntuario() { const x = new XMLHttpRequest(); x.open('POST', '/pacientes/editarprontuario');
   x.onload = () => { if (!x.responseText) { banco.numerocarteiraconvenio = campo('carteira').value; if (extra.estraga) banco.telefone = ''; } }; x.send(); }
-</script><input id=idEditProntuario><input id=nomeEditProntuario><input id=cpfEditProntuario><input id=telefoneEditProntuario>
-<select id=convenioEditProntuario><option>CONV</option></select><input id=carteiraEditProntuario>"""
+</script><div id=myModalEditProntuario style="display:none"><input id=idEditProntuario><input id=nomeEditProntuario><input id=cpfEditProntuario><input id=telefoneEditProntuario>
+<select id=convenioEditProntuario><option>CONV</option></select><input id=carteiraEditProntuario></div>"""
 
 
 @pytest.mark.parametrize(("dados", "extra", "convenio", "resposta", "gravou", "diz"), [

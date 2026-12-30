@@ -42,6 +42,7 @@ from core.connectors.igut_records import IgutRecords
 from core.connectors import igut_web
 from core.connectors.igut_web import IgutWebScraper
 from core.domain.medical_order_catalog import CONFERIR, PREPARAR, PULAR, MedicalOrderCatalog, order_file_name, order_file_owner
+from core.domain.guide_decision import ESPERAR, NEGADA, PESSOA, USAR, Guia
 from core.domain.medical_order_policy import normalize_text
 from core.domain.order_approval import DailyApproval
 from core.domain.models import BrowserActionDecision, GuideJob, GuideJobStatus, PortalExecutionResult
@@ -559,6 +560,8 @@ class FakeGdf:
         self.calls: list[tuple[str, object, dict]] = []
         self.answer: dict = {"status": "IN_ANALYSIS", "guide_number": "13200001"}
         self.falls_after_sending = False
+        self.guides: list[Guia] = []  # as guias que a paciente já tem no portal
+        self.choice = None  # o que a conferência dos três lugares decidiu
 
     def __call__(self, **_) -> FakeGdf:
         return self
@@ -569,20 +572,25 @@ class FakeGdf:
     async def __aexit__(self, *_) -> None:
         return None
 
-    async def _asked(self, name: str, what, sent, call: dict) -> dict:
+    async def _asked(self, name: str, what, sent, call: dict, guide_check=None) -> dict:
+        self.choice = await guide_check.decidir(self.guides) if guide_check else None
+        if self.choice and self.choice.fazer == PESSOA:
+            return {"status": "NEEDS_PERSON", "guide_number": "", "denial_reason": self.choice.motivo}
+        if self.choice and self.choice.fazer in (USAR, ESPERAR):
+            return {**self.answer, "guide_number": self.choice.numero}
         self.calls.append((name, what, call))
         sent()
         if self.falls_after_sending:
             raise KeyboardInterrupt("fecharam o programa logo depois do envio")
         return dict(self.answer)
 
-    async def authorize_with_order(self, request, rules, *, sent) -> dict:
-        return await self._asked("com pedido", request, sent, rules)
+    async def authorize_with_order(self, request, rules, *, sent, guide_check=None) -> dict:
+        return await self._asked("com pedido", request, sent, rules, guide_check)
 
-    async def authorize_consultation(self, *, sent, **call) -> dict:
-        return await self._asked("consulta", call["procedure_codes"], sent, call)
+    async def authorize_consultation(self, *, sent, guide_check=None, **call) -> dict:
+        return await self._asked("consulta", call["procedure_codes"], sent, call, guide_check)
 
-    async def fetch_guide(self, number, **call) -> dict:
+    async def fetch_guide(self, number, _dest=None, **call) -> dict:
         self.calls.append(("acompanha", number, call))
         return dict(self.answer)
 
@@ -780,7 +788,7 @@ async def test_consulta_sem_pedido_segue_pelo_mesmo_caminho_de_antes(drive, sett
 
 def horario(tipo: str, aid: str = "777", conv: str = "Saúde Caixa", esp: str = "Ginecologia", **changes) -> dict:
     return {
-        **appt(tipo, aid=aid, conv=conv, esp=esp), "card_number": "0045012345678901", "unit": {"name": "Asa Norte"},
+        **appt(tipo, aid=aid, conv=conv, esp=esp), "card_number": "00450123456789" if "GDF" in conv else "0045012345678901", "unit": {"name": "Asa Norte"},
         "explicit_tuss_codes": [], **changes,
     }
 
@@ -1017,7 +1025,7 @@ async def test_carteirinha_do_igut_completa_a_ficha_sem_trocar_a_que_existe(driv
 
 TELA_DA_AGENDA = """<!doctype html><title>agenda</title>
 <form id=formPacienteAgendado><input id=consultaIdPacienteAgendado><input id=idPacienteAgendado>
-<select id=consultaestadoavulsoPacienteAgendado><option value=1>Agendado</option><option value=7>Autorizado</option></select></form>
+<select id=consultaestadoavulsoPacienteAgendado><option value=1>Agendado</option><option value=5>Em Análise</option><option value=7>Autorizado</option></select></form>
 <div id=myModalExamesNovo style="display:none"><form id=formSelecionarExames><input name=ConsultaGuiaOperadora><input name=Consultasenha>
 <input name=Consultadataautorizacao><input name=Consultavalidadedasenha><div><label>8- Carteirinha</label><input name=Consultacarteira></div></form><button onclick="salvarExamesPai()">Salvar</button><button>Fechar</button></div>
 <script>
@@ -1027,7 +1035,7 @@ async function consultasAgendadas(id) {  // como no iGUT: o reset do formulário
  const s = el('consultaestadoavulsoPacienteAgendado'); s.innerHTML = '<option value=" ">STATUS</option>'; s.value = ' ';
  await new Promise(r => setTimeout(r, 300));
  const dono = await (await fetch('/dono/' + id)).text(), j = await (await fetch('/consultas/agendada/' + id)).json();
- s.innerHTML = '<option value=" ">STATUS</option><option value=1>Agendado</option><option value=7>Autorizado</option>';
+ s.innerHTML = '<option value=" ">STATUS</option><option value=1>Agendado</option><option value=5>Em Análise</option><option value=7>Autorizado</option>';
  s.value = ((j.Consulta || {}).consultaestadoavulso_id) || ' '; el('idPacienteAgendado').value = dono; el('consultaIdPacienteAgendado').value = id; }
 async function salvarPacienteAgendado() { const id = el('consultaIdPacienteAgendado').value;
  const r = await (await manda('/consultas/editagendada/' + id, {estado: el('consultaestadoavulsoPacienteAgendado').value})).text();
@@ -1044,6 +1052,7 @@ class FakeIgut:
 
     def __init__(self) -> None:
         self.orders: dict[str, dict] = {}
+        self.only_by_cpf = False
         self.off: dict[str, dict] = {}
         self.codes: dict[str, list[tuple[str, str]]] = {}
         # "Códigos para Atendimento" do convênio, como no GDF real (28/12/2026): código, nome, valor e tabela
@@ -1056,6 +1065,9 @@ class FakeIgut:
         self.owner = {"777": "2"}  # de quem é cada horário
         self.status: dict[str, str] = {}
         self.uploads: list[str] = []  # PDFs em "Arquivos e Imagens"
+        self.patient_files: dict[str, bytes] = {}  # o que já está em "Arquivos e Imagens": "28/12/2026 AUT CONSULTA - DRA X (05/01)"
+        self.appointments: dict[int, list[dict]] = {2: [], 3: []}  # os outros atendimentos da paciente: 2 = feitos, 3 = marcados
+        self.closed_places: set[str] = set()  # lugares do iGUT que não abrem: "arquivos", "registro"
         self.forgets_guide = False  # a tela diz que salvou, mas o iGUT não guardou
         self.required = False  # falta um campo obrigatório no agendamento
         self.same_day = False  # a paciente tem outros horários no mesmo dia: o iGUT pergunta se replica o status
@@ -1070,6 +1082,7 @@ class FakeIgut:
         self.closes = True
         self.sent: list[dict[str, str]] = []  # o que a tela mandou salvar
         self.finished = 0
+        self.autosaves = 0
         self.printing: dict[str, bytes | None] = {}
         self.files: dict[str, bytes] = {}
         self.address = ""
@@ -1096,6 +1109,9 @@ class FakeIgut:
         html = "text/html; charset=utf-8"
         if method == "POST" and path in ("/procedimentos/examesadd/9", "/consultas/edit/9"):
             sent = {k: v[0] for k, v in parse_qs(body).items()}
+            if "sozinho" in sent:  # a gravação automática da consulta que está na tela
+                self.autosaves += 1
+                return 200, html, b"", {}
             return self.receive("EXAMES" if "examesadd" in path else "RELATORIOS", sent)
         if match := re.fullmatch(r"/(procedimentos/exames|consultas/relatoriomedico)/(\d+)", path):
             key = f"{'EXAMES' if 'exames' in match[1] else 'RELATORIOS'}/{match[2]}"
@@ -1134,9 +1150,13 @@ class FakeIgut:
             return 200, html, b'{"status": "OK"}', {}
         if method == "POST" and path == "/unidades/salvarprontuariospdf/2":
             self.uploads.append(path)
+            sent = dict(re.findall(r'name="(prontuariopdf\w+)"\r\n\r\n(.*?)\r\n', body))
+            self.patient_files[f"{HOJE:%d/%m/%Y} {sent.get('prontuariopdfNome', '')} {sent.get('prontuariopdfObs', '')}"] = b"%PDF-guia"
             return 200, html, b"1", {}
         if path == "/pacientes/lista":
             rows = ["PACIENTE TESTE SILVA|111.111.111-11|1|77|PARTICULAR||x", "PACIENTE TESTE SILVA|529.982.247-25|2|77|PARTICULAR||x"]
+            if self.only_by_cpf:  # há cadastros que o iGUT só acha pelo CPF com pontos
+                rows = [r for r in rows if r.split("|")[1] == parse_qs(urlsplit(target).query).get("query", [""])[0]] or ["|||"]
             return 200, html, json.dumps({"query": "x", "suggestions": rows}).encode(), {}
         if match := re.fullmatch(r"/pacientes/prontuario/([12])", path):
             rows = "".join(
@@ -1151,6 +1171,18 @@ class FakeIgut:
             )
             visits = "" if self.visits is None else f"<table><tr>{head}</tr>{seen}</table>"
             return 200, html, f"{visits}<table>{rows}</table>".encode(), {}
+        if path.startswith("/consultas/dadosconsulta/") and "arquivos" not in self.closed_places:
+            rows = "".join(f"<tr><td>{name}</td><td><a href='/integracaos/s3/arquivo{n}.pdf'>ver</a></td></tr>" for n, name in enumerate(self.patient_files))
+            return 200, html, f"<table>{rows}</table>".encode(), {}
+        if match := re.fullmatch(r"/integracaos/s3/arquivo(\d+)\.pdf", path):
+            return 200, "application/pdf", list(self.patient_files.values())[int(match[1])], {}
+        if (match := re.fullmatch(r"/logs/logdetalhado/CONSULTA_AGENDADA/(\d+)/undefined/undefined", path)) and "registro" not in self.closed_places:
+            made = self.guides.get(match[1])
+            row = f"<tr><td>ALTERACAO_GUIA</td><td><a onclick=\"verLogDetalhado('{match[1]}')\">ver</a></td></tr>" if made else ""
+            return 200, html, f"<table><tr><td>INCLUSAO</td></tr>{row}</table>".encode(), {}
+        if match := re.fullmatch(r"/logs/diff/(\d+)", path):
+            rows = "".join(f"<tr><td>{k}</td><td></td><td>{v}</td></tr>" for k, v in self.guides[match[1]].items())
+            return 200, html, f"<table>{rows}</table>".encode(), {}
         if path.startswith("/consultas/agendada/"):
             return 200, html, json.dumps(self.slots.get(path.rsplit("/", 1)[1], {})).encode(), {}
         if path in ("/consultas/inativacoesdopaciente/1", "/consultas/inativacoesdopaciente/2"):
@@ -1182,12 +1214,17 @@ class FakeIgut:
 
 
 @pytest.fixture
-def igut(settings):
+def igut(settings, monkeypatch):
     fake = FakeIgut()
+
+    async def of_patient(self, *, patient_id: str, status: int = 3, **_) -> list[dict]:
+        return list(fake.appointments[status])
+
+    monkeypatch.setattr(IgutApiConnector, "list_appointments_by_patient", of_patient)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode(errors="replace")  # a imagem do print não é texto
             status, kind, data, extra = fake.answer(self.command, self.path, body)
             self.send_response(status)
             for name, value in {"Content-Type": kind, "Content-Length": str(len(data)), **extra}.items():
@@ -1287,7 +1324,7 @@ async def test_usa_o_pedido_que_o_medico_ja_fez(settings, respostas, igut, capsy
         with pytest.raises(OrderPreparationError, match="outro CPF"):
             await offered()
         stranger = CAT.plan({**appt("Triagem"), "patient": {"name": "Paciente Teste Silva", "cpf": "111.444.777-35"}})
-        with pytest.raises(OrderPreparationError, match="0 cadastros"):
+        with pytest.raises(OrderPreparationError, match="Não achei no iGUT um cadastro"):
             await IgutRecords(page).orders(stranger, HOJE)
 
         # Códigos: o de consulta não vale para o exame.
@@ -1397,12 +1434,13 @@ def pedido(tipo: str, aid: str = "777", **changes):
     return plan
 
 
-def test_a_aprovacao_vale_so_para_hoje_e_para_o_que_foi_aprovado() -> None:
+def test_a_aprovacao_vale_30_dias_e_so_para_o_que_foi_aprovado() -> None:
     plan, now = pedido("US Transvaginal"), datetime.now()
     approval = DailyApproval.of("  Dr.  Marcondes ", [plan])
     assert approval.por == "Dr. Marcondes" and approval.covers(plan, now.date())
-    assert not approval.covers(plan, now.date() + timedelta(days=1))
-    assert not DailyApproval.of("x", [plan], em=now - timedelta(days=1)).covers(plan, now.date())
+    assert approval.covers(plan, now.date() + timedelta(days=30)) and not approval.covers(plan, now.date() + timedelta(days=31))
+    assert not DailyApproval.of("x", [plan], em=now - timedelta(days=31)).covers(plan, now.date())
+    assert not approval.covers(plan, now.date() - timedelta(days=1))
     other = {"name": "Paciente Teste Silva", "cpf": "111.444.777-35"}
     for changed in (pedido("US Transvaginal", "778"), pedido("Holter 24h"), pedido("US Transvaginal", patient=other), pedido("US Transvaginal", date="2026-12-25")):
         assert not approval.covers(changed, now.date())
@@ -1447,26 +1485,27 @@ async def test_uma_aprovacao_para_a_lista_inteira(tela, drive, settings, respost
         pedido("Holter 24h", "779"), pedido("US Transvaginal", "777"), pedido("Mamografia digital bilateral", "780"),
         pedido("Ecocardiograma fetal", "781"), pedido("Consulta", "778"), broken,
     ]
-    respostas["NÃO devem ser feitos"] = lambda replies=iter(["abc", "9", "2"]): asyncio.sleep(0, next(replies))
+    respostas["NÃO devem ser feitos"] = lambda replies=iter(["abc", "9", "3"]): asyncio.sleep(0, next(replies))
     browser, page = await tela("?lembretes&observacao")
     problems = await programa.run_list(browser, settings, "Asa Norte", plans)
     said = capsys.readouterr().out
 
     # Só a pergunta da lista (repetida até a resposta fazer sentido) e o nome de quem aprova.
     assert [q[:8] for q in respostas["_perguntas"]] == ["Números "] * 3 + ["Para apr"]
-    assert "PARA APROVAR: 4 pedido(s)" in said and "Para aprovar 3 pedido(s)" in respostas["_perguntas"][-1]
-    # Salvou só os dois aprovados que existem na tela, no mesmo atendimento, finalizado uma vez.
-    assert [(s["itens"], s["obs"]) for s in igut.sent] == [("ECOGRAFIA TRANSVAGINAL", "CID: Z01.4"), ("TRIAGEM|OXIMETRIA NÃO INVASIVA", "CID: R06.0")]
-    assert igut.finished == 1 and "FINALIZADOS: 2" in said and "PACIENTE COM ALERGIA A LÁTEX" in said
+    # A mamografia já tem um pedido, mas sem o CID: não serve. Vai um novo, na aprovação do médico (documento único, erro 4).
+    assert "PARA APROVAR: 5 pedido(s)" in said and "Para aprovar 4 pedido(s)" in respostas["_perguntas"][-1]
+    assert f"Vai um pedido novo: o de {ontem:%d/%m/%Y} não bate com este atendimento" in said
+    # Salvou só os três aprovados que existem na tela, no mesmo atendimento, finalizado uma vez.
+    assert [(s["itens"], s["obs"]) for s in igut.sent] == [
+        ("ECOGRAFIA TRANSVAGINAL", "CID: Z01.4"), ("MAMOGRAFIA DIGITAL BILATERAL", "CID: Z01.4"), ("TRIAGEM|OXIMETRIA NÃO INVASIVA", "CID: R06.0")]
+    assert igut.finished == 1 and "FINALIZADOS: 3" in said and "PACIENTE COM ALERGIA A LÁTEX" in said
     assert await page.evaluate("[window.emitiu, window.imprimiu, window.novo].every(x => x === undefined)")
-    # O Holter já feito por um médico foi usado sem aprovação; o pedido com dúvida e o que não existe foram para alguém.
-    assert set(drive.orders(folder)) == {order_file_name(ontem, "779"), order_file_name(HOJE, "777"), order_file_name(HOJE, "778-triagem")}
-    assert [(p.chave, r.split(":")[0]) for p, r in problems] == [
-        ("780", f"Já há um pedido de {ontem:%d/%m/%Y} parecido, mas com dúvida"), ("783", problems[1][1].split(":")[0]),
-    ]
-    assert "EXAME QUE NÃO EXISTE" in problems[1][1] and "não foi salvo" in problems[1][1]
+    # O Holter já feito por um médico foi usado sem aprovação; só o que não existe foi para alguém.
+    assert set(drive.orders(folder)) == {order_file_name(ontem, "779"), *(order_file_name(HOJE, k) for k in ("777", "780", "778-triagem"))}
+    assert [p.chave for p, _ in problems] == ["783"]
+    assert "EXAME QUE NÃO EXISTE" in problems[0][1] and "não foi salvo" in problems[0][1]
     done = programa.load_done()
-    assert set(done) == {"779", "777", "778-triagem"} and not any("pedido" in d for d in done.values())
+    assert set(done) == {"779", "777", "780", "778-triagem"} and not any("pedido" in d for d in done.values())
     assert (done["777"]["aprovado_por"], done["777"]["igut"], "aprovado_por" in done["779"]) == ("Marcondes Junior", "EXAMES/900", False)
 
 
@@ -1585,7 +1624,7 @@ async def test_salvar_so_o_que_foi_conferido_e_uma_vez_so(tela, settings, igut) 
     await refused("não é o que está preenchido")  # nada foi preenchido ainda
     await prepared()
     await refused("não está na lista aprovada", DailyApproval.of("Dr", [pedido("Holter 24h")]))
-    await refused("não está na lista aprovada", DailyApproval.of("Dr", [plan], em=datetime.now() - timedelta(days=1)))
+    await refused("não está na lista aprovada", DailyApproval.of("Dr", [plan], em=datetime.now() - timedelta(days=31)))
     other = pedido("Holter 24h", "778")
     await refused("não é o que está preenchido", DailyApproval.of("Dr", [other]), other)
     for change in ("obs.value += ' CID: Z34'", "cid1.value = 'F41'", "document.querySelector('#e input:checked').checked = false", "dt.textContent = '1/1/2020'"):
@@ -1635,7 +1674,8 @@ async def test_carteirinha_sozinha_em_codigos_e_guia_nao_e_guia(tela, settings, 
     [marcado] = EM_USO.orders(horario("Consulta - 20 min", aid="779", conv="GDF Saúde", esp="Ginecologista", status_avulso="Autorizado"))
     igut.slots["779"] = igut.slots.get("777", {})
     await programa.authorize(browser, settings, "Asa Norte", [marcado])
-    assert "A agenda diz Autorizado, mas não há guia" in capsys.readouterr().out and fake.calls == []
+    said = capsys.readouterr().out
+    assert "A agenda está como Autorizado, sem o número" in said and "não achei essa guia no portal" in said and fake.calls == []
     out: dict = {}
     await programa.simulate(browser, settings, "Asa Norte", [marcado], out=out)
     assert out[marcado.chave][0] == "PARA UMA PESSOA" and "Autorizado" in out[marcado.chave][1]
@@ -1645,7 +1685,8 @@ async def test_carteirinha_sozinha_em_codigos_e_guia_nao_e_guia(tela, settings, 
     igut.slots["778"] = igut.slots.get("777", {})
     igut.guides["778"] = {"Consultacarteira": "0045012345678901", "Consultasenha": "123"}
     await programa.authorize(browser, settings, "Asa Norte", [outro])
-    assert "Não pedi outra" in capsys.readouterr().out and fake.calls == []
+    said = capsys.readouterr().out
+    assert "O iGUT já tem uma guia sem número neste atendimento" in said and "não pede outra" in said and fake.calls == []
 
 
 async def test_lista_salva_relatorio_pela_aba_relatorio(tela, drive, settings, igut) -> None:
@@ -1691,12 +1732,12 @@ async def test_do_pedido_aprovado_ate_a_guia_num_comando_so(tela, drive, setting
     igut.guides["777"] = {"ConsultaGuiaOperadora": "", "Consultadataautorizacao": "21/10/2026", "Consultavalidadedasenha": "20/12/2026"}
     await programa.authorize(browser, settings, "Asa Norte", [plan])
     said = capsys.readouterr().out
-    assert "uma guia sem número neste atendimento (autorizada em 21/10/2026, validade 20/12/2026)" in said and "vence antes do atendimento" in said
+    assert "uma guia sem número neste atendimento (autorizada em 21/10/2026, validade 20/12/2026)" in said and "não pede outra" in said
     assert fake.calls == []
     # Confirmar que precisa de outra não serve para guia que ainda vale.
     igut.guides["777"]["Consultavalidadedasenha"] = "20/12/2099"
     await programa.authorize(browser, settings, "Asa Norte", [plan], renew=True)
-    assert "Não pedi outra" in capsys.readouterr().out and fake.calls == []
+    assert "não pede outra" in capsys.readouterr().out and fake.calls == []
     # Guia sem validade, como a de consulta: só a de mais de 60 dias conta como velha. A mais nova é da equipe: só confere.
     igut.guides["777"] = {"ConsultaGuiaOperadora": "777777", "Consultadataautorizacao": f"{date(2026, 12, 1):%d/%m/%Y}"}
     fake.answer = {"status": "NEEDS_PERSON", "guide_number": "", "denial_reason": "A guia 777777 é de outro procedimento."}
@@ -1724,25 +1765,33 @@ async def test_do_pedido_aprovado_ate_a_guia_num_comando_so(tela, drive, setting
     assert "já está pronta" in capsys.readouterr().out and len(fake.calls) == len(closed) == 1
 
 
-async def test_guia_que_a_equipe_ja_pediu_e_conferida_e_guardada_sem_pedir_outra(tela, drive, settings, monkeypatch, igut, tmp_path, capsys) -> None:
+NOS_DOIS = pytest.mark.parametrize(("convenio", "conector", "portal"), [
+    ("GDF Saúde", "MaidaGdfConnector", "GDF"), ("SAUDE CAIXA", "BennerWesConnector", "Saúde Caixa")])
+
+
+@NOS_DOIS
+async def test_guia_que_a_equipe_ja_pediu_e_conferida_e_guardada_sem_pedir_outra(
+    tela, drive, settings, monkeypatch, igut, tmp_path, capsys, convenio, conector, portal,
+) -> None:
     folder = drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
     fake, closed, pdf = FakeGdf(), [], tmp_path / "guia.pdf"
     pdf.write_bytes(b"%PDF-guia da equipe")
     fake.answer = {"status": "AUTHORIZED", "guide_number": "555", "auth_password": "555", "validity_date": "26/02/2027", "pdf_path": str(pdf)}
-    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setattr(maestro, conector, fake)
     monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
 
     async def close(self, job, result, **_) -> dict:
         closed.append(job.igut_appointment_id)
         return {"success": True, "errors": []}
 
     monkeypatch.setattr(GuideOrchestrator, "igut_close_guide", close)
-    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv="GDF Saúde", esp="Ginecologista"))
-    browser, _ = await tela("?convenio=GDF SAUDE")
+    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv=convenio, esp="Ginecologista"))
+    browser, _ = await tela(f"?convenio={convenio}")
     valid = f"{HOJE + timedelta(days=50):%d/%m/%Y}"
     igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultasenha": "555", "Consultadataautorizacao": f"{HOJE:%d/%m/%Y}", "Consultavalidadedasenha": valid}
     results = await programa.authorize(browser, settings, "Asa Norte", [plan])
-    assert results["777"]["situacao"] == "ja_tem_guia" and "conferida no GDF e guardada no Drive" in results["777"]["mensagem"]
+    assert results["777"]["situacao"] == "ja_tem_guia" and f"conferida no {portal} e guardada no Drive" in results["777"]["mensagem"]
     assert [(name, number) for name, number, _ in fake.calls] == [("acompanha", "555")]  # só confere; nunca pede outra
     assert closed == []  # o iGUT já tem a guia: nada é lançado de novo
     [guide] = drive.inside(drive.inside(folder)["06_Guias_Autorizadas"]["id"]).values()
@@ -1773,14 +1822,18 @@ async def test_exame_que_a_equipe_ja_autorizou_nao_precisa_de_pedido(tela, drive
     assert result["situacao"] == "ja_tem_guia" and [name for name, _, _ in fake.calls] == ["acompanha"]
 
 
-async def test_guia_da_equipe_de_outra_paciente_ou_procedimento_vira_problema(tela, drive, settings, monkeypatch, igut) -> None:
+@NOS_DOIS
+async def test_guia_da_equipe_de_outra_paciente_ou_procedimento_vira_problema(
+    tela, drive, settings, monkeypatch, igut, convenio, conector, portal,
+) -> None:
     drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
     fake = FakeGdf()
     fake.answer = {"status": "NEEDS_PERSON", "guide_number": "555", "denial_reason": "A guia 555 não está no histórico desta paciente no GDF."}
-    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setattr(maestro, conector, fake)
     monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
-    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv="GDF Saúde", esp="Ginecologista"))
-    browser, _ = await tela("?convenio=GDF SAUDE")
+    monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
+    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv=convenio, esp="Ginecologista"))
+    browser, _ = await tela(f"?convenio={convenio}")
     igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultadataautorizacao": f"{HOJE:%d/%m/%Y}"}
     result = (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]
     assert result["situacao"] == "pessoa" and "não está no histórico desta paciente" in result["mensagem"]
@@ -1880,7 +1933,7 @@ async def test_simulacao_do_dia_so_le_e_diz_o_que_faria(tela, settings, igut, mo
                             ("780", "US Transvaginal", "Saúde Caixa"), ("781", "Consulta - 20 min", "GDF Saúde"), ("782", "Holter 24h", "GDF Saúde")):
         [plan] = EM_USO.orders(horario(tipo, aid=aid, conv=conv, esp="Ginecologista"))
         plans.append(plan)
-        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901" if aid != "778" else ""}, "Paciente": person}
+        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": ("00450123456789" if "GDF" in conv else "0045012345678901") if aid != "778" else ""}, "Paciente": person}
     igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultadataautorizacao": "20/12/2026", "Consultavalidadedasenha": "18/02/2027"}
     igut.guides["781"] = {"ConsultaGuiaOperadora": "", "Consultadataautorizacao": "21/10/2026", "Consultavalidadedasenha": "20/12/2026"}
     igut.codes["780"] = [("40901300", "US - Transvaginal")]
@@ -1893,7 +1946,8 @@ async def test_simulacao_do_dia_so_le_e_diz_o_que_faria(tela, settings, igut, mo
     browser, _ = await tela("?convenio=GDF SAUDE")
     counts = await programa.simulate(browser, settings, "Asa Norte", plans)
     said = capsys.readouterr().out
-    assert counts == {"JÁ TEM GUIA": 1, "O PROGRAMA FARIA": 1, "PARA UMA PESSOA": 4, "SEM LOGIN DO PORTAL": 1, "GUIA VENCIDA": 1}, (counts, said)
+    # A triagem 778 não tem carteirinha em lugar nenhum: a guia não sairia, então ela conta como "para uma pessoa" (29/12/2026).
+    assert counts == {"JÁ TEM GUIA": 1, "PARA UMA PESSOA": 5, "SEM LOGIN DO PORTAL": 1, "GUIA VENCIDA": 1}, (counts, said)
     assert "Guia 555 de 20/12/2026, válida até 18/02/2027. Não pede outra." in said
     assert "faz o pedido (Ecografia > SEM CATEGORIA > TRIAGEM, OXIMETRIA NÃO INVASIVA, CID R06.0); pede a guia com o código 41401514; FALTA a carteirinha" in said
     assert "sem o código do exame em Códigos" in said and "Saúde Caixa (CEF): falta o login" in said
@@ -1913,7 +1967,7 @@ async def test_simulacao_nao_anuncia_o_codigo_da_consulta_para_terapia(tela, set
     [certa] = EM_USO.orders(horario("PRIMEIRA CONSULTA - 30 MIN", aid="791", conv="GDF Saúde", esp="Nutricionista"))
     assert nutri.decisao == certa.decisao == PREPARAR and nutri.relatorio
     for aid in ("790", "791"):
-        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": person}
     igut.codes["790"] = [("10101012", "Consulta")]
     igut.codes["791"] = [("50000560", "CONSULTA AMBULATORIAL POR NUTRICIONISTA")]
     browser, _ = await tela("?convenio=GDF SAUDE")
@@ -1931,7 +1985,7 @@ async def test_simulacao_so_diz_que_usa_pedido_que_serve(tela, settings, igut, m
     monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
     person = {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}
     [plan] = EM_USO.orders(horario("US Transvaginal", aid="795", conv="GDF Saúde", esp="Ginecologista"))
-    igut.slots["795"] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+    igut.slots["795"] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": person}
     igut.codes["795"] = [("40901300", "US - Transvaginal")]
     ontem = HOJE - timedelta(days=1)
     igut.save("31", order_pdf([*LINHAS[:2], "MAMOGRAFIA", "Obs: CID: Z12.3", f"Brasília, {ontem:%d/%m/%Y}"]), ontem)
@@ -1994,6 +2048,7 @@ async def test_programa_le_a_agenda_de_todos_e_junta_os_pdfs_pendentes(settings,
 
     fake = settings.model_copy(update={"igut_api_user": "x", "igut_api_pass": "x"})
     monkeypatch.setattr(programa, "AppSettings", SimpleNamespace(load=lambda: fake))  # nunca lê o .env verdadeiro
+    monkeypatch.setattr(programa, "cdp_ready", lambda: False)  # com o iGUT aberto no computador, o teste lia o iGUT de verdade
     monkeypatch.delenv("IGUT_MEDICO_IDS", raising=False)
     monkeypatch.setattr(programa, "IgutApiConnector", Api)
     monkeypatch.setattr(programa, "prepare_all", prepare_all)
@@ -2112,12 +2167,12 @@ async def test_bateria_de_24_atendimentos_seguidos_sem_misturar(drive, settings,
             status = "IN_ANALYSIS" if kind[p["i"]] == "analise" else "AUTHORIZED"
             return {"status": status, "guide_number": number, "auth_password": number, "validity_date": "25/02/2027", "pdf_path": str(pdf)}
 
-        async def authorize_with_order(self, request, rules, *, sent) -> dict:
+        async def authorize_with_order(self, request, rules, *, sent, guide_check=None) -> dict:
             asked.append(("com pedido", {"cpf": request.patient_cpf, "card": request.card_number, "name": request.patient_name,
                                          "pdf": request.order_pdf.read_bytes(), "codes": request.codes}))
             return self.answer(request.patient_cpf, sent)
 
-        async def authorize_consultation(self, *, sent, **call) -> dict:
+        async def authorize_consultation(self, *, sent, guide_check=None, **call) -> dict:
             asked.append(("consulta", {"cpf": call["patient_cpf"], "card": call["card_number"], "name": call["patient_name"]}))
             return self.answer(call["patient_cpf"], sent)
 
@@ -2201,7 +2256,8 @@ async def test_bateria_de_24_atendimentos_seguidos_sem_misturar(drive, settings,
 def test_pedido_da_mesma_terapia_com_outro_cid_nao_vira_um_segundo_pedido(tmp_path) -> None:
     """Caso real (28/12/2026): a paciente da nutrição de 05/01 já tinha um pedido de 22/12, de outra médica, com
     CID Z01.4, bioimpedância e antropometria. Antes, por não ter o CID E63.9, o programa o ignorava sem avisar
-    e fazia outro pedido por cima. Agora ele é "parecido", com dúvida: na lista aprovada, vai para uma pessoa."""
+    e fazia outro pedido por cima. Agora ele é "parecido", com dúvida: o programa diz por que ele não serve e faz um novo, que
+    entra na aprovação do médico (documento único de 29/12/2026, erro 4 e 3.7: PDF sem o CID)."""
     plan = pedido("Consulta", professional={"name": MARCONDES, "specialty": "Nutrição"})
     assert plan.relatorio and plan.cids == ["E63.9"]
     pdf = tmp_path / "pedido.pdf"
@@ -2221,14 +2277,14 @@ def test_pedido_da_mesma_terapia_com_outro_cid_nao_vira_um_segundo_pedido(tmp_pa
         assert not check_order_pdf(pdf, plan, HOJE).parecido, outras
 
 
-async def test_simulacao_para_quando_ja_ha_pedido_da_mesma_terapia_com_duvida(tela, settings, igut, monkeypatch) -> None:
-    """Caso real (28/12/2026): nutrição de 05/01 com pedido de 22/12 de outra médica e outro CID. A lista aprovada
-    para ("parecido, mas com dúvida"); a conferência dizia "faz o pedido". Agora diz o mesmo que a lista aprovada."""
+async def test_simulacao_diz_por_que_o_pedido_que_ja_existe_nao_serve(tela, settings, igut, monkeypatch) -> None:
+    """Caso real (28/12/2026): nutrição de 05/01 com pedido de 22/12 de outra médica e outro CID. Regra de 29/12/2026
+    (documento único, erro 4): o que não serve não vira problema; vai um pedido novo, com o motivo, na aprovação do médico."""
     monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
     person = {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}
     [plan] = EM_USO.orders(horario("Consulta 30 MIN", aid="796", conv="GDF Saúde", esp="Nutricionista"))
     assert plan.relatorio
-    igut.slots["796"] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+    igut.slots["796"] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": person}
     igut.codes["796"] = [("50000560", "CONSULTA AMBULATORIAL POR NUTRICIONISTA")]
     antes = HOJE - timedelta(days=6)
     linhas = [LINHAS[0], LINHAS[1], "SOLICITO:", "- Acompanhamento Nutricional", "CID: 10-Z014", f"Brasília, {antes:%d/%m/%Y}"]
@@ -2236,27 +2292,28 @@ async def test_simulacao_para_quando_ja_ha_pedido_da_mesma_terapia_com_duvida(te
     browser, _ = await tela("?convenio=GDF SAUDE")
     out: dict = {}
     await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
-    assert out[plan.chave][0] == "PARA UMA PESSOA" and "parecido, mas com dúvida" in out[plan.chave][1], out
+    assert out[plan.chave][0] == "O PROGRAMA FARIA", out
+    assert "faz o pedido (Relatório > Pedido nutri, CID E63.9), porque" in out[plan.chave][1] and "não bate com este atendimento: Não achei no PDF o CID E63.9;" in out[plan.chave][1], out
     assert igut.sent == [] and igut.finished == 0 and igut.uploads == []
 
 
 async def test_nutricao_leva_antropometria_e_bioimpedancia_que_o_convenio_aceita(tela, settings, igut, monkeypatch) -> None:
     """Lucas, 28/12/2026: na guia de nutrição vão a antropometria (20101090) e a bioimpedância (20101104 e 41301048),
-    como a equipe fez no GDF em 06/11. Só os que o convênio aceita; sem o código da consulta em "Códigos", nada."""
+    como a equipe fez no GDF em 06/11. Desde o documento único (29/12/2026, 4.3), vão sempre; sem o código da consulta em "Códigos", nada."""
     monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
     person = {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}
     [plan] = EM_USO.orders(horario("Consulta 30 MIN", aid="797", conv="GDF Saúde", esp="Nutricionista"))
     assert plan.relatorio and plan.relatorio.codigos_junto == ["20101090", "20101104", "41301048"]
-    igut.slots["797"] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+    igut.slots["797"] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": person}
     igut.codes["797"] = [("50000560", "CONSULTA AMBULATORIAL POR NUTRICIONISTA")]
     browser, _ = await tela("?convenio=GDF SAUDE")
     out: dict = {}
     await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
     assert "pede a guia com o código 50000560, 20101090, 20101104, 41301048" in out[plan.chave][1], out
-    # O convênio que não tem o 41301048 na tabela: vai sem ele.
+    # Mesmo que a tabela do convênio no iGUT não mostre o 41301048: a clínica manda os três sempre.
     igut.insurance_codes = [c for c in igut.insurance_codes if c[0] != "41301048"]
     await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
-    assert "pede a guia com o código 50000560, 20101090, 20101104." in out[plan.chave][1], out
+    assert "pede a guia com o código 50000560, 20101090, 20101104, 41301048." in out[plan.chave][1], out
     # Sem o código da consulta em "Códigos": não inventa a guia com os outros; vai para uma pessoa.
     igut.codes["797"] = []
     await programa.simulate(browser, settings, "Asa Norte", [plan], out=out)
@@ -2295,7 +2352,7 @@ async def combo(tela, drive, settings, monkeypatch, igut, tmp_path):
     monkeypatch.setattr(GuideOrchestrator, "igut_close_guide", close)
     [plan] = EM_USO.orders(horario("COMBO COM CARÓTIDAS", conv="GDF Saúde", esp="Ultrassonografia"))
     igut.codes["777"] = COMBO
-    igut.slots["777"] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}}
+    igut.slots["777"] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}}
     programa.mark(plan.chave, pdf=MEU)
     browser, _ = await tela("?convenio=GDF SAUDE")
     return browser, plan, fake, closed
@@ -2386,22 +2443,22 @@ async def test_fechar_a_segunda_guia_nao_mexe_na_primeira(settings, tmp_path) ->
 
 
 async def test_para_uma_pessoa_com_guia_ja_lancada_no_igut_fica_como_ja_tem_guia(tela, settings, igut) -> None:
-    """Caso real (06/01/2027): "Procedimento" com Colposcopia em Códigos e Guia, já autorizado pela equipe.
-    O sistema não sabe fazer o pedido da colposcopia, mas a guia já está lá: não é caso para uma pessoa."""
+    """Caso real (06/01/2027): "Procedimento" com um código que o sistema não sabe pedir (era a colposcopia; hoje, o pólipo), já
+    autorizado pela equipe. O sistema não sabe fazer o pedido, mas a guia já está lá: não é caso para uma pessoa."""
     person = {"id": "2", "numerocarteiraconvenio": "0045012345678901", "datavalidade": ""}
     plans = []
     for aid in ("790", "791"):
         plan = CAT.plan({**horario("Procedimento", aid=aid, conv="GDF Saúde", esp="Ginecologista"),
-                         "igut_codes": ["41301544"], "igut_nomes": {"41301544": "Colposcopia por vídeo"}})
-        assert plan.decisao == CONFERIR and "Colposcopia por vídeo (41301544)" in plan.motivo, plan.motivo
+                         "igut_codes": ["31303072"], "igut_nomes": {"31303072": "Excisão de pólipo cervical"}})
+        assert plan.decisao == CONFERIR and "Excisão de pólipo cervical (31303072)" in plan.motivo, plan.motivo
         plans.append(plan)
-        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "0045012345678901"}, "Paciente": person}
+        igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": person}
     igut.guides["790"] = {"ConsultaGuiaOperadora": "777001", "Consultadataautorizacao": "22/12/2026"}
     browser, _ = await tela("?convenio=GDF SAUDE")
     out: dict = {}
     await programa.simulate(browser, settings, "Asa Norte", plans, out=out)
     assert out[plans[0].chave] == ("JÁ TEM GUIA", "Guia 777001 de 22/12/2026 em Códigos e Guia, no iGUT. Não pede outra.")
-    assert out[plans[1].chave][0] == "PARA UMA PESSOA" and "Colposcopia" in out[plans[1].chave][1]
+    assert out[plans[1].chave][0] == "PARA UMA PESSOA" and "pólipo" in out[plans[1].chave][1]
     assert igut.sent == [] and igut.finished == 0 and igut.status == {} and igut.uploads == []  # nada foi gravado
 
 
@@ -2485,7 +2542,7 @@ class Registros:
     def __init__(self, linhas: list[tuple[str, str]], aceitos: set[str]) -> None:
         self.linhas, self.aceitos = linhas, aceitos
 
-    async def codes(self, appointment_id: str) -> list[tuple[str, str]]:
+    async def codes(self, appointment_id: str, *, linked: bool = False) -> list[tuple[str, str]]:
         return self.linhas
 
     async def insurance_codes(self, appointment_id: str) -> set[str]:
@@ -2495,33 +2552,60 @@ class Registros:
         return {c for c in codes if c in self.aceitos}
 
 
-@pytest.mark.parametrize(("linhas", "aceitos", "esperado"), [
-    ([], {"50000560", "20101090", "20101104", "41301048"}, ["50000560", "20101090", "20101104", "41301048"]),
-    ([], {"50000560", "20101090"}, ["50000560", "20101090"]),  # só junta o que o convênio aceita
-    ([], {"20101090"}, []),  # o convênio não aceita o código principal: não chuta, fica para uma pessoa
-    ([("10101012", "CONSULTA EM CONSULTORIO")], {"50000560"}, ["50000560"]),  # o código da consulta não conta
-    ([("50000470", "SESSAO NUTRICAO")], {"50000560"}, []),  # a equipe lançou o dela: vale o dela (fica como está)
+NUTRI = ["50000560", "20101090", "20101104", "41301048"]
+
+
+@pytest.mark.parametrize(("convenio", "linhas", "aceitos", "esperado"), [
+    ("INAS - GDF", [], set(NUTRI), NUTRI),
+    # Documento único de 29/12/2026, 4.3: os três códigos vão sempre junto, nos dois convênios, mesmo sem estar na tabela do iGUT.
+    ("INAS - GDF", [], {"50000560", "20101090"}, NUTRI),
+    ("INAS - GDF", [], {"20101090"}, []),  # o convênio não aceita o código principal: não chuta, fica para uma pessoa
+    ("INAS - GDF", [("10101012", "CONSULTA EM CONSULTORIO")], {"50000560"}, NUTRI),  # o código da consulta não conta
+    ("INAS - GDF", [("50000470", "SESSAO NUTRICAO")], {"50000560"}, []),  # a equipe lançou o dela: vale o dela (fica como está)
+    ("SAUDE CAIXA", [], {"20101090"}, NUTRI),  # a tabela da Caixa no iGUT não tem o 50000560; as guias autorizadas têm
+    ("SAUDE CAIXA", [("10101012", "CONSULTA EM CONSULTORIO")], set(), NUTRI),
+    ("SAUDE CAIXA", [("50000470", "SESSAO NUTRICAO")], set(NUTRI), []),
 ])
-async def test_codigo_pela_regra_so_se_a_equipe_nao_lancou_e_o_convenio_aceita(linhas, aceitos, esperado) -> None:
-    plan = CAT.plan(appt("Consulta 30 MIN", esp="Nutricionista", conv="INAS - GDF"))
+async def test_codigo_pela_regra_so_se_a_equipe_nao_lancou_e_o_convenio_aceita(convenio, linhas, aceitos, esperado) -> None:
+    plan = CAT.plan(appt("Consulta 30 MIN", esp="Nutricionista", conv=convenio))
     assert plan.decisao == PREPARAR and plan.codigos == []
     await programa.fill_codes(Registros(linhas, aceitos), CAT, {}, ROUTER, plan)
     assert plan.codigos == esperado
+
+
+@pytest.mark.parametrize("convenio", ["INAS - GDF", "SAUDE CAIXA"])
+@pytest.mark.parametrize(("linhas", "aceitos", "esperado"), [
+    ([], {"40901246"}, ["40901246"]),
+    ([("10101012", "CONSULTA EM CONSULTORIO")], {"40901246"}, ["40901246"]),  # o código da consulta não é o do exame
+    ([], set(), []),  # o convênio não aceita: fica para uma pessoa
+    ([("10101012", "CONSULTA EM CONSULTORIO"), ("40901238", "US OBSTETRICA")], {"40901246"}, []),  # a equipe lançou outro: vale o dela
+])
+async def test_exame_junto_da_consulta_tambem_recebe_o_codigo(convenio, linhas, aceitos, esperado) -> None:
+    """Caso real de 05/01/2027: a consulta com "ecografia obstétrica com Doppler" no mesmo horário parava "sem o código do exame"."""
+    slot = {**appt("CONSULTA - 20 MIN", conv=convenio), "tipos_secundarios": ["Ecografia Obstétrica com Doppler"]}
+    planos = {p.guia: p for p in EM_USO.plan_agenda([slot]) if programa.falta_codigo(p)}
+    assert set(planos) == {"exame"}
+    await programa.fill_codes(Registros(linhas, aceitos), CAT, {}, ROUTER, planos["exame"])
+    assert planos["exame"].codigos == esperado
 
 
 @pytest.mark.parametrize(("tipo", "especialidade", "codigos"), [
     ("TRIAGEM", "Ginecologista", ("41401514",)),  # a guia da triagem é conferida pelo código da triagem
     ("Consulta 30 MIN", "Nutricionista", ()),  # sem saber o código, confere só a paciente: nunca o 10101012
 ])
-async def test_guia_da_equipe_e_conferida_pelo_codigo_do_atendimento(tela, drive, settings, monkeypatch, igut, tipo, especialidade, codigos) -> None:
+@NOS_DOIS
+async def test_guia_da_equipe_e_conferida_pelo_codigo_do_atendimento(
+    tela, drive, settings, monkeypatch, igut, tipo, especialidade, codigos, convenio, conector, portal,
+) -> None:
     """Caso real (29/12/2026): guias de triagem da equipe viravam "é de outro procedimento (não tem 10101012)"."""
     drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
     fake = FakeGdf()
     fake.answer = {"status": "NEEDS_PERSON", "guide_number": "555", "denial_reason": "?"}
-    monkeypatch.setattr(maestro, "MaidaGdfConnector", fake)
+    monkeypatch.setattr(maestro, conector, fake)
     monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
-    [plan] = EM_USO.orders(horario(tipo, conv="GDF Saúde", esp=especialidade))
-    browser, _ = await tela("?convenio=GDF SAUDE")
+    monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
+    [plan] = EM_USO.orders(horario(tipo, conv=convenio, esp=especialidade))
+    browser, _ = await tela(f"?convenio={convenio}")
     igut.guides["777"] = {"ConsultaGuiaOperadora": "555", "Consultadataautorizacao": f"{HOJE:%d/%m/%Y}"}
     await programa.authorize(browser, settings, "Asa Norte", [plan])
     [(nome, numero, chamada)] = fake.calls
@@ -2549,8 +2633,8 @@ async def test_carteirinha_da_foto_vai_na_guia_e_so_depois_no_cadastro(tela, dri
 
     monkeypatch.setattr(programa, "_fotos_lidas", {})
     criar = maestro.MedicalOrderCatalog.__init__
-    monkeypatch.setattr(maestro.MedicalOrderCatalog, "__init__", lambda eu, dados: criar(
-        eu, {**dados, "carteirinhas": {**dados.get("carteirinhas", {}), "gravar_no_cadastro": ligada}}))
+    monkeypatch.setattr(maestro.MedicalOrderCatalog, "__init__", lambda eu, dados, **k: criar(
+        eu, {**dados, "carteirinhas": {**dados.get("carteirinhas", {}), "gravar_no_cadastro": ligada}}, **k))
     monkeypatch.setattr(programa, "card_from_files", foto)
     monkeypatch.setattr(programa, "save_card", grava)
     [plan] = EM_USO.orders(horario("Consulta - 20 min", conv="GDF Saúde", esp="Ginecologista"))
@@ -2562,5 +2646,64 @@ async def test_carteirinha_da_foto_vai_na_guia_e_so_depois_no_cadastro(tela, dri
     [(nome, _, chamada)] = fake.calls
     assert (nome, chamada["card_number"]) == ("consulta", "12345678901234")
     assert cadastro == ([("GDF Saúde", "12345678901234")] if gravou else [])
-    assert "lida na foto dos arquivos: final 1234" in capsys.readouterr().out
+    assert "lida nos arquivos da paciente: final 1234" in capsys.readouterr().out
     assert ("Digite o número no cadastro" in result.get("pendencias", "")) is bool(confirmada and not ligada)
+
+
+@pytest.mark.parametrize(("conv", "digitada"), [("GDF Saúde", "0045012345"), ("SAUDE CAIXA", "00450123456")])
+async def test_carteirinha_com_digitos_faltando_nao_vai_para_o_portal(tela, drive, settings, monkeypatch, igut, conv, digitada) -> None:
+    """Digitada pela metade e sem outra nos arquivos: não pede a guia, e uma pessoa confere (orientação do Lucas, 29/12/2026)."""
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    monkeypatch.setenv("PORTAL_AMHP_USER", "clinica")
+
+    async def nunca(*_, **__):
+        raise AssertionError("abriu o portal com a carteirinha incompleta")
+
+    monkeypatch.setattr(GuideOrchestrator, "process_jobs", nunca)
+    monkeypatch.setattr(programa, "_fotos_lidas", {})
+    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv=conv, esp="Ginecologista"))
+    plan.appointment.update(card_number=digitada, agenda_card_number="")
+    igut.slots["777"] = {"Consulta": {"numerocarteiraconvenio": digitada}, "Paciente": {"id": "2", "numerocarteiraconvenio": digitada}}
+    browser, _ = await tela()
+    result = (await programa.authorize(browser, settings, "Asa Norte", [plan]))["777"]
+    assert result["situacao"] == "pessoa" and result["guia"] == "", result
+    assert f"tem {len(digitada)}" in result["mensagem"] and "digite no cadastro" in result["mensagem"], result
+
+
+@pytest.mark.parametrize("conv", ["GDF Saúde", "SAUDE CAIXA"])
+async def test_cadastro_que_o_igut_so_acha_pelo_cpf(tela, settings, igut, conv) -> None:
+    """Dois casos de janeiro/2027 (06/01 no Saúde Caixa e 08/01 no GDF) paravam em "achei 0 cadastros": pelo CPF com pontos, acha."""
+    _, page = await tela()
+    [plan] = EM_USO.orders(horario("Consulta - 20 min", conv=conv, esp="Ginecologista"))
+    igut.only_by_cpf = True
+    assert await IgutRecords(page).patient_id(plan) == "2"
+    plan.appointment["patient"] = {**plan.appointment["patient"], "name": "Outra Pessoa Souza"}  # achou pelo CPF, e o nome não bate: para
+    with pytest.raises(OrderPreparationError, match="diferente do nome na agenda"):
+        await IgutRecords(page).patient_id(plan)
+    plan.appointment["patient"] = {**plan.appointment["patient"], "cpf": "987.654.321-00"}
+    with pytest.raises(OrderPreparationError, match="Não achei no iGUT"):
+        await IgutRecords(page).patient_id(plan)
+
+
+@pytest.mark.parametrize(("motivo", "situacao"), [
+    ("O beneficiário atingiu a quantidade máxima de solicitações do item para o período.", "sem_guia"), ("Beneficiário sem cobertura.", "pessoa")])
+async def test_triagem_ja_negada_pelo_limite_do_periodo_nao_chama_ninguem(motivo, situacao, tela, drive, settings, monkeypatch, igut, tmp_path) -> None:
+    """Caso real (30/12/2026): a coleta já tinha sido negada em novembro. A consulta tem a guia dela e segue; não pede outra."""
+    pedidos: list = []
+
+    class Convenio(FakeGdf):
+        async def authorize_with_order(self, *_, guide_check=None, **__) -> dict:
+            choice = await guide_check.decidir([Guia("13300077", date.today() - timedelta(days=9), NEGADA, frozenset({"41401514"}), False, motivo=motivo)])
+            assert choice.fazer == PESSOA
+            pedidos.append(choice.numero)
+            return {"status": "NEEDS_PERSON", "guide_number": "", "denial_reason": choice.motivo}
+
+    drive.patient(f"PACIENTE TESTE - {CPF}", {"documentos": []})
+    monkeypatch.setattr(maestro, "MaidaGdfConnector", Convenio())
+    monkeypatch.setenv("PORTAL_GDF_SAUDE_USER", "clinica")
+    plan = next(p for p in EM_USO.orders(horario("Consulta - 20 min", conv="GDF Saúde", esp="Ginecologista", tipos_secundarios=["Triagem"])) if p.guia == "triagem")
+    igut.slots["777"] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": {"id": "2", "numerocarteiraconvenio": "", "datavalidade": ""}}
+    browser, _ = await tela("?convenio=GDF SAUDE")
+    assert await programa.run_list(browser, settings, "Asa Norte", [plan]) == []
+    result = (await programa.authorize(browser, settings, "Asa Norte", [plan]))[plan.chave]
+    assert (result["situacao"], pedidos) == (situacao, ["13300077"]), result

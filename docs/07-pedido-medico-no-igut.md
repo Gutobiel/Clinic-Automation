@@ -33,7 +33,7 @@ O médico confere a lista inteira uma vez, e o programa faz o resto. **Só foi t
 
 **De onde vem a pergunta da coleta.** A recepção marca só "Consulta", e a equipe acrescenta a triagem e a coleta antes de autorizar. Em 233 consultas autorizadas (15/12/2026 a 07/01/2027), 89 tinham triagem, 48 coleta, 27 as duas e 123 nenhuma das duas. A coleta entrou em 37 das 59 pacientes novas ou sem consulta há mais de 6 meses, e em 11 das 75 que tinham vindo há menos tempo (sem contar os dois profissionais que não fizeram nenhuma no período). Por isso o programa pergunta só das primeiras e nunca decide sozinho.
 
-- **A aprovação vale só naquele dia** e só para o que estava na lista. Se mudar a paciente, o convênio, o exame ou o CID, precisa aprovar de novo.
+- **A aprovação vale 30 dias** e só para o que estava na lista. Se mudar a paciente, o convênio, o exame ou o CID, precisa aprovar de novo.
 - **Param só aquele pedido:** qualquer motivo de "Quando o programa para", CID que precisou ser digitado, modelo com espaço em branco, ou pedido parecido já feito, mas com dúvida.
 - **Param a lista inteira:** o login caiu, o iGUT salvou sem assinatura digital, não confirmou que salvou, ou o PDF que acabou de ser salvo não bate com o aprovado.
 - **Não finaliza** um atendimento que já estava aberto antes do programa, nem quando aparece uma pergunta que ele não conhece. O pedido fica salvo e alguém finaliza.
@@ -64,13 +64,19 @@ Uma regra só vale quando explica **todas** as palavras do agendamento. Palavra 
 | Mamografia | Exames > Ginecologia > Mamografia digital bilateral | Z01.4 |
 | Holter, doppler das carótidas | Exames > Cardiologia | I10 |
 | Triagem ou oximetria | Exames > Ecografia, sem subgrupo: Triagem e Oximetria | R06.0 |
-| Consulta de ginecologia ou obstetrícia, inclusive "em consultório" | Um pedido de triagem e outro da coleta, só quando a agenda diz (ver abaixo). Se a consulta trouxer um exame, mais um | o de cada pedido |
+| Consulta de ginecologia ou obstetrícia, inclusive "em consultório" | Um pedido de triagem e, com ginecologista, outro da coleta (ver abaixo). Se a consulta trouxer um exame, mais um | o de cada pedido |
 | Nutrição | Relatório > Pedido nutri | E63.9 |
 | Fonoaudiologia | Relatório > SESSÃO FONO | P92.5 e N64.0 |
 | Fisioterapia | Relatório > Relatório Clínico Fisioterapeutico | N80.0 ou R10.2 |
 | Psicologia | Relatório > Encaminho paciente para acompanhamento com psicólogo | F41 |
 
-- **Triagem e coleta automáticas: desligadas desde 24/12/2026**, até a equipe dizer em quais consultas elas entram. Se a agenda diz só "Consulta", o programa não faz pedido nem guia de triagem ou de coleta. Quando a equipe acrescenta uma guia, ela chega ao programa como outro horário da mesma paciente, e o pedido sai dali. Conferido no iGUT em 24/12/2026, só lendo: das 22 triagens acrescentadas nos próximos dias, o programa reconheceu todas; das 9 coletas, nenhuma, porque a equipe usa "Procedimento - Ambulatório", "Rotina Preventivo" e "Rotina Ginecológica", e esses nomes não dizem que é coleta. Antes de religar, o programa precisa ver se a equipe já acrescentou a coleta, para não fazer duas. Para religar: `"acrescentar": true`, em `tenants/nova-gesta/medical_orders.json`. O item seguinte e a pergunta da coleta só valem com isso ligado.
+- **Triagem e coleta entram sozinhas no GDF e no Saúde Caixa** (regra da clínica, 30/12/2026). A recepção marca só "Consulta"; o sistema acrescenta o que a equipe de autorização acrescentava:
+  - ginecologista: triagem e coleta;
+  - obstetra ou pré-natal: só triagem (nas guias de 2026: 95 de 103 consultas no GDF e 32 de 37 no Saúde Caixa);
+  - **não acrescenta** se a equipe já marcou a triagem ou a coleta naquele dia, inclusive como "Procedimento - Ambulatório"; se é retorno; se a **equipe** já autorizou a consulta. Quando foi este sistema que pediu a guia da consulta, ele acrescenta a triagem e a coleta que faltam;
+  - **não acrescenta a coleta** de gestante, de menor de 18 anos nem de quem já fez duas em 365 dias (o convênio nega a terceira);
+  - se o histórico da paciente não abriu, não acrescenta e avisa.
+  - Desligar: `consulta.acrescenta_na_lista`, em `tenants/nova-gesta/medical_orders.json`. Nos outros convênios, continua valendo só o que está na agenda.
 - **Triagem na consulta:** não é pedida em Postal, Amil, Fascal, Bombeiros (CBMDF), Plenum, TST, BRB, PMDF e TRT, porque a equipe não pede nesses convênios (1.510 consultas, de 01/10 a 23/12/2026). Se a agenda escrever Triagem ou Oximetria, o pedido é feito.
 - **MAPA:** não existe na lista de exames do iGUT, por isso vira CONFERIR. O médico o pede por escrito, na aba Relatório.
 - **Sessões:** o número é lido no texto do relatório (fisioterapia 4, psicologia 10). Os modelos de nutrição e fono não dizem um número.
@@ -103,7 +109,8 @@ Nos arquivos há RG, OAB, guia e carteirinha de outras pessoas ou convênios. O 
 
 Duas carteirinhas do mesmo convênio com números diferentes: uma pessoa escolhe. Só entra no **cadastro** o número com que o portal achou a
 paciente e autorizou a guia; número que alguém digitou nunca é trocado. O cadastro é relido depois, para garantir que só a carteirinha mudou.
-**A gravação está desligada** (`gravar_no_cadastro`) até ser testada no cadastro de teste do iGUT; por enquanto, o painel avisa para digitar.
+A gravação está ligada (`gravar_no_cadastro`). Testada em 30/12/2026 no iGUT real, só no cadastro de teste: GDF com 9 e com 14 dígitos e Saúde Caixa
+com 16. Gravou só a carteirinha, não trocou número que já existia e recusou convênio diferente do cadastro.
 
 Medido em 29/12/2026 com 33 pacientes que tinham foto e número digitado: 26 iguais, 7 para uma pessoa, **nenhum errado**. PDF ainda não é lido.
 Convênio novo: acrescente a carteirinha dele em `carteirinhas`, no catálogo, e meça antes de usar.
@@ -269,9 +276,9 @@ O registro local `data/pedidos_assinados.json` guarda os dados do pedido só at�
 
 **Perguntas para a clínica:**
 
-1. Como a equipe sabe, antes de autorizar, que a consulta vai ter coleta de preventivo? A agenda diz só "Consulta". A pergunta ao médico, na lista do dia, está pronta, mas desligada até a resposta.
+1. (Respondida em 30/12/2026: ginecologista leva triagem e coleta; obstetra, só triagem.)
 2. Em MPU, PF, Câmara, Proasa, E-Vida, BACEN, TRF e Serpro, só parte das consultas tem triagem. O que decide? Enquanto não houver resposta, o sistema não acrescenta triagem em nenhuma.
-3. DIU e colposcopia não estão no documento e aparecem na agenda. Quem faz o pedido, e qual é?
+3. (Colposcopia respondida pelo histórico: relatório COLPO/VULVO/ANUS, CID Z01.4.) DIU: o médico escreve o relatório, e a guia leva também o código do dispositivo, que o sistema ainda não pede.
 4. O MAPA é pedido por escrito. O documento diz CID I10, mas um pedido já feito traz I49. Qual vale? Enquanto não houver resposta, continua CONFERIR; o Holter não serve no lugar, porque mede outra coisa.
 5. "COMBO" sem a palavra carótidas são mesmo os cinco exames sem as carótidas?
 6. Obstétrica com doppler junto com transvaginal, no mesmo horário: quais exames marcar? Em dois pedidos já feitos, foi um pedido só, com CID Z34, mas os exames eram os da morfológica do I trimestre. Como a agenda não diz isso, continua CONFERIR. Obstétrica simples com transvaginal não tem dúvida: um pedido só, Z34.

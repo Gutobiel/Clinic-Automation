@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from core.domain.medical_order_catalog import order_file_owner
+from core.domain.order_validity import pedido_vale
 from core.domain.models import AntiGlosaIssue, AntiGlosaResult, GuideJob, PortalRoute
 
 
@@ -71,8 +72,11 @@ class AntiGlosaAuditor:
         medical_order_files: list[dict[str, Any]] | None = None,
         reference_date: date | None = None,
         guide_exists: bool = False,
+        order_days: int | None = None,
     ) -> AntiGlosaResult:
+        """`order_days`: quantos dias o pedido médico vale neste convênio (sem isso, o limite geral)."""
         dossier = dossier or {}
+        limit = order_days or self.max_medical_order_age_days
         ref_date = reference_date or _parse_date(job.appointment_date) or date.today()
         issues: list[AntiGlosaIssue] = []
 
@@ -144,7 +148,8 @@ class AntiGlosaAuditor:
         # O pedido feito para esta guia vem primeiro; depois, o mais recente enviado pelo CRM.
         # O pedido de outra guia nunca serve. Na triagem e na coleta de uma consulta, o do CRM
         # também não: o que a paciente manda é de outro exame.
-        own = [f for f in order_files if order_file_owner(_file_name(f)) == job.igut_appointment_id]
+        # Se foi preciso fazer outro (o primeiro venceu), vale o mais novo: o nome começa com a data.
+        own = sorted((f for f in order_files if order_file_owner(_file_name(f)) == job.igut_appointment_id), key=_file_name, reverse=True)
         only_own = (job.metadata or {}).get("guia") in ("triagem", "coleta")
         received = [] if only_own else [f for f in order_files if not order_file_owner(_file_name(f))]
         chosen = (own or received or [{}])[0]
@@ -205,15 +210,16 @@ class AntiGlosaAuditor:
                 )
                 order_date = _parse_date(raw_order_date)
                 if order_date:
-                    age_days = (ref_date - order_date).days
-                    if age_days > self.max_medical_order_age_days:
+                    asked_on = min(date.today(), ref_date)  # o pedido tem de valer no dia em que a guia é pedida
+                    if not pedido_vale(order_date, asked_on, ref_date, limit):
+                        end = order_date + timedelta(days=limit)
                         issues.append(
                             AntiGlosaIssue(
                                 code="EXPIRED_MEDICAL_ORDER",
                                 severity="BLOCKER",
                                 message=(
-                                    f"Pedido médico vencido ({age_days} dias desde {order_date.strftime('%d/%m/%Y')}; "
-                                    f"limite {self.max_medical_order_age_days} dias)."
+                                    f"Pedido médico vencido: é de {order_date.strftime('%d/%m/%Y')} e vale {limit} dias neste convênio, "
+                                    f"até {end.strftime('%d/%m/%Y')}. O sistema faz um novo, com a aprovação do médico."
                                 ),
                             )
                         )

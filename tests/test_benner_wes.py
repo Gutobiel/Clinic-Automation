@@ -1,6 +1,8 @@
 """Testes unitários do conector Benner WES (sem abrir navegador)."""
 from __future__ import annotations
 
+import pytest
+
 from core.connectors.benner_wes import (
     format_appointment,
     parse_authorization_result,
@@ -155,7 +157,7 @@ def _sem_portal(guias: list[dict], codigos: dict[str, set[str]] | None = None) -
     async def lista(nome: str) -> list[dict]:
         return guias
 
-    async def eventos(autorizacao: str) -> set[str]:
+    async def eventos(autorizacao: str, href: str = "") -> set[str]:
         return (codigos or {}).get(autorizacao, {"10101012"})
 
     b.guide_codes = eventos  # type: ignore[method-assign]
@@ -171,6 +173,46 @@ def _sem_portal(guias: list[dict], codigos: dict[str, set[str]] | None = None) -
     b._open_new_guide = abre  # type: ignore[method-assign]
     b.abertas = abertas  # type: ignore[attr-defined]
     return b
+
+
+def _abre_guia(guias: list[dict], codigos: dict[str, set[str]] | None = None, situacao: str = "Fechada", evento: str = "Autorizado"):
+    b = _sem_portal(guias, codigos)
+    b.links = []  # type: ignore[attr-defined]
+
+    async def abre(autorizacao: str, href: str = "") -> None:
+        b.links.append((autorizacao, href))
+
+    async def corpo() -> str:
+        return f"Autorização\n{b.links[-1][0]}\nSituação\n{situacao}\nEventos Solicitados\nExame 1 {evento}\n"
+
+    b.open_guide, b._body_text = abre, corpo  # type: ignore[method-assign]
+    return b
+
+
+DA_PACIENTE = [{"authorization": "95000001", "guide_number": "700001", "date": "01/12/2026 10:00:00", "href": "/guia/1"}]
+
+
+@pytest.mark.parametrize("numero", ["95000001", "700001", "0700001"])  # a equipe digita a autorização ou o número da guia
+def test_guia_da_equipe_e_achada_na_lista_da_paciente(numero: str) -> None:
+    b = _abre_guia(DA_PACIENTE, {"95000001": {"41401514"}})
+    r = _asyncio.run(b.fetch_guide(numero, patient_name="PACIENTE TESTE", codes=("41401514",)))
+    assert r["status"] == "AUTHORIZED" and b.links == [("95000001", "/guia/1")], r
+
+
+@pytest.mark.parametrize(("numero", "codigos", "motivo"), [
+    ("95999999", ("41401514",), "não está na lista de guias desta paciente"),
+    ("95000001", ("40901297",), "é de outro procedimento (não tem 40901297)"),
+])
+def test_guia_da_equipe_de_outra_paciente_ou_exame_vai_para_uma_pessoa(numero: str, codigos: tuple, motivo: str) -> None:
+    b = _abre_guia(DA_PACIENTE, {"95000001": {"41401514"}})
+    r = _asyncio.run(b.fetch_guide(numero, patient_name="PACIENTE TESTE", codes=codigos))
+    assert r["status"] == "NEEDS_PERSON" and motivo in r["denial_reason"] and b.links == [] and b.abertas == [], r
+
+
+def test_guia_cancelada_nao_fica_em_analise_para_sempre() -> None:
+    b = _abre_guia(DA_PACIENTE, situacao="Cancelada", evento="-")
+    r = _asyncio.run(b.fetch_guide("95000001"))
+    assert r["status"] == "NEEDS_PERSON" and "está cancelada no Saúde Caixa" in r["denial_reason"], r
 
 
 def _dia(dias_atras: int) -> str:
@@ -271,7 +313,7 @@ def test_consulta_com_guia_recente_de_outra_consulta_tambem_para() -> None:
 def test_guia_recente_que_nao_abre_impede() -> None:
     b = _sem_portal([{"authorization": "7", "date": _dia(4)}])
 
-    async def quebra(autorizacao: str) -> set[str]:
+    async def quebra(autorizacao: str, href: str = "") -> set[str]:
         raise RuntimeError("portal fora")
 
     b.guide_codes = quebra  # type: ignore[method-assign]
@@ -323,3 +365,194 @@ def test_psicologia_sem_guia_do_mes_pede_com_as_sessoes(tmp_path) -> None:
                                               order_date=_dt.now().date().isoformat(), cid="F41", package_month=mes, sessions=4,
                                               session_code="50000470"))
     assert b.abertas == ["nova"] and any(f"Pacote de {mes[5:]}/{mes[:4]}: 4 sessões" in p for p in r["steps"])
+
+
+# ---------------------------------------------------------------- abrir a guia pelo link da lista
+
+LISTA_DO_PORTAL = """<table>
+<tr><td><a href="/Guia/1?k=a"><i></i></a></td><td>90000001</td><td>90000001</td><td>10/12/2026 09:00</td><td>ANA FICTICIA</td></tr>
+<tr><td></td><td>90000002</td><td>90000002</td><td>11/12/2026 09:00</td><td>ANA FICTICIA</td></tr></table>"""
+
+
+async def _nada(*_, **__) -> None:
+    return None
+
+
+async def test_a_lista_de_guias_traz_o_link_de_cada_uma(monkeypatch) -> None:
+    from playwright.async_api import async_playwright
+
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    for nome in ("_goto_guia_list", "_search_guia_list", "_wait"):
+        monkeypatch.setattr(b, nome, _nada)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        b._benner = await browser.new_page()
+        await b._benner.set_content(LISTA_DO_PORTAL)
+        guias = await b.find_guides_by_patient("ANA FICTICIA")
+        await browser.close()
+    assert [(g["authorization"], g["href"]) for g in guias] == [("90000001", "/Guia/1?k=a"), ("90000002", "")]
+
+
+@pytest.mark.parametrize(("no_igut", "no_portal"), [
+    ("ANA LÚCIA FICTÍCIA CONCEIÇÃO", "ANA LUCIA FICTICIA CONCEICAO"), ("Ana Lucia  Ficticia", "ANA LUCIA FICTICIA"), ("ANA LUCIA FICTICIA", "ANA LÚCIA FICTÍCIA"),
+])
+async def test_nome_com_acento_acha_as_guias_da_paciente(monkeypatch, no_igut: str, no_portal: str) -> None:
+    """Caso real (29/12/2026, 18/01 às 10:00): o iGUT tem o nome com acento, e o portal sem. O sistema dizia "portal lento"."""
+    from playwright.async_api import async_playwright
+
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    buscas: list[str] = []
+
+    async def busca(term: str) -> None:
+        buscas.append(term)
+
+    for nome in ("_goto_guia_list", "_wait"):
+        monkeypatch.setattr(b, nome, _nada)
+    monkeypatch.setattr(b, "_search_guia_list", busca)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        b._benner = await browser.new_page()
+        await b._benner.set_content(LISTA_DO_PORTAL.replace("ANA FICTICIA", no_portal))
+        assert [g["authorization"] for g in await b.find_guides_by_patient(no_igut)] == ["90000001", "90000002"]
+        assert buscas == [no_igut]
+        # A busca com acento não trouxe nada: tenta sem acento antes de dizer que não há guia.
+        await b._benner.set_content("<table><tr><td>Nenhum registro foi encontrado.</td></tr></table>")
+        buscas.clear()
+        assert await b.find_guides_by_patient("ANA LÚCIA FICTÍCIA") == [] and buscas == ["ANA LÚCIA FICTÍCIA", "ANA LUCIA FICTICIA"]
+        buscas.clear()
+        assert await b.find_guides_by_patient("ANA FICTICIA") == [] and buscas == ["ANA FICTICIA"]
+        # Outra pessoa na lista continua não valendo.
+        await b._benner.set_content(LISTA_DO_PORTAL)
+        assert await b._list_ready("ANA LÚCIA FICTÍCIA", seconds=3) is False
+        await browser.close()
+
+
+@pytest.mark.parametrize(("href", "paginas", "pela_lista"), [
+    ("/Guia/1?k=a", {"/Guia/1?k=a": "Autorização 90000001 Situação Aberta"}, False),
+    ("/Guia/1?k=a", {"/Guia/1?k=a": "Autorização 90000099"}, True),  # abriu a guia de outra pessoa: não lê, procura na lista
+    ("/Guia/1?k=a", {}, True),  # o link não abriu
+    ("", {}, True),
+    ("#", {}, True),
+])
+async def test_abre_pelo_link_so_se_a_pagina_for_a_da_guia(monkeypatch, href: str, paginas: dict, pela_lista: bool) -> None:
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    passos: list[str] = []
+
+    class Pagina:
+        texto = ""
+
+        async def goto(self, url: str, **_) -> None:
+            caminho = next((p for p in [*paginas, "/pela-lista"] if url.endswith(p)), "")
+            if not caminho:
+                raise TimeoutError
+            self.texto = paginas.get(caminho, "Autorização 90000001")
+
+        async def evaluate(self, *_) -> str:
+            return "/pela-lista"
+
+    async def corpo() -> str:
+        return b._benner.texto
+
+    async def lista() -> None:
+        passos.append("lista")
+
+    b._benner = Pagina()
+    monkeypatch.setattr(b, "_wait", _nada)
+    monkeypatch.setattr(b, "_body_text", corpo)
+    monkeypatch.setattr(b, "_goto_guia_list", lista)
+    monkeypatch.setattr(b, "_search_guia_list", _nada)
+    await b.open_guide("90000001", href)
+    assert (passos == ["lista"]) is pela_lista and "90000001" in b._benner.texto
+
+def test_caixa_le_o_codigo_de_pacote_que_vem_sem_pontos() -> None:
+    """A guia de fisioterapia antiga mostra 'Evento 86010379 - PACOTE ...', sem pontos. O número da guia, também de 8 dígitos, não é código."""
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    corpos = {
+        "91000001": "Autorização 91000001 Situação da Autorização Autorizada EVENTOS SOLICITADOS 1 Evento 86010379 - PACOTE SESSÃO FISIOTERAPIA Quantidade 10",
+        "95000002": "Autorização 95000002 EVENTOS SOLICITADOS 1 Evento 5.00.00.233 - SESSÃO Quantidade 4 2 Evento 1.01.01.012 - CONSULTA Quantidade 1",
+    }
+    agora: list[str] = []
+
+    async def abre(numero: str, href: str = "") -> None:
+        agora[:] = [numero]
+
+    async def corpo() -> str:
+        return corpos[agora[0]]
+
+    class SemAba:  # a página de mentira não tem a aba Resumo para clicar
+        first = property(lambda self: self)
+
+        def get_by_role(self, *_: object, **__: object) -> "SemAba":
+            return self
+
+        async def count(self) -> int:
+            return 0
+
+    async def nada(_s: float) -> None: ...
+
+    b.open_guide, b._body_text, b._wait, b._benner = abre, corpo, nada, SemAba()  # type: ignore[assignment,method-assign]
+    assert _asyncio.run(b.guide_codes("91000001")) == {"86010379"}
+    assert _asyncio.run(b.guide_codes("95000002")) == {"50000233", "10101012"}
+
+# A aba Resumo, com o texto das telas reais de 29/12/2026 e números inventados.
+PRINCIPAL = "Autorização\n{n}\nSituação\nAberta\nSituação da validação da autorização\nAberta\nData de validade\n28/04/2027\nTipo Atendimento\nExames\n"
+EVENTO = ("EVENTOS SOLICITADOS\n1\nEvento\t4.09.01.300 - US - Transvaginal\nQuantidade\t1\nSituação\t{sol}\nEVENTOS GERADOS\n1\n"
+          "Evento\t4.09.01.300 - US - Transvaginal\nSituação\t{ger}\nNEGAÇÕES\n1\nEVENTO ULTRAPASSOU A QUANTIDADE PARA O PRAZO INTERVALAR\nSituação\t{neg}\n")
+RESUMO_AUTORIZADA = "Autorização\t{n}\nSituação da Autorização\tAutorizada\n" + EVENTO.format(sol="Autorizado", ger="Autorizado", neg="Revertida")
+RESUMO_DOCUMENTOS = (
+    "Autorização\t{n}\nSituação da Autorização\tAguardando documentação do prestador\n"
+    + EVENTO.format(sol="Aguardando documentação do prestador", ger="Negado", neg="Pendente")
+    + "ANOTAÇÕES ADMINISTRATIVAS\n1\nAnotação\tAguardando documentação do prestador\nData\t28/12/2026 17:04\nUsuário\tp000001\nTexto\tInformamos que sua "
+      "solicitação possui pendência documental.\nDOCUMENTOS NECESSÁRIOS:\n- Pedido médico com indicação clínica e CID.\nFUNDAMENTAÇÃO\nPrazo: 2 dias úteis para envio.\n")
+RESUMO_ANALISE = "Autorização\t{n}\nSituação da Autorização\tEm análise\n" + EVENTO.format(sol="Em análise", ger="Negado", neg="Pendente")
+
+
+def _guia_aberta(resumo: str):
+    """A tela principal diz só "Aberta"; a resposta do convênio está na aba Resumo."""
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    b.tela = ""  # type: ignore[attr-defined]
+
+    async def principal(numero: str, href: str = "") -> None:
+        b.tela = PRINCIPAL.format(n=numero)
+
+    async def aba(numero: str, href: str = "") -> set[str]:
+        b.tela = resumo.replace("{n}", numero)
+        return {"40901300"}
+
+    async def corpo() -> str:
+        return b.tela
+
+    async def pdf(numero: str, destino) -> str:
+        assert b.tela.startswith("Autorização\n"), "o Imprimir é da tela principal"
+        return str(destino)
+
+    async def foto(_nome: str) -> str:
+        return "foto.png"
+
+    b.open_guide, b.guide_codes, b._body_text, b._download_print, b._screenshot = principal, aba, corpo, pdf, foto  # type: ignore[method-assign]
+    return b
+
+
+def test_exame_autorizado_pela_auditoria_nao_fica_em_analise_para_sempre(tmp_path) -> None:
+    r = _asyncio.run(_guia_aberta(RESUMO_AUTORIZADA).fetch_guide("95000001", tmp_path / "guia.pdf"))
+    assert (r["status"], r["guide_number"], r["validity_date"]) == ("AUTHORIZED", "95000001", "28/04/2027") and r["pdf_path"].endswith("guia.pdf"), r
+
+
+def test_convenio_pediu_documentos_uma_pessoa_recebe_o_que_falta_e_o_prazo(tmp_path) -> None:
+    r = _asyncio.run(_guia_aberta(RESUMO_DOCUMENTOS).fetch_guide("95000001", tmp_path / "guia.pdf"))
+    assert r["status"] == "NEEDS_PERSON" and "pdf_path" not in r, r
+    for parte in ("28/12/2026 às 17:04", "prazo: 2 dias úteis", "Pedido médico com indicação clínica e CID", "o sistema não pede outra"):
+        assert parte in r["denial_reason"], r["denial_reason"]
+
+
+def test_exame_em_analise_nao_vira_negado() -> None:
+    r = _asyncio.run(_guia_aberta(RESUMO_ANALISE).fetch_guide("95000001"))
+    assert r["status"] == "IN_ANALYSIS" and r["denial_reason"] == "", r
+
+
+@pytest.mark.parametrize(("resumo", "situacao"), [
+    (RESUMO_AUTORIZADA, "autorizada"), (RESUMO_DOCUMENTOS, "esperando documentos da clínica"), (RESUMO_ANALISE, "em análise"),
+])
+def test_situacao_da_guia_pela_aba_resumo(resumo: str, situacao: str) -> None:
+    from core.connectors.benner_wes import benner_situation
+    assert benner_situation(parse_authorization_result(resumo.replace("{n}", "95000001"))) == situacao

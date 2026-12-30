@@ -48,7 +48,7 @@ function lista(pai, titulo, opcoes, busca, aoEscolher) {
  let atual = [], mexeu = false;
  menu.onmousemove = () => { if (Q.redesenha && !mexeu) { mexeu = true; abre([...atual].reverse()); } };  // a lista muda de ordem no meio do clique
  const abre = achou => { atual = achou; menu.innerHTML = ''; achou.forEach((o, k) => { const x = document.createElement('div'); x.id = `react-select-${n}-option-${k}`; x.textContent = o;
-   x.onclick = () => { vez++; v.textContent = o; i.value = ''; menu.innerHTML = ''; aoEscolher && aoEscolher(o); }; menu.append(x); }); };
+   x.onclick = () => { vez++; setTimeout(() => v.textContent = o, Q.campolento || 0); i.value = ''; menu.innerHTML = ''; aoEscolher && aoEscolher(o); }; menu.append(x); }); };
  i.onclick = () => abre(opcoes); i.onkeydown = e => { if (e.key === 'Escape') menu.innerHTML = ''; };
  i.oninput = () => { const eu = ++vez; if (busca) setTimeout(() => eu === vez && abre(opcoes.filter(o => N(o).includes(N(i.value)))), 150); else abre(opcoes.filter(o => N(o).includes(N(i.value)))); };
  return {limpa: () => v.textContent = '', valor: () => v.textContent, titulo};

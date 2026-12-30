@@ -39,7 +39,7 @@ def agenda() -> list:
     plans = []
     for n, (nome, tipo, _) in enumerate(PESSOAS):
         slot = {**appt(tipo, conv="POSTAL SAUDE (ECT)" if nome == "HELO FICTICIA" else "INAS - GDF", aid=str(7000 + n)), "date": AMANHA, "time": f"08:{n:02d}"}
-        slot["patient"] = {"id": str(n), "name": nome, "cpf": cpf(n), "phone": ""}
+        slot["patient"] = {"id": str(n), "name": nome, "cpf": cpf(n), "phone": "61900000006" if nome == "GABI FICTICIA" else ""}
         plans += EM_USO.orders(slot)
     return plans
 
@@ -51,6 +51,12 @@ class AutomacaoFalsa:
         self.segurar = threading.Event()  # set = deixa passar
         self.segurar.set()
         self.entrou = threading.Event()
+
+    async def abrir_portais(self) -> None:
+        self.portais = "abertos"
+
+    async def fechar_portais(self) -> None:
+        self.portais = "fechados"
 
     async def lista(self, dia: str) -> list:
         return agenda()
@@ -67,6 +73,9 @@ class AutomacaoFalsa:
 
     async def igut(self) -> dict:
         return {"aberto": True, "logado": True, "mensagem": "iGUT pronto."}
+
+    async def igut_pronto(self) -> str:
+        return ""
 
     async def abrir_igut(self) -> None:
         return None
@@ -194,6 +203,23 @@ def test_lista_tirar_devolver_e_indicadores_reais(painel) -> None:
     assert (dados["indicadores"]["autorizadas"], dados["indicadores"]["ja_tinham_guia"]) == (1, 1)
 
 
+def test_o_que_vai_para_uma_pessoa_traz_nome_dia_hora_e_telefone(painel) -> None:
+    """Quem resolve precisa ligar para a paciente sem procurar no prontuário. O CPF continua fora da tela."""
+    cliente, _, _ = painel
+    entrar(cliente, "medico")
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/aprovar", json={"dia": AMANHA})
+    cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA})
+    dados = esperar(cliente, lambda d: d["estado"] == "parada")
+    gabi = next(p for p in dados["problemas"] if p["paciente"] == "GABI FICTICIA")
+    assert (gabi["dia"], gabi["horario"], gabi["telefone"], gabi["tipo"]) == (AMANHA, "08:06", "61900000006", "Exame qualquer")
+    assert next(i for i in dados["itens"] if i["paciente"] == "GABI FICTICIA")["telefone"] == "61900000006"
+    dora = next(p for p in dados["problemas"] if p["paciente"] == "DORA FICTICIA")
+    assert dora["telefone"] == ""  # sem telefone no cadastro: a tela diz isso
+    assert not any("cpf" in p or "plano_json" in p for p in dados["problemas"] + dados["itens"])
+
+
 def test_execucao_completa_com_resultados_problemas_e_historico(painel) -> None:
     cliente, falsa, orch = painel
     entrar(cliente, "medico")
@@ -226,10 +252,10 @@ def test_execucao_completa_com_resultados_problemas_e_historico(painel) -> None:
     assert resolvido["resolvido_por"] == "DR. FICTICIO" and resolvido["nota"] == "liguei para o convênio" and resolvido["resolvido_em"]
     assert situacao(cliente)["indicadores"]["problemas"] == 3
     assert cliente.post(f"/painel/api/problemas/{problema['id']}/resolver", json={}).status_code == 409
-    # Iniciar de novo não refaz nada: tudo já foi feito.
+    # Iniciar de novo não refaz nada: tudo já foi feito. Só a guia em análise é vista outra vez no portal, sem pedir outra.
     assert cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA}).status_code == 200
     esperar(cliente, lambda d: d["estado"] == "parada")
-    assert len(falsa.feitos) == 6
+    assert falsa.feitos[6:] == [por_nome["CARLA FICTICIA"]["chave"]]
 
 
 def test_pausar_retomar_e_parar_entre_pacientes_sem_duplicar(painel) -> None:
@@ -339,16 +365,16 @@ def test_perguntas_para_a_equipe(painel) -> None:
     entrar(cliente)
     d = cliente.get("/painel/api/perguntas").json()
     ids = [p["id"] for p in d["perguntas"]]
-    assert "nutricao-bioimpedancia" in ids and "retorno" in ids and ids[-1] == "outro"
+    assert "nutricao-bioimpedancia" in ids and "teleatendimento" in ids and ids[-1] == "outro"
     assert d["abertas"] == len(ids) - 1
     assert all(p["pergunta"] and p["por_que"] and p["tema"] for p in d["perguntas"])
-    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "retorno", "texto": "   "}).status_code == 400
+    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "teleatendimento", "texto": "   "}).status_code == 400
     assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "nao-existe", "texto": "x"}).status_code == 404
-    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "retorno", "texto": "Não precisa  de guia."}).status_code == 200
+    assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "teleatendimento", "texto": "Não precisa  de guia."}).status_code == 200
     assert cliente.post("/painel/api/perguntas/responder", json={"pergunta": "outro", "texto": "Cuidado com o PROASA."}).status_code == 200
     d = cliente.get("/painel/api/perguntas").json()
-    retorno = next(p for p in d["perguntas"] if p["id"] == "retorno")
-    assert [(r["texto"], r["por"]) for r in retorno["respostas"]] == [("Não precisa de guia.", "Ana da Recepção")]
+    respondida = next(p for p in d["perguntas"] if p["id"] == "teleatendimento")
+    assert [(r["texto"], r["por"]) for r in respondida["respostas"]] == [("Não precisa de guia.", "Ana da Recepção")]
     assert d["abertas"] == len(ids) - 2  # "outro" não conta como pergunta aberta
 
 
@@ -569,7 +595,8 @@ def test_tirar_um_atendimento_nao_muda_o_dia_da_execucao(painel) -> None:
     ("PRECISA DE ALGUÉM: A guia 13200001 do GDF é de outro procedimento (não tem 10101012). Confira; o programa não pede outra.", "13200001", True),
     ("PRECISA DE ALGUÉM: Auditoria Anti-Glosa bloqueou a guia:\n- [MISSING_CARD_NUMBER] Número da carteirinha", "", True),
     ("PRECISA DE ALGUÉM: MaidaLookupError: Nenhuma opção no campo 'Código CBO'", "", True),
-    ("PRECISA DE ALGUÉM: O GDF já tem guia de consulta desta paciente pedida nos últimos 10 dias (nº 13200002).", "", False),
+    ("PRECISA DE ALGUÉM: O GDF já tem guia de consulta desta paciente pedida nos últimos 10 dias (nº 13200002).", "", True),  # agora o sistema vê de qual atendimento é a guia
+    ("PRECISA DE ALGUÉM: A solicitação chegou a ser enviada ao GDF, mas o site caiu. Confira no portal; o programa não envia de novo.", "", False),
     ("PRECISA DE ALGUÉM: A guia 13200003 do GDF é de outro procedimento (não tem 41401514). Confira.", "13200003", False),
 ])
 def test_o_que_parou_por_defeito_do_programa_volta_ao_carregar(tmp_path, mensagem, guia, volta) -> None:

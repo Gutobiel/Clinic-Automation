@@ -17,7 +17,7 @@ _PACIENTE = """async id => {
     try { return (await answer.json()).Paciente || null; } catch { return null; }
 }"""
 # O que a tela mostra, comparado com o cadastro: campos "<nome>EditProntuario".
-_TELA = """dados => {
+_TELA = """([dados, ocupado]) => {
     const campo = id => document.getElementById(id + 'EditProntuario');
     const so = v => String(v ?? '').normalize('NFD').replace(/[^a-z0-9]/gi, '').toUpperCase();
     const convenio = campo('convenio');
@@ -25,7 +25,7 @@ _TELA = """dados => {
         const e = campo(k);
         return e && ['INPUT', 'TEXTAREA'].includes(e.tagName) && !['checkbox', 'radio', 'file'].includes(e.type) && so(dados[k]) && so(e.value) !== so(dados[k]);
     });
-    return {id: (campo('id') || {}).value || '', diferentes, livre: !window.jQuery || window.jQuery.active === 0,
+    return {id: (campo('id') || {}).value || '', diferentes, aberta: !!(campo('carteira') || {}).offsetParent, livre: !window.jQuery || window.jQuery.active <= ocupado,
             convenio: convenio && convenio.selectedOptions[0] ? convenio.selectedOptions[0].text.trim() : ''};
 }"""
 _VOLATEIS = {"modified", "modificado", "updated", "atualizado", "datamodificacao"}
@@ -45,17 +45,19 @@ async def save_card(page: Any, patient_id: str, insurance: str, number: str) -> 
         same = _digits(before["numerocarteiraconvenio"]) == number
         return same, "O cadastro já tem esta carteirinha." if same else not_saved + "o cadastro tem outro número. Confira qual vale."
 
+    # No iGUT real o contador do jQuery nunca volta a zero (parado em 4 ou 5 com a tela quieta, 30/12/2026): vale o de antes de abrir a tela.
+    busy = await page.evaluate("() => window.jQuery ? window.jQuery.active : 0")
     cookie = await page.evaluate("() => (document.cookie.match(/(?:^|; )paciente_id=([^;]*)/) || [])[1] ?? null")
     try:
         await page.evaluate(
-            "id => { const e = document.getElementById('idEditProntuario'); if (e) e.value = ''; $('#myModalEditProntuario').modal('show'); carregarDadosPaciente(id); }",
+            "id => { const e = document.getElementById('idEditProntuario'); if (e) e.value = ''; carregarDadosPaciente(id); }",  # ela mesma abre a tela
             patient_id,
         )
         shown: dict[str, Any] = {}
         for _ in range(40):
             await asyncio.sleep(0.25)
-            shown = await page.evaluate(_TELA, before)
-            if str(shown["id"]) == str(patient_id) and shown["livre"] and not shown["diferentes"]:
+            shown = await page.evaluate(_TELA, [before, busy])
+            if str(shown["id"]) == str(patient_id) and shown["livre"] and shown["aberta"] and not shown["diferentes"]:
                 break
         else:
             return False, not_saved + "a tela do cadastro não carregou todos os dados. Digite à mão."

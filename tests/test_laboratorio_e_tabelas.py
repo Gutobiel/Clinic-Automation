@@ -34,6 +34,21 @@ def test_agenda_do_laboratorio_nunca_pede_guia(tipo: str) -> None:
     assert "aboratório" in CATALOGO.no_guide(atendimento(tipo, "LABORATORIO", ""))
 
 
+@pytest.mark.parametrize("convenio", ["INAS - GDF", "SAUDE CAIXA"])
+def test_rotina_ginecologica_e_exame_com_ginecologista_e_laboratorio_com_biomedico(convenio: str) -> None:
+    """Out. a dez./2026: com ginecologista, sempre a coleta (41301099); com biomédico, só exames de laboratório."""
+    com_medica = atendimento("Rotina Ginecológica - 30 min", convenio=convenio)
+    assert CATALOGO.no_guide(com_medica) == ""
+    sem_codigo = CATALOGO.plan(com_medica)
+    assert sem_codigo.decisao == "CONFERIR"  # sem código lançado, ninguém adivinha o exame nem pede consulta
+    com_medica["igut_codes"] = ["41301099"]
+    pedido = CATALOGO.plan(com_medica)
+    assert (pedido.decisao, pedido.cids) == ("PREPARAR", ["Z01.4"])
+    biomedico = atendimento("Rotina Ginecológica - 30 min", "FULANO EXEMPLO", "Biomédico", convenio)
+    biomedico["igut_codes"] = ["40316467"]
+    assert "aboratório" in CATALOGO.no_guide(biomedico)
+
+
 @pytest.mark.parametrize("tipo", ["Rotina 2o Tri", "Rotina 3o Tri", "Rotina Pre Eclampsia", "Laboratorio", "Vacina"])
 def test_tipo_que_nao_pede_guia_com_qualquer_profissional(tipo: str) -> None:
     assert CATALOGO.no_guide(atendimento(tipo))

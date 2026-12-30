@@ -287,6 +287,8 @@ body.ocupado #tabela { opacity: .45; transition: opacity .3s; }
 .ind::after { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 4px; border-radius: 0 4px 4px 0; background: #c9d3cc; }
 .ind span { display: block; color: var(--suave); font-size: 12px; font-weight: 600; }
 .ind b { font-size: 28px; letter-spacing: -.02em; }
+.ind-acao { background: none; border: 0; padding: 2px 0; font: inherit; font-size: 12px; font-weight: 600; color: var(--azul); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.ind-acao[hidden] { display: none; }
 .ind .detalhe { display: block; color: var(--suave); font-size: 11px; min-height: 1em; }
 .ind.verde::after { background: var(--lima-2); } .ind.azul::after { background: var(--azul); }
 .ind.vermelho::after { background: var(--vermelho); } .ind.laranja::after { background: var(--laranja); }
@@ -331,6 +333,11 @@ body.ocupado #tabela { opacity: .45; transition: opacity .3s; }
 .filtros select { max-width: 240px; }
 .todos { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--suave); }
 .todos input { flex: none; min-width: 0; padding: 0; width: 15px; height: 15px; box-shadow: none; accent-color: var(--verde); }
+.cobertura { margin: 0 0 10px; border: 1px solid var(--linha); border-left: 4px solid var(--laranja); border-radius: 12px; padding: 9px 13px; background: rgba(255, 255, 255, .75); font-size: 13px; }
+.cobertura.ok { border-left-color: var(--verde); }
+.cobertura summary { cursor: pointer; font-weight: 700; }
+.cobertura ul { margin: 8px 0 2px; padding-left: 18px; display: grid; gap: 4px; max-height: 210px; overflow: auto; }
+.cobertura li.titulo { list-style: none; margin-left: -18px; font-weight: 700; color: var(--suave); }
 .aprovacao { margin-left: auto; font-size: 12px; color: #a0306b; font-weight: 700; }
 .tabela-rolagem { max-height: 62vh; overflow: auto; border-radius: 12px; }
 table { width: 100%; border-collapse: collapse; }
@@ -351,6 +358,9 @@ td .msg { display: block; color: var(--suave); font-size: 12px; margin-top: 2px;
 .problemas { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .problemas li { border: 1px solid var(--linha); border-left: 4px solid var(--laranja); border-radius: 12px; padding: 11px 13px; display: flex; justify-content: space-between; gap: 12px; background: rgba(255, 255, 255, .75); }
 .problemas li.resolvido { border-left-color: var(--lima-2); opacity: .75; }
+.grupo-problemas { margin: 18px 0 6px; font-size: 1rem; }
+.resolvidos { margin-top: 18px; }
+.resolvidos summary { cursor: pointer; margin-bottom: 8px; }
 .problemas small { display: block; color: var(--suave); margin-top: 4px; }
 .guias-sistema { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; justify-content: center; }
 .guias-sistema::before { content: "Detalhe por situação:"; color: var(--suave); font-size: 12px; }

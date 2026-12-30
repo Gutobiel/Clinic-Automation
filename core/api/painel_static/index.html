@@ -150,7 +150,7 @@
       <div class="indicadores" aria-label="Indicadores">
         <div class="ind vidro"><span>Na lista</span><b id="i-total">0</b><small class="detalhe">convênios automatizados</small></div>
         <div class="ind vidro verde"><span>Autorizadas</span><b id="i-autorizadas">0</b><small id="i-equipe" class="detalhe"></small></div>
-        <div class="ind vidro azul"><span>Em análise</span><b id="i-analise">0</b></div>
+        <div class="ind vidro azul"><span>Em análise</span><b id="i-analise">0</b><button id="ver-analise" class="ind-acao" type="button" title="Vê no portal do convênio só as guias em análise, de todos os dias carregados. Não pede guia nova." hidden>Ver agora</button></div>
         <div class="ind vidro vermelho"><span>Negadas</span><b id="i-negadas">0</b></div>
         <div class="ind vidro"><span>Pendentes</span><b id="i-pendentes">0</b></div>
         <div class="ind vidro laranja"><span>Problemas abertos</span><b id="i-problemas">0</b></div>
@@ -218,6 +218,7 @@
             <label class="todos"><input type="checkbox" id="todos"> <span id="todos-texto">Mostrar também os convênios que o sistema ainda não faz</span></label>
             <span id="aprovacao" class="aprovacao"></span>
           </div>
+          <details id="cobertura" class="cobertura" hidden><summary id="cobertura-titulo"></summary><ul id="cobertura-lista"></ul></details>
           <div class="tabela-rolagem">
             <table id="tabela">
               <thead><tr><th>Hora</th><th>Paciente</th><th>Atendimento</th><th>Convênio</th><th>O que faz</th><th>Situação</th><th>Guia</th><th></th></tr></thead>
@@ -229,7 +230,8 @@
 
         <div id="aba-problemas" class="painel-aba" hidden>
           <h2 class="titulo-aba">Problemas que precisam de uma pessoa</h2>
-          <ul id="lista-problemas" class="problemas"></ul>
+          <p class="nota">Ao carregar a lista, o sistema confere cada problema de novo. O que já foi resolvido some daqui sozinho.</p>
+          <div id="lista-problemas"></div>
           <p id="sem-problemas" class="vazio">Nenhum problema neste dia.</p>
         </div>
 
@@ -240,6 +242,7 @@
             <tbody></tbody>
           </table>
           <p id="sem-historico" class="vazio">Nenhuma execução ainda.</p>
+          <div id="historico-passados"></div>
         </div>
 
         <div id="aba-perguntas" class="painel-aba" hidden>

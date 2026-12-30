@@ -64,7 +64,7 @@ class Portal:
     def le(self, url: str) -> dict:
         if "historico/prestador" in url:
             return {"content": [dict(g) for g in self.guias]}
-        guia = next(g for g in self.guias if g["idGuia"] == url.split("guiaspsadt-v2/")[1].split("/")[0])
+        guia = next(g for g in self.guias if g["idGuia"] == url.split("guiaspsadt-v2/" if "guiaspsadt-v2/" in url else "guia-consulta-cadastro/")[1].split("/")[0])
         itens = [{"codigoProcedimento": c} for c in guia["codigo"].split()]
         return {"numeroGuia": guia["numeroGuia"], "situacao": guia["situacaoAtual"], "dataVencimento": "2027-01-26", "procedimentosSolicitados": itens}
 
@@ -195,6 +195,19 @@ async def test_guia_com_varios_itens_captura_todos(conector, tmp_path) -> None:
     r = await pede(conector, portal, tmp_path, codes=("40901300", "40901122"))
     assert r["status"] == "AUTHORIZED" and [i[0] for i in portal.enviados[0]["itens"]] == ["40901300", "40901122"]
     assert portal.capturados == ["2"]
+
+
+async def test_campo_que_demora_a_mostrar_a_escolha_nao_vira_problema(conector, tmp_path) -> None:
+    """Portal lento: o valor aparece no campo só uns 2 s depois do clique (aqui o relógio do programa anda 16 vezes mais rápido)."""
+    portal = Portal(campolento=120)
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "AUTHORIZED" and len(portal.enviados) == 1, r
+
+
+async def test_campo_que_nunca_fica_com_a_escolha_para_antes_de_enviar(conector, tmp_path) -> None:
+    portal = Portal(campolento=60_000)
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "NEEDS_PERSON" and "não ficou com" in r["denial_reason"] and portal.enviados == [], r
 
 
 @pytest.mark.parametrize(("cenario", "muda", "motivo"), [
@@ -360,12 +373,33 @@ async def test_fisioterapia_com_a_guia_do_mes_ja_pedida_nao_envia_outra(conector
     assert any("já existe no GDF: nada foi enviado" in p for p in r["steps"])
 
 
-async def test_primeira_fisioterapia_da_paciente_fica_com_a_equipe(conector, tmp_path) -> None:
+async def test_guia_do_mes_negada_fica_com_uma_pessoa(conector, tmp_path) -> None:
     portal = Portal()
     portal.guia(codigo="40901300", situacao="AUTORIZADA")  # só um exame, nenhuma fisioterapia antes
-    portal.guia(codigo="50000179 20203020", situacao="NEGADA")  # negada não serve de modelo
+    portal.guia(codigo="50000179 20203020", situacao="NEGADA", dia=f"{mes_que_vem()}-02")  # negada não serve de modelo
     r = await pede(conector, portal, tmp_path, codes=FISIO, package_month=mes_que_vem(), sessions=4, session_code="50000179")
-    assert r["status"] == "NEEDS_PERSON" and "primeira guia de fisioterapia" in r["denial_reason"] and portal.enviados == []
+    assert r["status"] == "NEEDS_PERSON" and "negou a guia de fisioterapia deste mês" in r["denial_reason"] and portal.enviados == []
+
+
+async def test_guia_da_primeira_consulta_nao_serve_de_modelo_para_as_sessoes(conector, tmp_path) -> None:
+    """A paciente já fez a primeira consulta (50000144): as sessões vão com sessão + biofeedback, uma por semana (documento único, 4.2)."""
+    portal = Portal()
+    antes = (date.fromisoformat(HOJE) - timedelta(days=20)).isoformat()
+    portal.guia(codigo="50000179 50000144 40104010", situacao="AUTORIZADA", dia=antes)
+    r = await pede(conector, portal, tmp_path, codes=("50000179", "20103131"), cid="R10.2", package_month=mes_que_vem(), sessions=4,
+                   session_code="50000179", consult_codes=("50000144",))
+    assert r["status"] == "AUTHORIZED", (r.get("denial_reason"), r.get("errors"), r.get("steps"))
+    [enviado] = portal.enviados
+    assert [i[0] for i in enviado["itens"]] == ["50000179", "20103131"]
+
+
+@pytest.mark.parametrize(("nome", "codigo", "consulta"), [("fonoaudiologia", "50000616", "50000586"), ("psicologia", "50000470", "")])
+async def test_fono_e_psicologia_tambem_vao_numa_guia_por_mes(conector, tmp_path, nome, codigo, consulta) -> None:
+    portal = Portal()
+    portal.guia(codigo=codigo, situacao="AUTORIZADA", dia=f"{mes_que_vem()}-04")
+    r = await pede(conector, portal, tmp_path, codes=(codigo,), package_month=mes_que_vem(), sessions=4, session_code=codigo,
+                   package_name=nome, consult_codes=tuple(filter(None, [consulta])))
+    assert portal.enviados == [] and r["guide_number"] == "13200001" and any(f"A guia de {nome} de" in p for p in r["steps"])
 
 
 async def test_guia_da_equipe_pedida_antes_do_pedido_do_sistema_tambem_impede(conector, tmp_path) -> None:

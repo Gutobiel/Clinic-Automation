@@ -67,6 +67,7 @@ class OrderPlan:
     regras: list[str] = field(default_factory=list)  # ids das regras usadas
     guias: list[str] = field(default_factory=list)  # guias do convênio: "" é a do atendimento; "triagem", "coleta" e "exame" são separadas
     codigos: list[str] = field(default_factory=list)  # códigos da guia, quando a regra já diz
+    proposta: str = ""  # o pedido que a tabela código -> pedido daria, enquanto ela espera o ok
     talvez_apos: int = 0  # coleta que a agenda não diz: só entra se o médico confirmar e a última consulta tiver mais dias que isso
 
     @property
@@ -130,7 +131,14 @@ def _groups(rule: dict[str, Any]) -> list[list[str]]:
 
 
 class MedicalOrderCatalog:
-    def __init__(self, data: dict[str, Any]) -> None:
+    def __init__(self, data: dict[str, Any], *, com_tabela: bool = False) -> None:
+        # A tabela código -> pedido que espera o ok do Lucas: sem ele, só serve para dizer qual seria o pedido.
+        table = data.get("aguarda_ok") or {}
+        self.proposta: MedicalOrderCatalog | None = None
+        if table and (com_tabela or table.get("liberado")):
+            data = self._with_table(data, table)
+        elif table:
+            self.proposta = MedicalOrderCatalog(data, com_tabela=True)
         self.data = data
         forbidden = {normalize_text(m) for m in data.get("modelos_proibidos", [])}
         for rule in data["relatorios"]:
@@ -147,6 +155,19 @@ class MedicalOrderCatalog:
     @classmethod
     def load(cls, path: Path) -> "MedicalOrderCatalog":
         return cls(json.loads(path.read_text(encoding="utf-8")))
+
+    @staticmethod
+    def _with_table(data: dict[str, Any], table: dict[str, Any]) -> dict[str, Any]:
+        """As regras com a tabela código -> pedido dentro. Uma regra de mesmo id toma o lugar da antiga."""
+        merged = dict(data)
+        for kind in ("exames", "relatorios"):
+            new = {r["id"]: r for r in table.get(kind) or []}
+            merged[kind] = [{**r, **new.pop(r["id"], {})} for r in data[kind]] + list(new.values())
+        by_code = dict(data.get("pelo_codigo") or {})
+        by_code["conjuntos_primeiro"] = table.get("conjuntos_primeiro") or {}
+        by_code["codigos_da_tabela"] = table.get("codigos") or {}
+        by_code["so_acompanhado"] = table.get("so_acompanhado") or []
+        return {**merged, "pelo_codigo": by_code, "exemplos": table.get("exemplos") or {}}
 
     # ------------------------------------------------------------------ leitura do texto
 
@@ -188,6 +209,17 @@ class MedicalOrderCatalog:
         """O exame pelos códigos lançados em Códigos e Guia; devolve também os códigos que o catálogo não sabe ler."""
         by_code = self.data.get("pelo_codigo") or {}
         codes = list(dict.fromkeys(c for c in (re.sub(r"\D", "", str(x)) for x in appt.get("igut_codes") or []) if c))
+        insurance = normalize_text((appt.get("insurance") or {}).get("name"))
+        # Linha da tabela que não tem caso autorizado neste convênio não vale nele.
+        proved = self.data.get("exemplos") or {}
+        no_case = [c for c in codes if c in proved and not any(normalize_text(k) in insurance for k in proved[c])]
+        if no_case:
+            return "", no_case
+        whole = (by_code.get("conjuntos_primeiro") or {}).get("+".join(sorted(codes)))
+        if isinstance(whole, dict):
+            whole = next((v for k, v in whole.items() if normalize_text(k) in insurance), "")
+        if whole:
+            return whole, []
         given = appt.get("igut_qtd") or {}
         left = {c: int(given.get(c) or 1) for c in codes}  # quantidade em Códigos e Guia; sem ela, 1
         names: list[str] = []
@@ -198,6 +230,8 @@ class MedicalOrderCatalog:
                 for c in both:
                     left[c] -= 1
         unknown: list[str] = []
+        table = by_code.get("codigos_da_tabela") or {}
+        from_table: list[str] = []
         for c in codes:
             if left[c] <= 0:
                 continue
@@ -206,10 +240,16 @@ class MedicalOrderCatalog:
                 names.append(by_code["codigos"][key])
             else:
                 unknown.append(c)
+                from_table += [table[c]] if c in table else []
         if unknown:  # código a código não fechou: o conjunto inteiro pode ser um COMBO, como a equipe monta
             whole = "+".join(sorted(codes))
             if whole in (by_code.get("conjuntos") or {}):
                 return by_code["conjuntos"][whole], []
+            others = set(codes) - {"40901386"}  # o Doppler sozinho não diz de que exame é
+            alone = bool(others) and others <= set(by_code.get("so_acompanhado") or []) and others <= set(unknown)
+            if len(from_table) == len(unknown) and not alone:  # e só então a tabela aprovada, código a código
+                return " + ".join([*names, *from_table]), []
+            unknown = [c for c in unknown if c not in table or alone]
         return " + ".join(names), unknown
 
     @staticmethod
@@ -335,12 +375,35 @@ class MedicalOrderCatalog:
         who = normalize_text(insurance)
         return next((r for key, r in (self.data.get("carteirinhas") or {}).items() if not key.startswith("_") and key in who), {})
 
+    @staticmethod
+    def short_name(insurance: str) -> str:
+        """O convênio como a equipe fala, para os avisos."""
+        name = normalize_text(insurance)
+        return "GDF" if "GDF" in name else "Saúde Caixa" if "CAIXA" in name else insurance.strip().title()
+
+    def return_days(self, insurance: str) -> dict[str, int]:
+        """O prazo de retorno do convênio: até `retorno` dias, sem guia; até `pessoa` dias, uma pessoa decide. Vazio = não sei."""
+        who = normalize_text(insurance)
+        return next((r for key, r in (self.data.get("retorno") or {}).items() if not key.startswith("_") and key in who), {})
+
+    @property
+    def finishes_old(self) -> bool:
+        """A lista automática finaliza a consulta que ficou aberta de um dia anterior e começa uma nova."""
+        return bool((self.data.get("consulta_antiga") or {}).get("finalizar"))
+
+    def order_days(self, insurance: str) -> int:
+        """Quantos dias o pedido médico vale neste convênio, contados da emissão."""
+        who, rule = normalize_text(insurance), self.data.get("validade_do_pedido") or {}
+        return int(next((d for key, d in rule.items() if not key.startswith("_") and key != "padrao" and key in who), rule.get("padrao", 30)))
+
     def no_guide(self, appt: dict[str, Any]) -> str:
         """Por que este atendimento não pede guia nenhuma (laboratório, particular, o que a clínica não faz). Vazio = pede.
 
         Pular o pedido médico não é o mesmo que pular a guia: uma consulta não tem pedido e tem guia; um exame de laboratório
         não pode virar guia de consulta.
         """
+        if appt.get("retorno"):  # consulta dentro do prazo de retorno (scripts/preparar_pedidos_medicos.py, mark_returns)
+            return str(appt["retorno"])
         prof = appt.get("professional") or {}
         who = normalize_text(f"{prof.get('name') or ''} {prof.get('specialty') or ''}")
         for agenda, why in (self.data.get("agendas_sem_guia") or {}).items():
@@ -351,7 +414,19 @@ class MedicalOrderCatalog:
             return " ".join(dict.fromkeys(f.regra["motivo"] for f in found))
         return ""
 
-    def plan(
+    def plan(self, appt: dict[str, Any], **options: Any) -> OrderPlan:
+        """O que o agendamento pede. Quando só a tabela que espera o ok resolve, fica com uma pessoa e diz qual seria o pedido."""
+        found = self._plan(appt, **options)
+        if found.decisao == CONFERIR and self.proposta:
+            idea = self.proposta._plan(appt, **options)
+            if idea.decisao == PREPARAR:
+                found.proposta = f"{idea.resumo()} (CID {', '.join(idea.cids)})"
+                # O código lançado continua no aviso: é por ele que a equipe confere.
+                visto = found.motivo.replace("O sistema ainda não sabe qual pedido fazer para esse código.", "").strip()
+                found.motivo = f"{visto} Pelos casos já autorizados, o pedido seria {found.proposta}. O sistema só usa depois do ok do Lucas na tabela de códigos.".strip()
+        return found
+
+    def _plan(
         self, appt: dict[str, Any], *, incluir_particular: bool = False, triagem_em_outro_horario: bool = False,
         guia: str | None = None,
     ) -> OrderPlan:
@@ -380,6 +455,11 @@ class MedicalOrderCatalog:
             if unknown:
                 nomes = appt.get("igut_nomes") or {}
                 lidos = "; ".join(f"{nomes.get(c) or 'sem nome'} ({c})" for c in unknown)
+                ditos = [t for c in unknown if (t := (self.data.get("sem_pedido_pronto") or {}).get(c))]
+                if ditos:
+                    return result(CONFERIR, f"Em Códigos e Guia, no iGUT: {lidos}. {' '.join(dict.fromkeys(ditos))}")
+                if set(unknown) & set((self.data.get("aguarda_ok") or {}).get("exemplos") or {}) and not (self.proposta and not self.proposta._by_codes(appt)[1]):
+                    return result(CONFERIR, f"Em Códigos e Guia, no iGUT: {lidos}. Não há caso anterior autorizado neste convênio com este código: o médico diz qual pedido fazer.")
                 return result(CONFERIR, f"Em Códigos e Guia, no iGUT: {lidos}. O sistema ainda não sabe qual pedido fazer para esse código.")
         # Sem tipo na agenda, o conector devolve "Consulta" e nenhum procedimento.
         if appt.get("procedures") == [] and text == "CONSULTA":
@@ -521,6 +601,34 @@ class MedicalOrderCatalog:
                 return list(codes)
         return list(rule.get("codigos_junto", []))
 
+    @staticmethod
+    def always_together(rule: dict[str, Any], insurance: str) -> bool:
+        """A clínica manda estes códigos sempre juntos neste convênio, mesmo que a tabela do iGUT não mostre todos."""
+        return any(normalize_text(c) in normalize_text(insurance) for c in rule.get("sempre_junto") or [])
+
+    def always_together_codes(self, plan: OrderPlan) -> set[str]:
+        """Os códigos da regra que vão mesmo sem estar na tabela do iGUT: os que vão sempre juntos e, onde as guias da equipe provam, o principal."""
+        name = str((plan.appointment.get("insurance") or {}).get("name") or "")
+        found: set[str] = set()
+        for rule in self.data["relatorios"]:
+            if rule["id"] in plan.regras:
+                found |= set(self.junto(rule, name)) if self.always_together(rule, name) else set()
+                found |= set(rule.get("tuss") or []) if any(normalize_text(c) in normalize_text(name) for c in rule.get("fora_da_tabela") or []) else set()
+        return found
+
+    def second_document(self, plan: OrderPlan) -> str:
+        """Terapia e nutrição precisam de dois documentos: o relatório e um pedido com CID em Exames (documento único, 4.4).
+
+        Enquanto o modelo do pedido não existe no iGUT, ou o médico não o conferiu, a guia não é pedida só com o relatório. Devolve o motivo.
+        """
+        rule = self.data.get("segundo_documento") or {}
+        kind = next((r for r in plan.regras if r in (rule.get("modelos") or {})), "")
+        if not kind or rule.get("conferido_pelo_medico"):
+            return ""
+        model = rule["modelos"][kind]
+        return (f"{model['nome']}: a guia precisa de dois documentos, o relatório e um pedido com CID em Exames. O modelo desse pedido ainda não existe "
+                "no iGUT: o médico confere o texto, e aí o sistema cria. Até lá, a equipe faz esta guia como hoje.")
+
     def orders(self, appt: dict[str, Any], **options: Any) -> list[OrderPlan]:
         """Um pedido por guia do convênio.
 
@@ -529,6 +637,44 @@ class MedicalOrderCatalog:
         """
         whole = self.plan(appt, **options)
         return [self.plan(appt, **options, guia=g) for g in whole.guias] if len(whole.guias) > 1 else [whole]
+
+    def extras_of_consult(self, appt: dict[str, Any]) -> list[str]:
+        """O que vai junto desta consulta em guia própria, no convênio e com o profissional dela: a triagem e, com ginecologista, a coleta.
+
+        Só diz o que cabe. Se a paciente já tem uma marcada, se é gestante ou se já fez as do ano, quem vê é `add_triage_and_smear`
+        (scripts/preparar_pedidos_medicos.py), que lê a agenda dela.
+        """
+        rule = self.data["consulta"].get("acrescenta_na_lista") or {}
+        insurance = normalize_text((appt.get("insurance") or {}).get("name"))
+        if not any(normalize_text(c) in insurance for c in rule.get("convenios") or []):
+            return []
+        specialty = self._words(_text((appt.get("professional") or {}).get("specialty")))
+        kind = self._kind({**appt, "tipos_secundarios": []})
+        found, unknown = self._read(kind, specialty, "GINECOLOGIA")
+        if unknown or not found or any(f.tipo != "consulta" for f in found):
+            return []
+        pregnant = _any(self._words(kind), ["OBSTETR", "PRENATAL", "GESTANTE"]) and not _any(self._words(kind), ["GINECO"])
+        return ["triagem", "coleta"] if _any(specialty, ["GINECO"]) and not pregnant else ["triagem"]
+
+    def triage_with_exam(self, orders: list[OrderPlan]) -> None:
+        """Triagem junto com o exame da mesma paciente no mesmo dia leva o CID do exame (regra da equipe)."""
+        junto = self.data.get("triagem_junto") or {}
+        if not junto.get("cid"):
+            return
+
+        def key(plan: OrderPlan) -> tuple[str, str]:
+            pat = plan.appointment.get("patient") or {}
+            return str(pat.get("id") or pat.get("name") or ""), str(plan.appointment.get("date") or "")
+
+        for order in orders:
+            if order.decisao != PREPARAR or order.regras != ["triagem"] or order.cids == [junto["cid"]]:
+                continue
+            with_exam = [o for o in orders if o is not order and o.decisao == PREPARAR and "triagem" not in o.regras
+                         and key(o) == key(order) and set(o.cids) & set(junto.get("quando_o_exame_tem", []))]
+            if with_exam:
+                for item in order.exames:
+                    item.cid = junto["cid"]
+                order.avisos.append(f"CID {junto['cid']} na triagem porque ela vai junto com {with_exam[0].resumo()} (sozinha seria R06.0).")
 
     def possible_coletas(self, appts: list[dict[str, Any]], *, incluir_particular: bool = False) -> list[OrderPlan]:
         """O pedido da coleta para as consultas de ginecologia em que a agenda diz só "Consulta".
@@ -605,16 +751,5 @@ class MedicalOrderCatalog:
                 triagem_em_outro_horario=not own_slot(p) and key(p) in own,
             )
         ]
-        # Triagem junto com o exame da mesma paciente no mesmo dia leva o CID do exame (regra da equipe).
-        junto = self.data.get("triagem_junto") or {}
-        if junto.get("cid"):
-            for order in orders:
-                if order.decisao != PREPARAR or order.regras != ["triagem"]:
-                    continue
-                with_exam = [o for o in orders if o is not order and o.decisao == PREPARAR and "triagem" not in o.regras
-                             and key(o) == key(order) and set(o.cids) & set(junto.get("quando_o_exame_tem", []))]
-                if with_exam:
-                    for item in order.exames:
-                        item.cid = junto["cid"]
-                    order.avisos.append(f"CID {junto['cid']} na triagem porque ela vai junto com {with_exam[0].resumo()} (sozinha seria R06.0).")
+        self.triage_with_exam(orders)
         return orders

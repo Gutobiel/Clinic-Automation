@@ -82,7 +82,8 @@ async def test_close_guide_dry_run_returns_dry_run_flag() -> None:
 # Runner — CBO padrão
 # ---------------------------------------------------------------------------
 
-def test_runner_enrich_doctor_uses_default_cbo_when_missing() -> None:
+def test_cbo_vem_do_cadastro_do_profissional_ou_da_especialidade_dele() -> None:
+    """Documento único de 29/12/2026, 3.3: o CBO é o do profissional do agendamento. Nunca o de outra especialidade."""
     from core.config.settings import load_tenant_pack
     from core.config.settings import AppSettings
     from core.orchestrator.runner import GuideOrchestrator
@@ -96,10 +97,12 @@ def test_runner_enrich_doctor_uses_default_cbo_when_missing() -> None:
     assert cbo == "225250"
     assert specialty == "Ginecologia e Obstetrícia"
 
-    # Nome desconhecido → retorna CBO padrão
-    crm2, cbo2, spec2 = orch._enrich_doctor("DR DESCONHECIDO")
-    assert cbo2 == "225250"
-    assert crm2 == ""
+    # A cardiologista que estava cadastrada como ginecologista (caso real, 18/01/2027)
+    assert orch._enrich_doctor("MARIANA FURTADO SILVA")[1:] == ("225120", "Cardiologia")
+
+    # Fora do cadastro: o CBO da especialidade da agenda; sem especialidade conhecida, vazio (antes virava 225250)
+    assert orch._enrich_doctor("DRA FICTICIA NOVA", "PEDIATRIA")[1] == "225124"
+    assert orch._enrich_doctor("DR DESCONHECIDO") == ("", "", "")
 
 
 @pytest.mark.asyncio

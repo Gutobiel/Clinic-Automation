@@ -114,7 +114,7 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator("#i-total")).to_have_text("6")
         await page.click("#conferir")
         await expect(page.locator("#tabela tbody tr", has_text="ANA FICTICIA")).to_contain_text("Conferido: faz o pedido")
-        await expect(page.locator("#aprovacao")).to_contain_text("5 pedido(s) novo(s) aguardando a aprovação do médico")
+        await expect(page.locator("#aprovacao")).to_contain_text("0 de 5 pedidos aprovados")
         await expect(page.locator("#proximo")).to_contain_text("O médico precisa entrar no painel")
         assert falsa.feitos == []
 
@@ -123,10 +123,10 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await page.select_option("#perfil", "medico")
         await page.fill("#senha", "senha-do-medico")
         await page.click("#form-entrada button[type=submit]")
-        await expect(page.locator("#aprovar")).to_have_text("Aprovar 5 pedido(s) novo(s)")  # a Bia tirada é consulta: não tem pedido médico
+        await expect(page.locator("#aprovar")).to_have_text("Aprovar 5 pedido(s)")  # a Bia tirada é consulta: não tem pedido médico
         await expect(page.locator("#aprovar")).to_have_class("botao aprovar destaque")
         await page.click("#aprovar")
-        await expect(page.locator("#aprovacao")).to_contain_text("Aprovado por DR. FICTICIO")
+        await expect(page.locator("#aprovacao")).to_contain_text("5 de 5 pedidos aprovados · DR. FICTICIO")
         await expect(page.locator("#aprovar")).to_have_text("Pedidos aprovados")
         await expect(page.locator("#aprovar")).to_be_disabled()
         await expect(page.locator("#proximo")).to_contain_text("Clique em Iniciar")
@@ -159,7 +159,9 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator("#i-analise")).to_have_text("1")
         await expect(page.locator("#i-negadas")).to_have_text("1")
         await expect(page.locator("#registro")).to_contain_text("Execução concluída.")
-        assert len(falsa.feitos) == len(set(falsa.feitos)) == 5  # a Bia foi tirada; ninguém duas vezes
+        # A Bia foi tirada; cada uma foi feita uma vez só. A Carla (7002) ficou em análise: ao retomar, o sistema só vê se o
+        # convênio respondeu (que ele não pede outra guia está em test_em_analise_um_print_so_e_autorizado_so_depois_de_ver).
+        assert sorted(falsa.feitos) == ["7000", "7002", "7002", "7003", "7004", "7005"]
 
         # Detalhe de uma paciente, com o passo a passo dela.
         await page.locator("#tabela tbody tr", has_text="DORA FICTICIA").get_by_role("button", name="Ver").click()
@@ -195,16 +197,16 @@ async def test_o_painel_no_navegador_faz_tudo_pelos_botoes(servidor) -> None:
         await expect(page.locator("#n-perguntas")).to_be_visible()
         abertas = int(await page.locator("#q-abertas").inner_text())
         assert abertas >= 10
-        cartao = page.locator("#lista-perguntas article[data-id=retorno]")
+        cartao = page.locator("#lista-perguntas article[data-id=teleatendimento]")
         await cartao.get_by_role("button", name="Enviar resposta").click()  # vazio: não envia
         await expect(page.locator("#q-abertas")).to_have_text(str(abertas))
         await cartao.locator("textarea").fill("Retorno até 30 dias não tem guia nova no GDF.")
         await cartao.get_by_role("button", name="Enviar resposta").click()
         await expect(page.locator("#aviso")).to_contain_text("Resposta guardada")
         await expect(page.locator("#q-abertas")).to_have_text(str(abertas - 1))
-        await expect(page.locator("#lista-perguntas article[data-id=retorno]")).to_have_count(0)  # saiu das abertas
+        await expect(page.locator("#lista-perguntas article[data-id=teleatendimento]")).to_have_count(0)  # saiu das abertas
         await page.click(".filtros-perguntas .chip[data-filtro=respondidas]")
-        respondida = page.locator("#lista-perguntas article[data-id=retorno]")
+        respondida = page.locator("#lista-perguntas article[data-id=teleatendimento]")
         await expect(respondida).to_contain_text("Retorno até 30 dias não tem guia nova no GDF.")
         await expect(respondida).to_contain_text("DR. FICTICIO")
         await browser.close()

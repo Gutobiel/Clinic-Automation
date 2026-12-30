@@ -15,7 +15,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from playwright.async_api import Error as PlaywrightError
@@ -80,6 +80,21 @@ class OrderSavedError(OrderPreparationError):
     """O pedido foi salvo, ou pode ter sido, e algo não fechou: uma pessoa olha no iGUT."""
 
 
+class PatientNotListed(OrderPreparationError):
+    """A busca do iGUT não trouxe ninguém com o CPF da agenda."""
+
+
+class OldConsultation(OrderPreparationError):
+    """A paciente tem uma consulta aberta de outro dia, que está na tela."""
+
+    def __init__(self, dia: date, atendimento: str) -> None:
+        super().__init__(f"A consulta aberta é de {dia:%d/%m/%Y}, não de hoje. Finalize ou confira a consulta antiga antes.")
+        self.dia, self.atendimento = dia, atendimento
+
+
+_AUTOSAVE = re.compile(r"/consultas/edit/\d+")  # o iGUT guarda sozinho a consulta que está na tela
+
+
 def _digits(value: str | None) -> str:
     return re.sub(r"\D", "", value or "")
 
@@ -129,12 +144,21 @@ def same_doctor(logged: str, expected: str) -> bool:
     return len(tokens) >= 2 and all(t in names for t in tokens) and tokens[0] == names[0]
 
 
+async def _refuse_request(route: Any) -> None:
+    await route.abort()
+
+
 class IgutOrderAssistant:
     def __init__(self, page: Any, *, timeout_ms: int = 15_000, today: date | None = None) -> None:
         self.page = page
         self.timeout_ms = timeout_ms
         self.today = today or date.today()
         self.patient_notes: list[str] = []
+        # Lista automática: consulta que ficou aberta de um dia anterior é finalizada, e começa uma nova; a de hoje não é tocada,
+        # porque alguém pode estar atendendo (documento único de 29/12/2026, 3.4). Com uma pessoa na tela, nada disso acontece.
+        self.finaliza_antiga = False
+        self.finalizadas: list[str] = []  # as consultas antigas finalizadas, para o Histórico
+        self._holding = False  # olhando uma consulta que pode ser de outra pessoa: a gravação automática fica parada
         self._mine: set[str] = set()  # atendimentos que este programa abriu; os outros ele não finaliza
         self._last = "iGUT"  # o último botão, para dizer onde parou
         self._ready: tuple[str, list[str], Any] | None = None  # o que `prepare` deixou na tela, para `sign` comparar
@@ -358,7 +382,47 @@ class IgutOrderAssistant:
                 f"A tela do iGUT não respondeu como no vídeo em '{self._last}' ({str(exc).splitlines()[0][:150]})."
             ) from exc
 
+    async def _hold_autosave(self, hold: bool) -> None:
+        if hold and not self._holding:
+            await self.page.route(_AUTOSAVE, _refuse_request)
+        elif not hold and self._holding:
+            await self.page.unroute(_AUTOSAVE, _refuse_request)
+        self._holding = hold
+
+    async def leave(self, url: str) -> None:
+        """Sai da consulta que só foi olhada e devolve a gravação automática do iGUT."""
+        if self._holding:
+            await self.page.goto(url)
+            await self._hold_autosave(False)
+
     async def _open_consultation(self, plan: OrderPlan, unidade: str) -> None:
+        """Abre a consulta de hoje. Na lista automática, finaliza antes a que ficou aberta de um dia anterior."""
+        await self._hold_autosave(False)
+        try:
+            await self._enter_consultation(plan, unidade)
+        except OldConsultation as old:
+            if not self.finaliza_antiga or old.dia >= self.today:
+                raise
+            await self._finish_old(plan, old)
+            await self._enter_consultation(plan, unidade)  # agora sem consulta aberta; se ainda houver outra, para
+
+    async def _finish_old(self, plan: OrderPlan, old: OldConsultation) -> None:
+        """Finaliza a consulta antiga que está na tela, sem mudar o que está escrito nela, e deixa registrado."""
+        shown = await self._consult()
+        if not shown or shown[1] != old.atendimento:
+            raise OrderPreparationError(f"A consulta antiga, de {old.dia:%d/%m/%Y}, saiu da tela antes de ser finalizada.")
+        await self._hold_autosave(False)
+        try:
+            await self._finish_screen()
+        except (OrderPreparationError, PlaywrightError) as exc:
+            raise OrderPreparationError(f"Não consegui finalizar a consulta antiga, de {old.dia:%d/%m/%Y}: {str(exc).splitlines()[0]} Finalize no iGUT.") from exc
+        name = " ".join(str((plan.appointment.get("patient") or {}).get("name") or "").split())
+        done = (f"Consulta antiga finalizada: {name}, aberta desde {old.dia:%d/%m/%Y} (atendimento {old.atendimento}), "
+                f"finalizada em {datetime.now():%d/%m/%Y às %H:%M}. O que estava escrito não foi mudado.")
+        self.finalizadas.append(done)
+        print(f"  {done}")
+
+    async def _enter_consultation(self, plan: OrderPlan, unidade: str) -> None:
         patient = plan.appointment.get("patient") or {}
         insurance = str((plan.appointment.get("insurance") or {}).get("name") or "")
         cpf = _digits(patient.get("cpf"))
@@ -373,7 +437,12 @@ class IgutOrderAssistant:
         search = await self._visible(page.get_by_placeholder(re.compile("Buscar paciente", re.I)), "Buscar paciente")
         await search.fill("")
         await search.press_sequentially(name, delay=30)
-        numbers = await self._pick_patient(cpf, name, insurance)
+        try:
+            numbers = await self._pick_patient(cpf, name, insurance)
+        except PatientNotListed:  # alguns cadastros o iGUT só acha pelo CPF com pontos; o nome continua sendo conferido
+            await search.fill("")
+            await search.press_sequentially(f"{cpf[:3]}.{cpf[3:6]}.{cpf[6:9]}-{cpf[9:]}", delay=30)
+            numbers = await self._pick_patient(cpf, name, insurance)
 
         # Ficha: o CPF e o convênio têm de ser os da agenda.
         consult = await self._find_text("Consulta", "botão Consulta na ficha")
@@ -429,7 +498,7 @@ class IgutOrderAssistant:
 
         for tries_left in (2, 1, 0):
             if not await self._poll(look):
-                raise OrderPreparationError("Não encontrei na tela: paciente com o CPF da agenda.")
+                raise PatientNotListed("Não encontrei na tela: paciente com o CPF da agenda.")
             await asyncio.sleep(0.4)  # a lista ainda pode mudar com a última letra digitada
             await look()
             lines = await rows.evaluate("r => r.map(x => x.fields)")
@@ -476,6 +545,7 @@ class IgutOrderAssistant:
         while time.monotonic() - start < limit + grace:
             text = await self._text()
             if not resumed and "CONTINUARCONSULTA" in _alnum(text):
+                await self._hold_autosave(self.finaliza_antiga)  # o aviso não diz a data nem de quem é: olha sem gravar nada
                 await self._click(await self._find_text("Continuar Consulta", "Continuar Consulta"), "Continuar Consulta")
                 resumed = True
                 await self._loaded()
@@ -493,14 +563,16 @@ class IgutOrderAssistant:
             raise OrderPreparationError("A consulta aberta não é da paciente esperada.")
 
         day, month, year = (int(header.group(i)) for i in (3, 4, 5))
-        if (year, month, day) != (self.today.year, self.today.month, self.today.day):
-            raise OrderPreparationError(
-                f"A consulta aberta é de {day:02d}/{month:02d}/{year}, não de hoje. "
-                "Finalize ou confira a consulta antiga antes."
-            )
+        opened = date(year, month, day)
         shown_cpf = re.search(r"CPF:\s*([\d.\- ]{11,})", text)
         if shown_cpf and _digits(shown_cpf.group(1)) != cpf:
             raise OrderPreparationError("O CPF da consulta aberta não é o da agenda.")
+        if opened != self.today:
+            raise OldConsultation(opened, header.group(2))
+        if resumed and self.finaliza_antiga and header.group(2) not in self._mine:
+            raise OrderPreparationError("Esta paciente tem uma consulta aberta hoje no iGUT, e alguém pode estar atendendo. Não mexi nela. "
+                                        "Quando ela for finalizada, carregue a lista de novo.")
+        await self._hold_autosave(False)
         shown_plan = re.search(r"^(.*?)\|\s*Tipo:", text, re.M)
         if not shown_plan or _alnum(shown_plan.group(1)) != _alnum(insurance):
             raise OrderPreparationError(f"O convênio da consulta aberta não é o da agenda ({insurance}).")
@@ -789,7 +861,7 @@ class IgutOrderAssistant:
         pedido foi salvo ou pode ter sido; qualquer outro erro, que nada foi salvo.
         """
         if not approval.covers(plan, self.today):
-            raise OrderPreparationError("Este pedido não está na lista aprovada hoje.")
+            raise OrderPreparationError("Este pedido não está na lista aprovada pelo médico.")
         (chave, confirmar, screen), self._ready = self._ready or ("", [], None), None  # cada preenchimento é salvo uma vez só
         if chave != plan.chave:
             raise OrderPreparationError("Este pedido não é o que está preenchido e conferido na tela.")
@@ -849,7 +921,19 @@ class IgutOrderAssistant:
                 pass  # a página já mudou, e com ela a função de imprimir voltou
 
     async def finish(self) -> None:
-        """Finaliza o atendimento em que `sign` salvou. Responde aos lembretes do iGUT sem emitir nem encaminhar nada."""
+        """Finaliza o atendimento em que `sign` salvou."""
+        try:
+            if not self._signed or await self._consult() != self._signed:
+                raise OrderPreparationError("a consulta na tela não é a do pedido salvo.")
+            if self._signed[1] not in self._mine:
+                raise OrderPreparationError("ele já estava aberto antes do programa. Confira e finalize.")
+            await self._finish_screen()
+        except (OrderPreparationError, PlaywrightError) as exc:
+            raise OrderSavedError(f"O pedido foi salvo, mas o atendimento ficou aberto: {str(exc).splitlines()[0]}") from exc
+        self._signed = None
+
+    async def _finish_screen(self) -> None:
+        """Finaliza a consulta que está na tela. Responde aos lembretes do iGUT sem emitir nem encaminhar nada."""
         answered: set[str] = set()
 
         async def closed() -> bool:
@@ -866,14 +950,6 @@ class IgutOrderAssistant:
             await notice.wait_for_element_state("hidden", timeout=5000)  # o aviso some aos poucos
             return False
 
-        try:
-            if not self._signed or await self._consult() != self._signed:
-                raise OrderPreparationError("a consulta na tela não é a do pedido salvo.")
-            if self._signed[1] not in self._mine:
-                raise OrderPreparationError("ele já estava aberto antes do programa. Confira e finalize.")
-            await self._click(await self._find_text("Finalizar", "botão Finalizar"), "Finalizar", released="Finalizar")
-            if not await self._poll(closed, self.timeout_ms / 250, every=0.5):
-                raise OrderPreparationError("o iGUT não confirmou que finalizou.")
-        except (OrderPreparationError, PlaywrightError) as exc:
-            raise OrderSavedError(f"O pedido foi salvo, mas o atendimento ficou aberto: {str(exc).splitlines()[0]}") from exc
-        self._signed = None
+        await self._click(await self._find_text("Finalizar", "botão Finalizar"), "Finalizar", released="Finalizar")
+        if not await self._poll(closed, self.timeout_ms / 250, every=0.5):
+            raise OrderPreparationError("o iGUT não confirmou que finalizou.")

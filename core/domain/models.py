@@ -98,6 +98,7 @@ class PortalExecutionResult(BaseModel):
     video_path: str | None = None
     steps_executed: list[dict[str, Any]] = Field(default_factory=list)
     ai_provider_used: str = "heuristic"
+    igut_print: str = ""  # "em_analise" ou "parcial": o print da tela do convênio vai para os arquivos da paciente no iGUT
 
 
 class GuideJob(BaseModel):

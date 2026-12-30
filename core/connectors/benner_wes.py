@@ -30,9 +30,12 @@ import os
 import re
 import unicodedata
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from core.domain.guide_decision import ANALISE, AUTORIZADA, CANCELADA, COMECADA, DOCUMENTOS, ESPERAR, NEGADA, PARCIAL, PESSOA, USAR, Decisao, Guia
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,7 @@ MAX_LIST_PAGES = 15  # páginas de 40 guias da mesma paciente; mais que isso, um
 # Guia da mesma paciente pedida há menos de 10 dias: pode ser deste atendimento, pedida pela equipe e ainda fora do iGUT
 # (caso real: 28/12/2026, 3 guias da equipe no mesmo dia). Para e chama uma pessoa, como na consulta do GDF.
 GUIA_RECENTE_DIAS = 10
+GUIAS_ANTES_DIAS = 120  # com a conferência do iGUT (de que atendimento é cada guia): a guia do Saúde Caixa vale 120 dias
 CONSULTAS = "101010"  # 1.01.01.xxx: consulta em consultório, em outro horário, etc. Para guia repetida, todas contam como consulta
 
 
@@ -56,12 +60,20 @@ class BennerNeedsPersonError(BennerWesError):
     """Algo não bate (guia que já existe, arquivo grande demais, opção que não existe): para sem enviar."""
 
 
+PATIENT_NOT_FOUND = ("Paciente não encontrada no portal do Saúde Caixa. Confira nome e carteirinha. "
+                     "Procurei pela carteirinha e depois pelo nome sem acento. Nada foi pedido.")
+
+
 class BennerLookupError(BennerWesError):
     """Um popup de pesquisa não retornou o resultado esperado."""
 
 
 class BennerPortalInstabilityError(BennerWesError):
     """Portal do convênio/WAF retornou erro de instabilidade (400/502/503/504/Azion)."""
+
+
+# O portal mostra o nome sem acento, e o iGUT com acento: na página, a comparação é a mesma de `_norm`.
+_JS_NORM = "const norm = s => (s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toUpperCase().replace(/\\s+/g, ' ').trim(); name = norm(name);"
 
 
 def _norm(text: str | None) -> str:
@@ -87,6 +99,36 @@ _RE_SITUATION = re.compile(
 )
 
 
+# Aba Resumo. Exame que passa pela auditoria fica "Aberta" na tela principal, mesmo depois de autorizado: a resposta está só aqui.
+_RE_RESUMO = re.compile(r"Situa\S*\s+da\s+Autoriza\S*\s+(Aguardando\s+\S+|Autorizada|Negada|Cancelada|Em\s+an\S*lise)", re.IGNORECASE)
+
+
+def _documents_asked(text: str) -> str:
+    """O recado do convênio na aba Resumo: quando pediu, quais documentos e o prazo."""
+    flat = " ".join(text.split())
+    notes = list(re.finditer(r"Aguardando documenta\S* do prestador Data (\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2})", flat, re.I))
+    if not notes:
+        return "O Saúde Caixa pediu documentos para esta guia."
+    last = max(notes, key=lambda n: (n[3], n[2], n[1], n[4]))
+    rest = flat[last.end():]
+    needed = re.search(r"DOCUMENTOS NECESS\S*RIOS:\s*-?\s*(.{5,300}?)\s*(?:FUNDAMENTA|Prazo:|$)", rest, re.I)
+    term = re.search(r"Prazo:\s*([^.]{3,80})", rest, re.I)
+    return (f"O Saúde Caixa pediu documentos para esta guia em {last[1]}/{last[2]}/{last[3]} às {last[4]}"
+            + (f" (prazo: {term[1].strip()})" if term else "") + (f": {needed[1].strip().rstrip('.')}." if needed else "."))
+
+
+def _event_lines(text: str) -> list[tuple[str, str]]:
+    """(exame, situação) de cada linha de "Eventos Solicitados"."""
+    titles = {"AUTORIZADO": "Autorizado", "NEGADO": "Negado", "EM ANALISE": "Em análise", "CANCELADO": "Cancelado"}
+    lines, found = [" ".join(line.split()) for line in text.splitlines() if line.strip()], []
+    for n, line in enumerate(lines):
+        end = re.search(r"(?:^|\s)(autorizado|negado|em an[áa]lise|cancelado)$", line, re.I)
+        if end and "conclu" not in line.lower():
+            name = line[:end.start()].strip() or next((x for x in reversed(lines[:n]) if re.search(r"[A-Za-z]{4}", x)), "")
+            found.append((re.sub(r"\s+\d+(?:,\d+)?$", "", name).strip(), titles[_norm(end[1])]))
+    return found
+
+
 def parse_authorization_result(body: str) -> dict[str, Any]:
     """Extrai os dados da guia a partir do texto da página do Benner.
 
@@ -106,7 +148,14 @@ def parse_authorization_result(body: str) -> dict[str, Any]:
 
     event_situation = ""
     events_norm = _norm(after_events)
-    if "AUTORIZADO" in events_norm:
+    events = _event_lines(after_events)
+    said = {s for _, s in events}
+    partial = "Autorizado" in said and "Negado" in said
+    if partial:
+        event_situation = "Autorizado em parte"
+    elif "Autorizado" in said and "Em análise" in said:  # falta a resposta de um dos exames: ainda não está autorizada
+        event_situation = "Em análise"
+    elif "AUTORIZADO" in events_norm:
         event_situation = "Autorizado"
     elif "EM ANALISE" in events_norm:
         event_situation = "Em análise"
@@ -117,7 +166,11 @@ def parse_authorization_result(body: str) -> dict[str, Any]:
 
     upper = _norm(text)
     guide_norm = _norm(situation.group(1) if situation else "")
-    if "OPERACAO CONCLUIDA: AUTORIZADA" in upper or "AUTORIZADA." in upper:
+    if partial:
+        status = "NEEDS_PERSON"
+    elif event_situation == "Em análise" and "Autorizado" in said:
+        status = "IN_ANALYSIS"
+    elif "OPERACAO CONCLUIDA: AUTORIZADA" in upper or "AUTORIZADA." in upper:
         status = "AUTHORIZED"
     elif "OPERACAO CONCLUIDA: NEGADA" in upper or "NEGAD" in upper:
         status = "DENIED"
@@ -135,7 +188,18 @@ def parse_authorization_result(body: str) -> dict[str, Any]:
     else:
         status = "IN_ANALYSIS"
 
-    denial_reason = ""
+    resumo = _RE_RESUMO.search(text)
+    header = _norm(resumo[1]) if resumo else ""
+    awaiting = header.startswith("AGUARDANDO DOC")
+    if awaiting:  # caso real: os eventos gerados dizem "Negado", mas o convênio só está esperando a clínica
+        event_situation, status, partial = "Aguardando documentação", "NEEDS_PERSON", False
+    elif header.startswith(("AGUARDANDO", "EM AN")):
+        event_situation, status, partial = "Em análise", "IN_ANALYSIS", False
+
+    denial_reason = f"{_documents_asked(text)} A equipe envia no portal, em SP/SADT Aguardando Documentação; o sistema não pede outra guia." if awaiting else ""
+    if partial:
+        denial_reason = "O Saúde Caixa autorizou só uma parte da guia. " + " ".join(
+            f"{title}: {', '.join(n for n, s in events if s == title) or 'veja no portal'}." for title in ("Autorizado", "Negado"))
     if status == "IN_ANALYSIS" and "Verifique a situa" in text:
         denial_reason = (
             "Portal não autorizou na hora: verifique a situação do(s) evento(s). "
@@ -150,9 +214,27 @@ def parse_authorization_result(body: str) -> dict[str, Any]:
         "value": value.group(1) if value else "",
         "guide_situation": situation.group(1) if situation else "",
         "event_situation": event_situation,
+        "partial": partial,
+        "awaiting_documents": awaiting,
         "status": status,
         "denial_reason": denial_reason,
     }
+
+
+def benner_situation(parsed: dict[str, Any]) -> str:
+    """A situação da guia aberta no portal, nas palavras da regra de decisão."""
+    event, guide = _norm(parsed.get("event_situation")), _norm(parsed.get("guide_situation"))
+    if "CANCELAD" in event or "CANCELAD" in guide or parsed.get("status") == "CANCELLED":
+        return CANCELADA
+    if parsed.get("awaiting_documents"):
+        return DOCUMENTOS
+    if parsed.get("partial"):
+        return PARCIAL
+    if parsed.get("status") == "AUTHORIZED":
+        return AUTORIZADA
+    if parsed.get("status") == "DENIED":
+        return NEGADA
+    return ANALISE if event or guide != "ABERTA" else COMECADA
 
 
 def format_appointment(date_iso: str, time_hhmm: str) -> tuple[str, str]:
@@ -210,6 +292,7 @@ class BennerWesConnector:
         self.downloads_dir = Path(downloads_dir)
         self.screenshots_dir = Path(screenshots_dir)
         self.default_cid = default_cid or DEFAULT_CID
+        self.on_number: Callable[[str], None] | None = None  # chamado assim que o número da guia aparece
         self.dry_run = dry_run
         self.record_video_dir = record_video_dir
         self.in_analysis_wait_seconds = max(0, int(in_analysis_wait_seconds))
@@ -221,6 +304,7 @@ class BennerWesConnector:
         self._amhp: Any = None
         self._benner: Any = None
         self._print_page: Any = None
+        self._lidas: dict[str, Any] | None = None  # só na conferência sem gravar: o que já foi lido no portal
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -452,12 +536,23 @@ class BennerWesConnector:
         await popup.wait_for_timeout(900)
         return popup
 
-    async def _popup_search(self, popup: Any, term: str) -> None:
+    async def _popup_search(self, popup: Any, term: str, *, wait_rows: bool = False) -> None:
+        """Pesquisa na janela. Com `wait_rows`, espera a resposta aparecer (até 15 s): com o portal lento, o programa lia a
+        janela antes do resultado e dizia que a paciente não existia (caso real, 29/12/2026)."""
         field = popup.locator("input[name=srch]").first
         if await field.count():
             await field.fill(str(term))
             await popup.locator("input[type=image]").first.click()
             await popup.wait_for_timeout(1800)
+            for _ in range(22 if wait_rows else 0):
+                try:
+                    if await popup.locator("a[name=fcsFld]").count():
+                        break
+                    if re.search(r"NENHUM|NAO (FOI|FORAM|HA) ", _norm(await popup.locator("body").inner_text(timeout=2_000))):
+                        break
+                except Exception:  # a janela está recarregando com a resposta
+                    pass
+                await popup.wait_for_timeout(600)
 
     async def _popup_pick(
         self,
@@ -545,7 +640,7 @@ class BennerWesConnector:
             raise BennerWesError(f"Botão de lookup não encontrado: {button_id}")
         popup = await self._open_popup(trigger)
         if search:
-            await self._popup_search(popup, search)
+            await self._popup_search(popup, search, wait_rows=require_match)
         chosen = await self._popup_pick(
             popup,
             contains=contains,
@@ -622,7 +717,13 @@ class BennerWesConnector:
         )
         if not href:
             raise BennerWesError("Link 'SP/SADT Solicitadas' não encontrado.")
-        await self._benner.goto(BENNER_BASE + href, wait_until="commit", timeout=90_000)
+        try:
+            await self._benner.goto(BENNER_BASE + href, wait_until="commit", timeout=90_000)
+        except Exception as exc:  # noqa: BLE001 - o portal ainda carregava a página anterior e cancelou esta: abre de novo, uma vez
+            if "ERR_ABORTED" not in str(exc):
+                raise
+            await self._wait(8)
+            await self._benner.goto(BENNER_BASE + href, wait_until="commit", timeout=90_000)
         await self._wait(10)
 
     async def _search_guia_list(self, term: str) -> None:
@@ -650,6 +751,12 @@ class BennerWesConnector:
         A tela mostra 20 por página, da mais antiga para a mais nova: só a primeira página esconde justamente as
         guias recentes (caso real, 28/12/2026). Por isso passa para 40 por página e lê página por página.
         """
+        for term in dict.fromkeys((patient_name, _norm(patient_name))):  # com acento e, se não vier nada, sem acento
+            if rows := await self._guides_named(term):
+                return rows
+        return []
+
+    async def _guides_named(self, patient_name: str) -> list[dict[str, str]]:
         await self._goto_guia_list()
         await self._search_guia_list(patient_name)
         if not await self._list_ready(patient_name):
@@ -668,11 +775,12 @@ class BennerWesConnector:
         seen: set[str] = set()
         for page_no in range(1, MAX_LIST_PAGES + 1):
             rows = await self._benner.evaluate(
-                """(name) => [...document.querySelectorAll('tr')].map(tr => {
+                """(name) => { %s return [...document.querySelectorAll('tr')].map(tr => {
                     const tds = [...tr.querySelectorAll(':scope > td')];
                     const texts = tds.map(td => (td.innerText||'').replace(/\\s+/g,' ').trim());
-                    return {cls: tr.className, texts};
-                }).filter(r => r.texts.some(t => t.includes(name)) && r.texts.length >= 3)""",
+                    const link = tr.querySelector('a');
+                    return {cls: tr.className, texts, href: link ? link.getAttribute('href') || '' : ''};
+                }).filter(r => r.texts.some(t => norm(t).includes(name)) && r.texts.length >= 3); }""" % _JS_NORM,
                 patient_name,
             )
             for row in rows:
@@ -685,6 +793,7 @@ class BennerWesConnector:
                             "guide_number": texts[1],
                             "date": texts[2],
                             "patient_name": texts[3],
+                            "href": row.get("href") or "",
                         }
                     )
             following = self._benner.get_by_role("link", name=str(page_no + 1), exact=True).first
@@ -707,14 +816,14 @@ class BennerWesConnector:
         Caso real (28/12/2026): com o portal lento, a lista ainda era a de antes e a paciente parecia não ter guia."""
         for _ in range(seconds // 3):
             state = await self._benner.evaluate(
-                """(name) => {
+                """(name) => { %s
                     if ((document.body.innerText || '').includes('Nenhum registro foi encontrado')) return 'vazia';
                     const rows = [...document.querySelectorAll('tr')]
                         .map(tr => [...tr.querySelectorAll(':scope > td')].map(td => (td.innerText || '').trim()).filter(Boolean))
                         .filter(t => t.length >= 4 && /^\\d+$/.test(t[0]));
                     if (!rows.length) return 'carregando';
-                    return rows.every(t => t.some(x => x.includes(name))) ? 'pronta' : 'outra';
-                }""",
+                    return rows.every(t => t.some(x => norm(x).includes(name))) ? 'pronta' : 'outra';
+                }""" % _JS_NORM,
                 patient_name,
             )
             if state in ("vazia", "pronta"):
@@ -722,8 +831,24 @@ class BennerWesConnector:
             await asyncio.sleep(3)
         return False
 
-    async def open_guide(self, authorization: str) -> None:
-        """Abre o detalhe de uma guia pela autorização."""
+    async def _open_by_link(self, authorization: str, href: str) -> bool:
+        """Abre a guia pelo link que a lista já mostrou (8 s em vez de 30 s). Falso se a página não for a desta guia."""
+        if not href or href.startswith("#") or "javascript" in href.lower():
+            return False
+        try:
+            await self._benner.goto(BENNER_BASE + href, wait_until="domcontentloaded", timeout=60_000)
+            for _ in range(10):
+                await self._wait(1)
+                if authorization in await self._body_text():
+                    return True
+        except Exception as exc:  # noqa: BLE001 - o caminho pela lista, abaixo, tenta de novo
+            logger.info("A guia %s não abriu pelo link direto (%s); procuro na lista.", authorization, exc.__class__.__name__)
+        return False
+
+    async def open_guide(self, authorization: str, href: str = "") -> str:
+        """Abre o detalhe de uma guia pela autorização; com o `href` da lista, vai direto. Devolve o link, para abrir de novo sem procurar."""
+        if await self._open_by_link(authorization, href):
+            return href
         await self._goto_guia_list()
         await self._search_guia_list(authorization)
         href = await self._benner.evaluate(
@@ -740,24 +865,74 @@ class BennerWesConnector:
             raise BennerWesError(f"Guia {authorization} não encontrada na lista.")
         await self._benner.goto(BENNER_BASE + href, wait_until="commit", timeout=60_000)
         await self._wait(5)
+        return href
+
+    async def _print_for_igut(self, parsed: dict[str, Any]) -> dict[str, str]:
+        """Guia em análise ou autorizada em parte, já na tela: o print que vai para os arquivos da paciente no iGUT."""
+        kind = {ANALISE: "em_analise", PARCIAL: "parcial"}.get(benner_situation(parsed), "")
+        return {"igut_print": kind, "screenshot_path": await self._screenshot("resposta_benner")} if kind else {}
 
     async def fetch_guide(
         self,
         authorization: str,
         pdf_dest: str | Path | None = None,
+        *,
+        patient_name: str = "",
+        codes: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """Abre uma guia existente, lê os dados e (opcionalmente) baixa o PDF.
 
         Operação somente-leitura no portal; serve para reaproveitar uma guia já
         autorizada sem criar duplicidade.
+
+        `patient_name`: o número foi digitado pela equipe no iGUT. Como no GDF, a guia tem de estar na lista desta
+        paciente e, com `codes`, ter algum destes códigos. Senão, uma pessoa confere.
         """
-        await self.open_guide(authorization)
-        parsed = parse_authorization_result(await self._body_text())
+        href = ""
+        if patient_name:
+            try:
+                authorization, href = await self._own_guide(authorization, patient_name, codes)
+            except BennerNeedsPersonError as exc:
+                return {"status": "NEEDS_PERSON", "authorization": "", "guide_number": authorization, "denial_reason": str(exc),
+                        "errors": [str(exc)], "screenshot_path": await self._screenshot("guia_da_equipe_benner")}
+        parsed = await self._read_guide(authorization, href)
+        if parsed.get("status") == "CANCELLED":  # sem isto, a guia cancelada ficava "em análise" para sempre
+            parsed["status"], parsed["denial_reason"] = "NEEDS_PERSON", f"A guia {authorization} está cancelada no Saúde Caixa."
         parsed["authorization"] = parsed.get("authorization") or authorization
         parsed["guide_number"] = parsed.get("guide_number") or authorization
         if pdf_dest and parsed.get("status") == "AUTHORIZED":
             parsed["pdf_path"] = str(await self._download_print(authorization, pdf_dest))
+        parsed.update(await self._print_for_igut(parsed))
         return parsed
+
+    async def _read_guide(self, authorization: str, href: str = "") -> dict[str, Any]:
+        """Abre a guia e lê a situação. Se a tela principal não traz a resposta ("Aberta"), vale a da aba Resumo. Termina na tela principal.
+
+        Caso real (29/12/2026): ecografia autorizada pela auditoria às 09:22 seguia "Aberta" na tela principal, e o sistema a
+        acompanharia para sempre; outras duas esperavam documentos da clínica, com prazo de 2 dias úteis."""
+        href = await self.open_guide(authorization, href) or href
+        parsed = parse_authorization_result(await self._body_text())
+        if benner_situation(parsed) not in (ANALISE, COMECADA):
+            return parsed
+        await self.guide_codes(authorization, href)  # abre a aba Resumo e espera ela carregar
+        resumo = parse_authorization_result(await self._body_text())
+        await self.open_guide(authorization, href)  # o Imprimir e o print para o iGUT são da tela principal
+        if benner_situation(resumo) == COMECADA:
+            return parsed
+        return {**parsed, **{k: resumo[k] for k in ("event_situation", "partial", "awaiting_documents", "status", "denial_reason")}}
+
+    async def _own_guide(self, number: str, patient_name: str, codes: tuple[str, ...]) -> tuple[str, str]:
+        """A autorização e o link da guia com este número na lista da paciente. Só lê; para se for de outra pessoa ou de outro exame."""
+        wanted = number.strip().lstrip("0")
+        mine = [g for g in await self.find_guides_by_patient(patient_name)
+                if wanted and wanted in (str(g.get("authorization") or "").lstrip("0"), str(g.get("guide_number") or "").lstrip("0"))]
+        if len(mine) != 1:
+            raise BennerNeedsPersonError(f"A guia {number} não está na lista de guias desta paciente no Saúde Caixa. Confira no portal; o programa não pede outra.")
+        authorization, href = mine[0]["authorization"], str(mine[0].get("href") or "")
+        if codes and not set(codes) & await self.guide_codes(authorization, href):
+            raise BennerNeedsPersonError(
+                f"A guia {number} do Saúde Caixa é de outro procedimento (não tem {', '.join(codes)}). Confira; o programa não pede outra.")
+        return authorization, href
 
     async def print_guide(self, authorization: str, dest_path: str | Path) -> Path:
         """Baixa o PDF da guia (relatório ``report.pdf``) para ``dest_path``."""
@@ -874,14 +1049,17 @@ class BennerWesConnector:
                 )
         if not beneficiario_found:
             if not (patient_name or "").strip():
-                raise BennerLookupError("Beneficiário não localizado: carteirinha e nome vazios.")
-            await self._lookup(
-                "BENEFICIARIO_btn",
-                search=patient_name.strip(),
-                contains=patient_name.strip(),
-                label="BENEFICIÁRIO (fallback nome)",
-                require_match=True,
-            )
+                raise BennerNeedsPersonError("Falta o nome e a carteirinha da paciente. Complete o cadastro no iGUT.")
+            try:  # a carteirinha não achou: o nome, sem acento
+                await self._lookup(
+                    "BENEFICIARIO_btn",
+                    search=_norm(patient_name),
+                    contains=patient_name.strip(),
+                    label="BENEFICIÁRIO (pelo nome)",
+                    require_match=True,
+                )
+            except BennerLookupError as exc:
+                raise BennerNeedsPersonError(PATIENT_NOT_FOUND) from exc
         await self._lookup(
             "CBOSSOLICITANTE_btn",
             search=cbo or DEFAULT_CBO,
@@ -978,15 +1156,20 @@ class BennerWesConnector:
         # Depois de salvar o evento, a guia volta para o modo de edição.
         await self._wait_for_link("Validar", timeout_ms=20_000)
 
-    async def _check_before_order(self, pdf: Path, patient_name: str, order_date: str, codes: list[str] | None = None) -> None:
-        """Antes de abrir uma guia com pedido: o PDF existe e cabe no portal, e não há guia da paciente desde o pedido."""
+    @staticmethod
+    def _check_pdf(pdf: Path, order_date: str) -> date:
+        """O PDF do pedido existe e cabe no portal. Devolve a data do pedido."""
         if not pdf.is_file():
             raise BennerNeedsPersonError("O PDF do pedido médico não chegou a este computador.")
         if pdf.stat().st_size > 3 * 1024 * 1024:
             raise BennerNeedsPersonError("O PDF do pedido médico passa de 3 MB, o limite do Saúde Caixa.")
-        since = datetime.strptime(order_date[:10], "%Y-%m-%d").date() if order_date else None
-        if since is None:
+        if not order_date:
             raise BennerNeedsPersonError("Não sei a data do pedido médico.")
+        return datetime.strptime(order_date[:10], "%Y-%m-%d").date()
+
+    async def _check_before_order(self, pdf: Path, patient_name: str, order_date: str, codes: list[str] | None = None) -> None:
+        """Antes de abrir uma guia com pedido: o PDF existe e cabe no portal, e não há guia da paciente desde o pedido."""
+        since = self._check_pdf(pdf, order_date)
         # Desde o pedido, ou dos últimos dias se o pedido é de hoje: a equipe pode ter pedido a guia com outro pedido.
         await self._check_recent_guides(patient_name, min(since, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS)), codes)
 
@@ -1008,7 +1191,7 @@ class BennerWesConnector:
             same = []
             for guide in recent:
                 try:
-                    events = await self.guide_codes(guide["authorization"])
+                    events = await self.guide_codes(guide["authorization"], guide.get("href", ""))
                 except Exception as exc:  # noqa: BLE001
                     raise BennerNeedsPersonError(
                         f"Não consegui ler a guia {guide['authorization']} de {guide['date'][:10]} no Saúde Caixa ({exc.__class__.__name__}): "
@@ -1025,6 +1208,95 @@ class BennerWesConnector:
                 "Pode ser deste atendimento, pedida pela equipe e ainda fora do iGUT: confira; o programa não pede outra."
             )
 
+    async def _as_guide(self, row: dict[str, str], day: date) -> Guia:
+        """Abre a guia e devolve situação, códigos e validade, na forma da regra de decisão. Só lê."""
+        codes = await self.guide_codes(row["authorization"], row.get("href", ""))  # aba Resumo: os eventos e a situação de cada um
+        parsed = parse_authorization_result(await self._body_text())
+        valid = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", (parsed.get("validity_date") or "")[:10])
+        return Guia(
+            numero=row["authorization"], pedida_em=day, situacao=benner_situation(parsed), codigos=frozenset(codes),
+            consulta=any(c.startswith(CONSULTAS) for c in codes), validade=date(int(valid[3]), int(valid[2]), int(valid[1])) if valid
+            else day + timedelta(days=GUIAS_ANTES_DIAS),  # a tela nem sempre mostra a validade. Caso real: a de 18/09/2026 parecia valer em 26/01/2027
+        )
+
+    async def abrir_para_ler(self, _since: str) -> None:
+        """Conferência sem gravar: o portal já abre em `start`, e a busca é por paciente. Nunca usar para pedir guia."""
+        self._lidas = {}
+
+    async def _uma_vez(self, chave: str, ler: Callable[[], Any]) -> Any:
+        """Na conferência, a paciente com consulta, triagem e coleta é lida uma vez só (1 a 3 minutos cada). Para pedir, lê sempre de novo."""
+        if self._lidas is None:
+            return await ler()
+        if chave not in self._lidas:
+            self._lidas[chave] = await ler()
+        return self._lidas[chave]
+
+    async def olhar(self, check: Any, *, patient_name: str, codes: tuple[str, ...], **_: Any) -> Decisao:
+        """A decisão que a execução tomaria com as guias que a paciente já tem no Saúde Caixa. Só lê."""
+        return (await self._look(check, patient_name, list(codes)))[1]
+
+    async def _before_request(self, check: Any, patient_name: str, codes: list[str], steps: list[str]) -> tuple[set[str], str]:
+        """Antes de pedir: os números das guias que a paciente já tem e, se uma delas serve, o número dela."""
+        numbers, decision, seen = await self._look(check, patient_name, codes)
+        steps.append(f"Guias da paciente no Saúde Caixa conferidas com o iGUT ({seen}): {decision.motivo}")
+        if decision.fazer == PESSOA:
+            raise BennerNeedsPersonError(decision.motivo)
+        return numbers, decision.numero if decision.fazer in (USAR, ESPERAR) else ""
+
+    async def _look(self, check: Any, patient_name: str, codes: list[str]) -> tuple[set[str], Decisao, str]:
+        """Os números das guias da paciente, a decisão e quantas foram vistas. Só lê.
+
+        `check` diz no iGUT de que atendimento é cada guia. A que já é de outro atendimento não precisa ser aberta (30 s cada)."""
+        rows = await self._uma_vez(f"paciente {patient_name}", lambda: self.find_guides_by_patient(patient_name))
+        numbers = {r["authorization"] for r in rows}
+        since = date.today() - timedelta(days=GUIAS_ANTES_DIAS)
+        recent = []
+        for row in rows:
+            try:
+                day = datetime.strptime(row.get("date", "")[:10], "%d/%m/%Y").date()
+            except ValueError:
+                raise BennerNeedsPersonError(f"Não li a data da guia {row['authorization']} no Saúde Caixa: sem ver todas, o programa não pede outra.") from None
+            if day >= since:
+                recent.append((row, day))
+        found, others = [], 0
+        for row, day in reversed(recent):  # da mais nova para a mais antiga
+            if await check.de_outro([row["authorization"], row.get("guide_number", "")], day):
+                others += 1
+                continue
+            try:
+                guide = await self._uma_vez(f"guia {row['authorization']}", lambda: self._as_guide(row, day))
+            except Exception as exc:  # noqa: BLE001
+                raise BennerNeedsPersonError(
+                    f"Não consegui ler a guia {row['authorization']} de {row['date'][:10]} no Saúde Caixa ({exc.__class__.__name__}): "
+                    "sem ver os códigos dela, o programa não pede outra."
+                ) from exc
+            if not guide.codigos:  # sem código legível, não dá para dizer que é de outro exame
+                raise BennerNeedsPersonError(f"A guia {guide} do Saúde Caixa não mostrou os códigos. Confira de qual atendimento é; o programa não pede outra.")
+            found.append(guide)
+        return numbers, await check.decidir(found), f"{len(recent)} em {GUIAS_ANTES_DIAS} dias, {others} de outros atendimentos"
+
+    async def _still_none(self, known: set[str], patient_name: str) -> None:
+        """Logo antes de abrir a guia nova: ninguém pediu outra enquanto as antigas eram conferidas."""
+        new = [g for g in await self.find_guides_by_patient(patient_name) if g["authorization"] not in known]
+        if new:
+            raise BennerNeedsPersonError(f"Enquanto o sistema conferia, apareceu no Saúde Caixa a guia {new[0]['authorization']} desta paciente. Nada foi enviado.")
+
+    async def _find_sent(self, known: set[str], patient_name: str) -> dict[str, Any] | None:
+        """O envio falhou no meio: procura a guia que ele criou, para não pedir outra na próxima vez."""
+        new = [g for g in await self.find_guides_by_patient(patient_name) if g["authorization"] not in known]
+        if not new:
+            return None
+        if len(new) > 1:
+            return {"status": "NEEDS_PERSON", "denial_reason": f"O envio falhou e há {len(new)} guias novas desta paciente no Saúde Caixa "
+                    f"({', '.join(g['authorization'] for g in new)}). Confira no portal; o programa não pede outra."}
+        number = new[0]["authorization"]
+        await self.guide_codes(number)
+        parsed = parse_authorization_result(await self._body_text())
+        if benner_situation(parsed) == COMECADA:
+            return {"status": "NEEDS_PERSON", "denial_reason": f"A guia {number} foi começada no Saúde Caixa, mas o envio falhou. "
+                    "Termine ou apague essa guia no portal; o programa não pede outra."}
+        return {**parsed, "authorization": number, "guide_number": parsed.get("guide_number") or number}
+
     async def _month_guide(self, patient_name: str, package_month: str, session_code: str) -> dict[str, str] | None:
         """A guia do mês desta terapia, se a equipe (ou o sistema) já pediu: a mais nova com o código da sessão, pedida a partir
         da última semana do mês anterior. Só lê."""
@@ -1039,19 +1311,25 @@ class BennerWesConnector:
                 break
             if day.strftime("%Y-%m") > package_month:
                 continue
-            if session_code in await self.guide_codes(guide["authorization"]):
+            if session_code in await self.guide_codes(guide["authorization"], guide.get("href", "")):
                 return guide
         return None
 
-    async def guide_codes(self, authorization: str) -> set[str]:
-        """Os códigos dos eventos de uma guia (aba Resumo: '5.00.00.233' vira 50000233). Só lê."""
-        await self.open_guide(authorization)
+    async def guide_codes(self, authorization: str, href: str = "") -> set[str]:
+        """Os códigos dos eventos de uma guia (aba Resumo: '5.00.00.233' vira 50000233; pacote vem sem pontos: 'Evento 86010379 -'). Só lê."""
+        await self.open_guide(authorization, href)
         tab = self._benner.get_by_role("link", name="Resumo", exact=True).first
         if await tab.count():
             await tab.click(timeout=15_000)
-            await self._wait(4)
-        body = await self._body_text()
-        return {"".join(m) for m in re.findall(r"\b(\d)\.(\d{2})\.(\d{2})\.(\d{3})\b", body)}
+        codes: set[str] = set()
+        for _ in range(12):  # a aba carrega aos poucos: espera a lista de códigos parar de crescer
+            await self._wait(1)
+            text = await self._body_text()
+            found = {"".join(m) for m in re.findall(r"\b(\d)\.(\d{2})\.(\d{2})\.(\d{3})\b", text)} | set(re.findall(r"\bEvento\s*:?\s*(\d{8})\b", text))
+            if found and found == codes:
+                break
+            codes = found
+        return codes
 
     async def _attach_order(self, pdf: Path) -> None:
         """Anexa o pedido médico na guia: Inserir anexos > SOLICITAÇÃO MÉDICA > arquivo > Salvar (como no vídeo da equipe)."""
@@ -1167,6 +1445,7 @@ class BennerWesConnector:
         package_month: str = "",
         sessions: int = 0,
         session_code: str = "",
+        guide_check: Any = None,
     ) -> dict[str, Any]:
         """Emite (ou reutiliza) uma guia de consulta/SP-SADT no Saúde Caixa.
 
@@ -1225,6 +1504,8 @@ class BennerWesConnector:
                 except Exception as exc:
                     logger.debug("Falha ao reutilizar guia %s: %s", auth, exc)
 
+        known: set[str] | None = None  # as guias que já existiam; depois de abrir a nova, serve para achar a que foi criada
+        opened = False
         try:
             if package_month:  # terapia do mês (ex.: psicologia): a guia do mês que já existe só é acompanhada
                 month_guide = await self._month_guide(patient_name, package_month, session_code)
@@ -1239,12 +1520,22 @@ class BennerWesConnector:
                 quantities = {c: sessions for c in codes}
                 result["steps"].append(f"Pacote de {package_month[5:]}/{package_month[:4]}: {sessions} sessões ({', '.join(codes)})")
             if order_pdf:
+                self._check_pdf(Path(order_pdf), order_date)
+            if guide_check and not package_month:
+                known, mine = await self._before_request(guide_check, patient_name, codes, result["steps"])
+                if mine:
+                    dest = Path(pdf_dest) if pdf_dest else self.downloads_dir / "guias" / f"guia_{mine}.pdf"
+                    found = await self.fetch_guide(mine, dest)
+                    return {**result, **found, "steps": [*result["steps"], f"Usada a guia {mine}, que a paciente já tinha: nada foi enviado"]}
+                await self._still_none(known, patient_name)
+            elif order_pdf:
                 await self._check_before_order(Path(order_pdf), patient_name, order_date, codes)
                 result["steps"].append("Sem guia recente da paciente no Saúde Caixa; PDF do pedido conferido")
             else:
                 await self._check_recent_guides(patient_name, datetime.now().date() - timedelta(days=GUIA_RECENTE_DIAS), codes)
                 result["steps"].append(f"Sem guia da paciente no Saúde Caixa nos últimos {GUIA_RECENTE_DIAS} dias")
             await self._open_new_guide()
+            opened = True
             result["steps"].append("Nova guia aberta")
 
             await self._fill_header(
@@ -1277,7 +1568,10 @@ class BennerWesConnector:
 
             parsed = await self._validate()
             result.update(parsed)
+            if self.on_number and parsed.get("status") in ("AUTHORIZED", "IN_ANALYSIS") and parsed.get("guide_number"):
+                self.on_number(parsed["guide_number"])  # guarda já: se algo falhar daqui em diante, o número não se perde
             result["steps"].append(f"Validação: {parsed.get('status')}")
+            result.update(await self._print_for_igut(parsed))
 
             if parsed.get("status") == "AUTHORIZED" and parsed.get("authorization"):
                 dest = Path(pdf_dest) if pdf_dest else (
@@ -1318,6 +1612,15 @@ class BennerWesConnector:
                 result["body_excerpt"] = (await self._body_text())[:1500]
             except Exception:
                 pass
+            if opened and known is not None:
+                try:
+                    sent = await self._find_sent(known, patient_name)
+                except Exception as again:  # noqa: BLE001 - o portal continua fora: na próxima vez, a conferência acha a guia
+                    logger.warning("Não deu para procurar a guia do envio que falhou: %s", again)
+                    sent = {"status": "NEEDS_PERSON", "denial_reason": "O envio ao Saúde Caixa falhou no meio e o portal não deixou ver se a guia foi criada. "
+                            "Confira no portal antes de pedir de novo."}
+                if sent:
+                    result.update(sent)
         return result
 
     # ------------------------------------------------------------------

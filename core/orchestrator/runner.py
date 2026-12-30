@@ -35,6 +35,11 @@ def _norm(text: str | None) -> str:
     return " ".join(stripped.upper().strip().split())
 
 
+def missing_cbo(doctor: str) -> str:
+    """Um aviso só por profissional: a mensagem é igual em todos os atendimentos dele, e o painel junta as iguais."""
+    return f"Falta o CBO (código da especialidade) de {doctor} no cadastro. Informe uma vez: vale para todos os atendimentos deste profissional."
+
+
 class GuideOrchestrator:
     """Orquestrador central da máquina de estados dos GuideJobs."""
 
@@ -63,16 +68,20 @@ class GuideOrchestrator:
 
     DEFAULT_CBO = "225250"
 
-    def _enrich_doctor(self, doctor_name: str) -> tuple[str, str, str]:
-        """Retorna (crm, cbo, specialty). CBO padrão = 225250 se não cadastrado."""
+    def _enrich_doctor(self, doctor_name: str, agenda_specialty: str = "") -> tuple[str, str, str]:
+        """Retorna (crm, cbo, specialty). A especialidade é a do profissional do agendamento; o CBO, o do cadastro dele
+        (doctors.json) ou o da especialidade (cbo_por_especialidade). Sem nenhum dos dois, vazio: nunca o de outra especialidade."""
         target = _norm(doctor_name)
         for doc in self.pack.doctors:
             if target and (target in _norm(doc.get("name")) or _norm(doc.get("name")) in target):
                 crm = str(doc.get("crm") or "")
-                cbo = str(doc.get("cbo") or "") or self.DEFAULT_CBO
                 specialty = str(doc.get("specialty") or "")
-                return crm, cbo, specialty
-        return ("", self.DEFAULT_CBO, "")
+                return crm, str(doc.get("cbo") or "") or self._cbo_of(agenda_specialty or specialty), specialty
+        return ("", self._cbo_of(agenda_specialty), "")
+
+    def _cbo_of(self, specialty: str) -> str:
+        words, rules = _norm(specialty), (self.pack.medical_orders or {}).get("cbo_por_especialidade") or {}
+        return next((str(cbo) for key, cbo in rules.items() if not key.startswith("_") and key in words), "")
 
     def _portal_credentials(self, portal_key: str) -> dict[str, str]:
         key = portal_key.upper()
@@ -229,11 +238,9 @@ class GuideOrchestrator:
                     skipped_unmapped += 1
                 continue
 
-            crm, cbo, doc_spec = self._enrich_doctor(appt["professional"]["name"])
+            crm, cbo, doc_spec = self._enrich_doctor(appt["professional"]["name"], specialty)
             # Completa com o que veio da API do iGUT quando o cadastro local não tiver
             crm = crm or str(appt["professional"].get("crm") or "")
-            cbo = cbo or self.DEFAULT_CBO
-
             for batch_idx, batch_codes in enumerate(route.procedure_batches):
                 candidate = GuideJob(
                     id=str(uuid.uuid4()),
@@ -283,7 +290,8 @@ class GuideOrchestrator:
                     waiting = saved.status in (GuideJobStatus.DISCOVERED, GuideJobStatus.BLOCKED_MISSING_DOCS)
                     card = {k: str(appt.get(k) or "") for k in ("agenda_card_number", "agenda_card_validity")}
                     if waiting and card["agenda_card_number"] and any((saved.metadata or {}).get(k) != v for k, v in card.items()):
-                        self.store.update_job(saved.id, metadata_patch=card)
+                        wrong = saved.card_number and not appt.get("card_number")  # o do cadastro estava incompleto e foi trocado
+                        self.store.update_job(saved.id, metadata_patch=card, **({"card_number": ""} if wrong else {}))
                     # Parada antes de ir ao portal (códigos demais para uma guia, por exemplo) também recebe os códigos novos.
                     meta = saved.metadata or {}
                     never_sent = saved.status == GuideJobStatus.AWAITING_HUMAN_2FA and not (
@@ -364,6 +372,7 @@ class GuideOrchestrator:
         max_steps_override: int = 30,
         skip_igut_close: bool = False,
         bypass_circuit_breaker: bool = False,
+        guide_check: Any = None,
     ) -> dict[str, Any]:
         """Executa o fluxo completo de um GuideJob: Drive -> Anti-Glosa -> Agente IA -> Pós-processamento."""
         job = self.store.get_job(job_id)
@@ -385,8 +394,8 @@ class GuideOrchestrator:
         )
         # Guia já autorizada à mão (scripts/vincular_guia_ao_job.py) ou em análise: estes conectores só acompanham e baixam o PDF.
         guide_exists = (use_benner or gdf) and bool((job.metadata or {}).get("existing_authorization") or job.guide_number)
-        # No GDF, dá para saber pelo histórico se a guia já foi pedida. Aí nada mais é enviado, e documento não segura a resposta.
-        following = gdf and (guide_exists or bool((job.metadata or {}).get("portal_sent_at")))
+        # Guia que já existe (nos dois convênios) ou já enviada (o histórico do GDF diz): nada mais é pedido, e documento não segura a resposta.
+        following = guide_exists or (gdf and bool((job.metadata or {}).get("portal_sent_at")))
         if job.status == GuideJobStatus.PORTAL_RUNNING and not gdf and not guide_exists and not target_url_override:
             stopped = (
                 f"A última tentativa parou no meio do portal {route.display_name}, e não dá para saber se a guia foi pedida. "
@@ -436,6 +445,7 @@ class GuideOrchestrator:
             dossier,
             medical_order_files=medical_order_files,
             guide_exists=guide_exists,
+            order_days=self.order_catalog.order_days(job.insurance_name) if self.order_catalog else None,
         )
         if audit.extracted_card_number and not job.card_number:
             job = self.store.update_job(job.id, card_number=audit.extracted_card_number) or job
@@ -467,7 +477,7 @@ class GuideOrchestrator:
             job = self.store.update_job(
                 job.id,
                 status=GuideJobStatus.BLOCKED_MISSING_DOCS,
-                denial_reason=audit.alert_message,
+                denial_reason="Não pedi a guia. " + " ".join(i.message for i in audit.issues if i.severity == "BLOCKER"),
             ) or job
             await self.notifier.notify_anti_glosa_block(job, audit)
             return {"job": job.model_dump(), "audit": audit.model_dump(), "execution": None}
@@ -584,6 +594,7 @@ class GuideOrchestrator:
                 job=job,
                 route=route,
                 order=benner_order,
+                guide_check=guide_check,
                 target_url_override=target_url_override,
                 portal_credentials_override=portal_credentials_override,
                 headless_override=headless_override,
@@ -595,6 +606,7 @@ class GuideOrchestrator:
                 job=job,
                 route=route,
                 order=order,
+                guide_check=guide_check,
                 target_url_override=target_url_override,
                 portal_credentials_override=portal_credentials_override,
                 headless_override=headless_override,
@@ -639,6 +651,8 @@ class GuideOrchestrator:
             drive_pdf_id: str | None = None
             drive_pdf_link: str | None = None
             pending: list[str] = []  # o que ainda falta com a guia já autorizada
+            if getattr(guide_check, "pdf_no_igut", False):  # guia que a equipe já tinha guardado nos arquivos da paciente
+                job = self.store.update_job(job.id, metadata_patch={"igut_close": {"pdf_uploaded": True}}) or job
 
             # 5a. Sobe o PDF para o Google Drive do paciente (cria a pasta se não existir)
             if exec_result.pdf_local_path and self.drive.is_configured():
@@ -739,6 +753,8 @@ class GuideOrchestrator:
                 guide_number=exec_result.guide_number,
                 metadata_patch={"screenshot_path": exec_result.screenshot_path},
             ) or job
+            if exec_result.igut_print and not skip_igut_close:
+                job = await self.igut_attach_print(job, exec_result)
             await self.notifier.notify_guide_in_analysis(job, exec_result)
 
         elif exec_result.final_status == "DENIED":
@@ -811,6 +827,10 @@ class GuideOrchestrator:
                 denial_reason=exec_result.denial_reason,
                 metadata_patch={"screenshot_path": exec_result.screenshot_path},
             ) or job
+            if exec_result.igut_print and exec_result.guide_number:  # autorizada em parte: a guia existe, e ninguém pede outra
+                job = self.store.update_job(job.id, guide_number=exec_result.guide_number) or job
+                if not skip_igut_close:
+                    job = await self.igut_attach_print(job, exec_result)
             await self.notifier.notify_needs_human_2fa(job, exec_result)
 
         elif exec_result.final_status == "CREDENTIAL_LOCKED":
@@ -902,7 +922,13 @@ class GuideOrchestrator:
         pack = (job.metadata or {}).get("pacote_mensal") or {}
         if not pack.get("mes"):
             return {}
-        return {"package_month": str(pack["mes"]), "sessions": int(pack.get("sessoes") or 0), "session_code": str(pack.get("codigo_da_sessao") or "")}
+        return {"package_month": str(pack["mes"]), "sessions": int(pack.get("sessoes") or 0), "session_code": str(pack.get("codigo_da_sessao") or ""),
+                "package_name": str(pack.get("nome") or "terapia").lower(), "consult_codes": tuple(pack.get("codigos_de_consulta") or ())}
+
+    def _keep_number(self, job_id: str, number: str) -> None:
+        """Guarda o número assim que a guia sai no portal. Se o programa parar em seguida, a próxima vez só acompanha essa guia."""
+        self.store.update_job(job_id, guide_number=number)
+        self.store.record_event(job_id, "GUIDE_NUMBER", f"Guia nº {number} criada no convênio.")
 
     async def _execute_benner_wes(
         self,
@@ -915,6 +941,7 @@ class GuideOrchestrator:
         slow_mo_override: int | None = None,
         record_video_dir: str | None = None,
         order: dict[str, Any] | None = None,
+        guide_check: Any = None,
     ) -> PortalExecutionResult:
         """Executa o fluxo determinístico do Saúde Caixa/Benner WES.
 
@@ -922,6 +949,8 @@ class GuideOrchestrator:
         já foram mapeados e validados, então o caminho é reproduzido passo a
         passo, com menos variabilidade e sem custo de tokens.
         """
+        if not job.doctor_cbo and not order and not job.guide_number and not route.requires_medical_order_attachment:
+            return PortalExecutionResult(final_status="AWAITING_HUMAN_2FA", denial_reason=missing_cbo(job.doctor_name), ai_provider_used="benner-wes-deterministic")
         credentials = portal_credentials_override or {}
         username = credentials.get("username") or os.getenv("PORTAL_AMHP_USER", "")
         password = credentials.get("password") or os.getenv("PORTAL_AMHP_PASS", "")
@@ -961,6 +990,7 @@ class GuideOrchestrator:
             in_analysis_poll_interval_seconds=self.settings.in_analysis_poll_interval_seconds,
         )
 
+        connector.on_number = lambda number: self._keep_number(job.id, number)
         async with connector:
             existing_auth = str(
                 (job.metadata or {}).get("existing_authorization") or job.guide_number or ""
@@ -973,7 +1003,12 @@ class GuideOrchestrator:
                     / "guias"
                     / f"guia_{existing_auth}.pdf"
                 )
-                result = await connector.fetch_guide(existing_auth, dest)
+                # O número que a equipe digitou no iGUT: a guia tem de ser desta paciente e deste exame, como no GDF.
+                team = {
+                    "patient_name": job.patient_name,
+                    "codes": tuple(job.procedure_codes or route.procedure_codes) if route.requires_medical_order_attachment else (),
+                } if (job.metadata or {}).get("guia_da_equipe") else {}
+                result = await connector.fetch_guide(existing_auth, dest, **team)
                 result.setdefault("steps", [])
                 result["steps"] = list(result["steps"]) + [
                     f"Guia existente reaproveitada: {existing_auth}"
@@ -982,7 +1017,7 @@ class GuideOrchestrator:
                 result = await connector.authorize_consultation(
                     card_number=job.card_number,
                     patient_name=job.patient_name,
-                    cbo=job.doctor_cbo or self.DEFAULT_CBO,
+                    cbo=job.doctor_cbo or self.DEFAULT_CBO,  # com pedido, o solicitante é o médico que assina (ginecologista)
                     procedure_codes=list(codes),
                     appointment_date=job.appointment_date,
                     appointment_time=job.appointment_time or "09:00",
@@ -992,6 +1027,7 @@ class GuideOrchestrator:
                     order_pdf=(order or {}).get("pdf"),
                     order_date=(order or {}).get("date", ""),
                     quantities=quantities if order else None,
+                    guide_check=guide_check,
                     **self._benner_package(job),
                 )
 
@@ -1033,6 +1069,7 @@ class GuideOrchestrator:
             screenshot_path=result.get("screenshot_path") or None,
             steps_executed=steps,
             ai_provider_used="benner-wes-deterministic",
+            igut_print=str(result.get("igut_print") or ""),
         )
 
     async def _execute_maida_gdf(
@@ -1046,6 +1083,7 @@ class GuideOrchestrator:
         slow_mo_override: int | None = None,
         record_video_dir: str | None = None,
         order: SpSadtRequest | None = None,
+        guide_check: Any = None,
     ) -> PortalExecutionResult:
         """Executa o fluxo determinístico do portal INAS — GDF Saúde (Maida Health).
 
@@ -1095,6 +1133,7 @@ class GuideOrchestrator:
             self.store.update_job(job.id, metadata_patch={"portal_sent_at": now})
             self.store.record_event(job.id, "PORTAL_REQUEST_SENT", "Solicitação enviada ao GDF. Daqui em diante, só se acompanha.")
 
+        connector.on_number = lambda number: self._keep_number(job.id, number)
         async with connector:
             if number or sent_at:
                 result = await connector.fetch_guide(
@@ -1104,7 +1143,7 @@ class GuideOrchestrator:
                     codes=tuple(job.procedure_codes or route.procedure_codes) if route.requires_medical_order_attachment else (),
                 )
             elif order:
-                result = await connector.authorize_with_order(order, self.pack.portals["gdf_saude"]["sp_sadt"], sent=sent)
+                result = await connector.authorize_with_order(order, self.pack.portals["gdf_saude"]["sp_sadt"], sent=sent, guide_check=guide_check)
             else:
                 result = await connector.authorize_consultation(
                     card_number=job.card_number,
@@ -1112,13 +1151,14 @@ class GuideOrchestrator:
                     patient_name=job.patient_name,
                     doctor_name=job.doctor_name,
                     doctor_crm=job.doctor_crm,
-                    cbo=job.doctor_cbo or self.DEFAULT_CBO,
+                    cbo=job.doctor_cbo,
                     specialty=job.specialty or "Ginecologia e Obstetrícia",
                     procedure_codes=list(codes),
                     appointment_date=job.appointment_date,
                     appointment_type=job.appointment_type or "Consulta",
                     cid=cid,
                     sent=sent,
+                    guide_check=guide_check,
                 )
 
         if getattr(connector, "card_confirmed", ""):
@@ -1159,6 +1199,7 @@ class GuideOrchestrator:
             screenshot_path=result.get("screenshot_path") or None,
             steps_executed=steps,
             ai_provider_used="maida-gdf-deterministic",
+            igut_print=str(result.get("igut_print") or ""),
         )
 
     def _igut_scraper(self, dry_run: bool = False) -> IgutWebScraper:
@@ -1245,6 +1286,36 @@ class GuideOrchestrator:
             close_result,
         )
         return close_result
+
+    async def igut_attach_print(self, job: GuideJob, exec_result: PortalExecutionResult) -> GuideJob:
+        """Guia em análise ou autorizada em parte: o print do convênio vai para os arquivos da paciente e, em análise, a agenda fica "Em Análise".
+
+        Uma vez só por guia e situação: acompanhar de novo não enche o prontuário de prints. O que falhou é tentado na próxima vez.
+        """
+        kind, number = exec_result.igut_print, exec_result.guide_number or ""
+        separate = str(job.metadata.get("guia") or ("segunda" if job.batch_index else ""))
+        saved = dict(job.metadata.get("igut_print") or {})
+        same = saved.get("tipo") == kind and saved.get("numero") == number
+        print_there = same and bool(saved.get("print"))
+        status_there = kind != "em_analise" or bool(separate) or (same and bool(saved.get("status")))
+        pela_equipe = kind == "em_analise" and job.metadata.get("agenda_em_analise")  # a agenda já estava assim, com o print de quem pediu
+        if (print_there and status_there) or pela_equipe or self.settings.automation_mode == "SHADOW":
+            return job
+        day = str(job.appointment_date or "")[:10]
+        try:
+            async with self._igut_scraper(dry_run=False) as scraper:
+                done = await scraper.attach_print(
+                    appointment_id=str(job.metadata.get("igut_parent_id") or job.igut_appointment_id), image_path=exec_result.screenshot_path or "",
+                    guide_number=number, em_analise=kind == "em_analise", expected_patient_id=str(job.metadata.get("patient_id") or ""),
+                    doctor_name=job.doctor_name, appointment_type=job.appointment_type or "Consulta", procedure_codes=job.procedure_codes or [],
+                    appointment_date_ddmm=f"{day[8:10]}/{day[5:7]}" if len(day) == 10 else "", separate_guide=separate, print_there=print_there,
+                )
+        except Exception as exc:  # noqa: BLE001 - a guia já foi pedida: o iGUT fica para a próxima vez
+            logger.warning("iGUT: o print da guia do atendimento %s não foi guardado: %s", job.igut_appointment_id, exc)
+            done = {"errors": ["Não consegui guardar o print da guia no iGUT. O sistema tenta de novo na próxima vez."]}
+        now = {"tipo": kind, "numero": number, "print": bool(done.get("print_uploaded")), "status": bool(done.get("status_changed")), "erros": done.get("errors") or []}
+        self.store.record_event(job.id, "IGUT_PRINT", f"Print da guia no iGUT: {now['print']}; status Em Análise: {now['status']}", now)
+        return self.store.update_job(job.id, metadata_patch={"igut_print": now}) or job
 
     async def process_jobs(self, job_ids: list[str], **options: Any) -> list[dict[str, Any]]:
         """Um atendimento depois do outro. Um erro inesperado vira pendência daquele atendimento, e os outros seguem."""

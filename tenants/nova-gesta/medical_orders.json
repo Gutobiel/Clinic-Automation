@@ -17,16 +17,18 @@
   ],
   "unidade_padrao": "Asa Norte",
   "medico": "MARCONDES CARNEIRO LEITE JUNIOR",
-  "_tuss": "Endovaginal do 1º trimestre: 40901300, o código que a equipe usou na única guia desse exame no GDF (14/10/2026) e o único do tipo na lista do GDF; a pergunta à equipe continua. tuss (nas regras): o código da guia quando 'Códigos e Guia' não tem o código do exame e não há regra aprendida. Só códigos que a equipe usou nas guias do GDF para o mesmo exame (histórico do portal, set a dez/2026; nutrição: 7 de 7 guias com 50000560 + antropometria + bioimpedância) e que o convênio aceita (lista 'Códigos para Atendimento' do iGUT). O código que a equipe lança em Códigos e Guia sempre vale mais.",
+  "_tuss": "Endovaginal do 1º trimestre: 40901297, na tabela dos dois convênios e nas 13 guias de out. a dez./2026 lidas no iGUT (GDF 6, Saúde Caixa 7). tuss (nas regras): o código da guia quando 'Códigos e Guia' não tem o código do exame e não há regra aprendida. Só códigos que a equipe usou nas guias do GDF para o mesmo exame (histórico do portal, set a dez/2026; nutrição: 7 de 7 guias com 50000560 + antropometria + bioimpedância) e que o convênio aceita (lista 'Códigos para Atendimento' do iGUT). O código que a equipe lança em Códigos e Guia sempre vale mais.",
   "pelo_codigo": {
     "_": "Marcações de nome genérico: o que é feito está no código lançado em Códigos, no iGUT. Só vale se for exatamente este código (visto em 46 de 46 coletas autorizadas).",
     "_tipos": "O tipo inteiro, sem a duração (30 min). Um tipo que diz o exame ('Procedimento - Implante...') não entra. ECOGRAFIA AMBULATORIAL só quando não há tipo secundário (que diz o exame).",
-    "tipos": ["PROCEDIMENTO", "PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO", "ECOGRAFIA AMBULATORIAL"],
+    "_rotina_ginecologica": "Com ginecologista é exame, como um combo, e não consulta: valem os códigos lançados (de out. a dez./2026, sempre 41301099 nos dois convênios). Na agenda do biomédico é laboratório e não pede guia (agendas_sem_guia).",
+    "tipos": ["PROCEDIMENTO", "PROCEDIMENTO - AMBULATORIO", "ROTINA PREVENTIVO", "ROTINA GINECOLOGICA", "ECOGRAFIA AMBULATORIAL"],
     "_codigos": "Só códigos cujo nome na tabela TUSS diz um exame só, sem dúvida (nomes vistos em Códigos e Guia, no iGUT, em 28/12/2026). 40901203 é 'Órgãos superficiais (tireóide...)'; 40901211 é 'Estruturas superficiais (cervical ou axila...)': com quantidade 2, as duas axilas, como em todos os COMBOs do GDF. 'x2' quer dizer quantidade 2. Obstétricas (28/12/2026): 40901246 'Obstétrica com Doppler colorido', 40901238 'Obstétrica', 40901254 'Obstétrica com translucência nucal'. A morfológica (40901262) não diz o trimestre: fica de fora. Código fora daqui, ou Doppler que sobra: uma pessoa confere.",
     "codigos": {"41301099": "COLETA DE PREVENTIVO", "40901300": "TRANSVAGINAL", "40901122": "ABDOME TOTAL", "40901114": "ECOGRAFIA MAMARIA", "40901211x2": "ECOGRAFIA AXILAR BILATERAL",
                 "40901246": "OBSTETRICA DOPPLER", "40901238": "ECOGRAFIA OBSTETRICA SIMPLES", "40901254": "TRANSLUCENCIA NUCAL", "40901084": "ECOCARDIOGRAMA FETAL"},
-    "_conjuntos": "Quando a leitura código a código não fecha (no Saúde Caixa a equipe lança o COMBO com quantidade 1 nas axilas e no Doppler), o conjunto exato de códigos do COMBO, como a equipe monta, diz que é o COMBO. Vale só o conjunto inteiro, sem código a mais ou a menos. As quantidades da guia continuam as de Códigos e Guia.",
+    "_conjuntos": "Quando a leitura código a código não fecha (no Saúde Caixa a equipe lança o COMBO com quantidade 1 nas axilas e no Doppler), o conjunto exato de códigos do COMBO, como a equipe monta, diz que é o COMBO. Vale só o conjunto inteiro, sem código a mais ou a menos. As quantidades da guia continuam as de Códigos e Guia. Só a oximetria (41401514) é a marcação da triagem: a equipe marca consulta, coleta e triagem com o mesmo nome (Rotina Preventivo). Junto da coleta na mesma marcação, uma pessoa confere.",
     "conjuntos": {
+      "41401514": "TRIAGEM",
       "40901114+40901122+40901203+40901211+40901300+40901386": "COMBO",
       "40901114+40901203+40901211+40901300+40901386": "COMBO SEM ABDOME",
       "40901114+40901122+40901203+40901211+40901300+40901360+40901386": "COMBO COM CAROTIDAS"
@@ -34,24 +36,68 @@
     "_pares": "Cada Doppler (40901386) vai com um exame: um com a transvaginal, outro com a tireoide. Quantidade 2 de Doppler cobre os dois.",
     "pares": {"40901300+40901386": "TRANSVAGINAL DOPPLER", "40901203+40901386": "ECOGRAFIA TIREOIDE DOPPLER"}
   },
+  "aguarda_ok": {
+    "_": "Tabela código -> pedido (documento único de 29/12/2026, 3.2), tirada dos casos já autorizados no mesmo convênio (out. a dez/2026: guia do iGUT x pedido do Prontuário). Liberada pelo Lucas em 30/12/2026 e conferida de novo com o ano inteiro de guias do GDF (4.417) e com os códigos lançados no Saúde Caixa desde agosto. Com 'liberado' em false, o sistema só mostra a proposta e deixa com uma pessoa.",
+    "liberado": true,
+    "exames": [
+      {"id": "morfologica_1", "tuss": ["40901254", "40901300", "40901386"], "termos": ["MORFOLOG", "TRI1"], "aceita": ["ECOGRAFIA", "FETAL"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO I TRIMESTRE", "marcar": "TODOS", "lista_tem": "OBSTÉTRICA COM TRANSLUCÊNCIA NUCAL", "cid": "Z34"},
+      {"id": "morfologica_2", "tuss": ["40901262", "40901300", "40901386"], "termos": ["MORFOLOG", "TRI2"], "aceita": ["ECOGRAFIA", "FETAL"], "grupo": "Ecografia", "subgrupo": "MORFOLÓGICA DO II TRIMESTRE", "marcar": "TODOS", "lista_tem": "ECOGRAFIA MORFOLÓGICA DO II TRIMESTRE", "cid": "Z34"},
+      {"id": "carotidas_vertebrais", "tuss": ["40901360"], "termos": ["CAROTIDA", "VERTEBRA"], "aceita": ["ECOGRAFIA", "ARTERIAS", "DOPPLER", "FLUXOMETRIA"], "grupo": "Ecografia", "subgrupo": "COMBO GINECOLÓGICO", "marcar": ["ECOGRAFIA DE ARTÉRIAS CARÓTIDAS E VERTEBRAIS COM DOPPLERFLUXOMETRIA"], "cid": "Z01.4"},
+      {"id": "ecocardiograma", "tuss": ["40901106"], "termos": ["ECOCARDIOGRAMA", "TRANSTORACIC"], "aceita": [], "grupo": "Cardiologia", "subgrupo": "CARDIOLÓGICOS", "marcar": ["ECOCARDIOGRAMA"], "cid": "I10"},
+      {"id": "ecg", "tuss": ["40101010"], "termos": [["ECG", "ELETROCARDIO"]], "aceita": ["CONVENCIONAL"], "grupo": "Cardiologia", "subgrupo": "CARDIOLÓGICOS", "marcar": ["ECG CONVENCIONAL"], "cid": "I10"}
+    ],
+    "relatorios": [
+      {"id": "colposcopia", "tuss": ["41301544", "41301552", "40201023"], "termos": ["COLPOSCOPIA"], "aceita": ["VULVOSCOPIA", "ANUSCOPIA", "VIDEO"], "filtro": "colpo/vulvo", "modelo": "COLPO/VULVO/ANUS", "cids": ["Z01.4"]}
+    ],
+    "codigos": {"40901262": "MORFOLOGICA TRI2", "40901211": "ECOGRAFIA AXILAR BILATERAL", "40901203": "ECOGRAFIA TIREOIDE DOPPLER", "40901360": "CAROTIDAS VERTEBRAIS",
+                "40901106": "ECOCARDIOGRAMA TRANSTORACICO", "40101010": "ECG", "41301544": "COLPOSCOPIA"},
+    "_so_acompanhado": "Só vale junto de outro exame. Axila (40901211): na agenda a quantidade costuma ficar 1, mas junto dos exames do COMBO são as duas axilas (187 das 195 guias do GDF em 2026 levam 2). Sozinha com quantidade 1 não diz qual é a região: uma pessoa. O Doppler (40901386) não conta como outro exame.",
+    "so_acompanhado": ["40901211"],
+    "_conjuntos_primeiro": "O conjunto inteiro diz o pedido, antes da leitura código a código. A carótida muda de lugar: sozinha no GDF é a do combo (Z01.4); com ecocardiograma ou ECG, e sozinha no Saúde Caixa, é a de Cardiologia (I10).",
+    "conjuntos_primeiro": {
+      "40901254+40901300+40901386": "MORFOLOGICA TRI1",
+      "40901262+40901300+40901386": "MORFOLOGICA TRI2",
+      "40901360": {"GDF": "CAROTIDAS VERTEBRAIS", "SAUDE CAIXA": "DOPPLER CAROTIDAS"},
+      "40901106+40901360": "ECOCARDIOGRAMA TRANSTORACICO + DOPPLER CAROTIDAS",
+      "40101010+40901106": "ECOCARDIOGRAMA TRANSTORACICO + ECG",
+      "40101010+40901106+40901360": "ECOCARDIOGRAMA TRANSTORACICO + ECG + DOPPLER CAROTIDAS",
+      "40201023+41301544+41301552": "COLPOSCOPIA"
+    },
+    "_exemplos": "Casos autorizados que provam cada linha, por convênio. Sem exemplo em um convênio, a linha não vale nele.",
+    "exemplos": {
+      "40901262": {"GDF": 3, "SAUDE CAIXA": 4}, "40901254": {"GDF": 7, "SAUDE CAIXA": 5}, "40901360": {"GDF": 19, "SAUDE CAIXA": 7},
+      "40901211": {"GDF": 29, "SAUDE CAIXA": 9}, "40901203": {"GDF": 17, "SAUDE CAIXA": 6}, "40901106": {"GDF": 7, "SAUDE CAIXA": 3},
+      "40101010": {"GDF": 7, "SAUDE CAIXA": 2}, "41301544": {"GDF": 24, "SAUDE CAIXA": 1}
+    }
+  },
+  "sem_pedido_pronto": {
+    "_": "Códigos em que o sistema não tem como fazer o pedido, e o que dizer para a pessoa (documento único, 3.2 e 4.8).",
+    "_diu": "Lido em 30/12/2026: 53 guias de DIU do GDF em 2026 (CID Z30 na maioria; Z30.0 e Z30.1 em poucas) e os pedidos do prontuário nos dois convênios. O relatório é escrito pelo médico da consulta anterior. Em 45 das 53, a guia leva também o código do dispositivo, que não é da tabela 22 e que o sistema ainda não pede.",
+    "31303293": "Inserção de DIU hormonal. O médico da consulta escreve o relatório com o histórico da paciente, CID Z30, e a guia leva dois códigos: 31303293 e o do dispositivo (Mirena 0000064078 ou Kyleena 0000079787). O sistema ainda não pede o código do dispositivo: a equipe faz esta guia.",
+    "31303269": "Inserção de DIU não hormonal. O médico da consulta escreve o relatório com o histórico da paciente, CID Z30. São só 4 guias em 2026, todas do GDF: a equipe faz esta guia.",
+    "40901211": "Estruturas superficiais, sozinha e com quantidade 1. Com quantidade 2 são as duas axilas, e o sistema faz (187 das 195 vezes no GDF em 2026). Com 1, pode ser uma axila só ou outra região: confira a quantidade em Códigos e Guia, ou qual é o exame.",
+    "31303072": "Não há nenhuma guia com este código em 2026 no GDF, nem lançamento no Saúde Caixa desde agosto. O médico diz qual pedido fazer."
+  },
   "pacotes_mensais": [
     {
-      "_": "Fisioterapia no GDF: a equipe pede UMA guia por mês para cada paciente, com todas as sessões do mês como quantidade (visto no histórico do GDF de set a dez/2026: 50000179 sessão + 20203020 eletroestimulação + 20103131 biofeedback, às vezes 40104010 dinamometria, de 3 a 5). A guia vai com a primeira sessão do mês; os códigos são copiados da última guia de fisioterapia da paciente no GDF. Sem guia anterior, a equipe decide. Lucas, 28/12/2026.",
-      "nome": "Fisioterapia",
-      "regras": ["fisioterapia"],
-      "convenios": ["GDF"],
-      "codigo_da_sessao": "50000179",
-      "codigos": ["50000179", "20203020", "20103131"],
-      "copiar_da_ultima": true
+      "_": "GDF (documento único de 29/12/2026, 4.2): paciente que já fez a primeira consulta tem UMA guia por mês, com uma sessão por semana até o fim do mês, a partir da primeira sessão da guia. Os códigos são os da última guia de sessão no GDF; sem ela, os de 'codigos' (sessão + biofeedback). A guia da primeira consulta não serve de modelo. primeira_vez: o código da consulta da especialidade, que vai sozinho, x1, na primeira guia da paciente nova; tirado das guias de 2026 no portal do GDF (fisio 50000144 em 18/02 e 10/03; fono 50000586 em 28/04, três pacientes; psicologia 50000462 em 09/04 e 31/07).",
+      "nome": "Fisioterapia", "regras": ["fisioterapia"], "convenios": ["GDF"], "codigo_da_sessao": "50000179",
+      "codigos": ["50000179", "20103131"], "copiar_da_ultima": true, "codigos_de_consulta": ["50000144"], "primeira_vez": "50000144"
     },
     {
-      "_": "Psicologia no Saúde Caixa: a equipe pede uma guia por mês com 50000470 (sessão de psicoterapia individual) e as sessões do mês como quantidade (no portal: 16/10 x5, 03/11 x4, 05/11 x4, 11/12 x4). O código está na lista 'Códigos para Atendimento' do Saúde Caixa no iGUT. Lido em 29/12/2026.",
-      "nome": "Psicologia",
-      "regras": ["psicologia"],
-      "convenios": ["SAUDE CAIXA", "CAIXA"],
-      "codigo_da_sessao": "50000470",
-      "codigos": ["50000470"],
-      "copiar_da_ultima": false
+      "_": "GDF: 50000616 é a sessão de fono, visto no histórico com 4 ou 5 por mês.",
+      "nome": "Fonoaudiologia", "regras": ["fonoaudiologia"], "convenios": ["GDF"], "codigo_da_sessao": "50000616",
+      "codigos": ["50000616"], "copiar_da_ultima": true, "codigos_de_consulta": ["50000586"], "primeira_vez": "50000586"
+    },
+    {
+      "_": "GDF: 50000470 é a sessão de psicoterapia individual (guia de 5 sessões no histórico).",
+      "nome": "Psicologia", "regras": ["psicologia"], "convenios": ["GDF"], "codigo_da_sessao": "50000470",
+      "codigos": ["50000470"], "copiar_da_ultima": true, "codigos_de_consulta": ["50000462"], "primeira_vez": "50000462"
+    },
+    {
+      "_": "Saúde Caixa (4.2): não copia a regra do GDF. Segue a última guia autorizada em Arquivos e Imagens, com os mesmos códigos e quantidades; outra só quando as sessões dela acabam. primeira_guia: os códigos e as quantidades da paciente que ainda não tem guia, lidos nos PDFs das guias da equipe em 30/12/2026 (fisio: 6 guias de nov. e dez/2026 de 3 pacientes, 50000144 x1 + 20203020 x4, e uma x5 em mês de 5 semanas; fono: 3 guias de dez/2026, 50000616 x4; o laser 31602215, que vai junto, nunca é autorizado). Psicologia: nenhuma paciente nova desde agosto, uma pessoa decide.",
+      "primeira_guia": {"fisioterapia": {"50000144": 1, "20203020": 4}, "fonoaudiologia": {"50000616": 4}},
+      "nome": "Terapia", "regras": ["fisioterapia", "fonoaudiologia", "psicologia"], "convenios": ["CAIXA"], "modo": "ultima_guia", "validade_dias": 120
     }
   ],
   "triagem_junto": {
@@ -65,10 +111,17 @@
     "208677": "Mastologista",
     "100496": "Pediatra"
   },
+  "cbo_por_especialidade": {
+    "_": "CBO de quem não tem um em doctors.json, pela especialidade do profissional do agendamento. Só os que aparecem no cadastro da clínica no iGUT; especialidade que não está aqui gera um aviso só por profissional.",
+    "GINECO": "225250", "OBSTET": "225250", "PEDIATR": "225124", "CARDIO": "225120", "FONO": "223810", "FISIO": "223605"
+  },
+  "acompanhar_em_analise": {
+    "_": "De quantas em quantas horas o painel aberto vê sozinho, no portal, as guias em análise e muda a agenda para Autorizado. 0 = só quando alguém clica em Iniciar ou em Ver agora. Uma vez por dia (Lucas, 30/12/2026). Precisa do iGUT aberto e logado.",
+    "a_cada_horas": 24
+  },
   "estado_da_agenda": {
     "_": "Estado que a equipe marca no agendamento do iGUT (status avulso). Estes vão para uma pessoa: o programa não pede pedido nem guia.",
     "RETORNO": "A agenda marca este atendimento como Retorno: a equipe confirma se precisa de guia nova.",
-    "EM ANALISE": "A agenda marca este atendimento como Em Análise: a equipe já pediu a guia ao convênio. Não peço outra.",
     "CARTEIRINHA VENCIDA": "A agenda marca a carteirinha como vencida: a equipe atualiza a carteirinha antes da guia.",
     "AUTORIZACAO NEGADA": "A agenda marca a autorização como negada: a equipe decide o que fazer. Não peço de novo.",
     "CORTESIA": "A agenda marca este atendimento como cortesia: não há guia de convênio."
@@ -93,6 +146,16 @@
   },
   "palavras_neutras": ["A", "O", "E", "DE", "DO", "DA", "DOS", "DAS", "EM", "NO", "NA", "COM", "PARA", "POR", "AO", "EXAME", "EXAMES", "AMBULATORIAL", "AMBULATORIO"],
   "_sem_guia": "Regra de 'pular' com sem_guia: o programa não pede guia nenhuma. Sem isso ele pedia a de consulta (10101012). Caso real, 29/12/2026: duas guias de consulta para laboratório no Saúde Caixa, canceladas no mesmo dia.",
+  "retorno": {
+    "_": "Consulta com o mesmo profissional pouco depois de outra (documento único de 29/12/2026, 4.7). Até 'retorno' dias não pede guia; depois, guia nova, sem perguntar. 15 dias nos dois convênios (equipe e Lucas, 30/12/2026). O edital do INAS 01/2024, item 12.4, fala em 30 no GDF, mas a equipe pede guia a partir do 16º dia. Pré-natal e sessão de terapia não são retorno.",
+    "GDF": {"retorno": 15},
+    "SAUDE CAIXA": {"retorno": 15}
+  },
+  "consulta_antiga": {"_": "Documento único 3.4: finalizar a consulta aberta de um dia anterior e começar uma nova. A de hoje nunca é tocada.", "finalizar": true},
+  "validade_do_pedido": {
+    "_": "Dias que o pedido médico vale, contados da emissão (documento único de 29/12/2026, erro 4). GDF: Portaria INAS 107/2025, art. 43, §1º (os 180 dias do 'tratamento seriado' ficam de fora até a clínica confirmar). Saúde Caixa: manual RH 223. 'padrao': os outros convênios.",
+    "GDF": 60, "SAUDE CAIXA": 30, "padrao": 30
+  },
   "tabelas_igut": {
     "_": "Convênio na agenda -> nome da tabela em Config > Tabelas, no iGUT (vídeo de 29/12/2026). É a lista certa dos códigos de cada convênio.",
     "GDF": "GDF", "SAUDE CAIXA": "SAUDE CAIXA", "POSTAL SAUDE": "POSTAL", "TJDF": "TJDFT", "TJDFT": "TJDFT", "STJ": "PRO-SER (STJ)",
@@ -102,17 +165,23 @@
   },
   "carteirinhas": {
     "_": "Para ler o número na foto dos arquivos do iGUT (core/connectors/card_photo.py). marcas: a foto tem uma palavra de cada grupo. tamanhos: dígitos do número. codigo_igual: a carteirinha repete os primeiros dígitos no 'Código beneficiário'. Medido em 33 pacientes com número digitado (29/12/2026): 26 iguais, 7 para uma pessoa, nenhum errado. gravar_no_cadastro: só ligar depois de testar no cadastro de teste do iGUT; desligado, o painel avisa para digitar.",
-    "gravar_no_cadastro": false,
-    "GDF": {"marcas": [["INAS", "GDF"], ["SEGMENTA", "INICIO", "VALIDADE"]], "tamanhos": [9, 14]},
-    "SAUDE CAIXA": {"marcas": [["CAIXA"], ["CARTAO", "BENEFICIARIO"]], "tamanhos": [16], "codigo_igual": 12}
+    "gravar_no_cadastro": true,
+    "GDF": {"marcas": [["INAS", "GDF"], ["SEGMENTA", "INICIO", "VALIDADE"]], "tamanhos": [9, 14], "guia": "\\b(2326|2073)\\b"},
+    "SAUDE CAIXA": {"marcas": [["CAIXA"], ["CARTAO", "BENEFICIARIO", "SUPLETIVA"]], "tamanhos": [16], "codigo_igual": 12, "nome_acima": ["SUPLETIVA"], "guia": "\\b31292-?4\\b"}
   },
-  "agendas_sem_guia": {"LABORATORIO": "Laboratório: o programa não pede guia. Os exames têm códigos próprios, e a equipe cuida."},
+  "agendas_sem_guia": {
+    "LABORATORIO": "Fora da automação: laboratório. Os exames têm códigos próprios, e a equipe cuida.",
+    "BIOMEDIC": "Fora da automação: laboratório. Os exames têm códigos próprios, e a equipe cuida.",
+    "MEDICACAO": "Fora da automação: medicação. Por enquanto, a equipe cuida.",
+    "THAUANA DIAS": "Fora da automação: a Dra. Thauana não está atendendo. As guias dela não são feitas."
+  },
   "pular": [
     {"termos": ["PEZINHO"], "sem_guia": true, "motivo": "Teste do pezinho é só particular."},
     {"termos": ["OSTEOPATIA", "INFANTIL"], "sem_guia": true, "motivo": "Osteopatia infantil é só particular."},
     {"termos": ["FISIO", "INFANTIL"], "sem_guia": true, "motivo": "Fisioterapia infantil é só particular."},
     {"termos": ["TRANSVAGINAL", "PREPARO"], "aceita": ["ECOGRAFIA"], "sem_guia": true, "motivo": "Transvaginal com preparo intestinal é só particular."},
-    {"termos": [["LAB", "LABORAT"]], "sem_guia": true, "motivo": "Laboratório está fora por enquanto."},
+    {"termos": [["LAB", "LABORAT"]], "sem_guia": true, "motivo": "Fora da automação: laboratório está fora por enquanto."},
+    {"termos": [["MEDICACAO", "NORIPURUM"]], "sem_guia": true, "motivo": "Fora da automação: medicação. Por enquanto, a equipe cuida."},
     {"termos": ["RESSONANCIA"], "sem_guia": true, "motivo": "A clínica não faz."},
     {"termos": ["REVISAO", "LAUDO"], "aceita": ["MAMOGRAFIA"], "sem_guia": true, "motivo": "A clínica não faz."},
     {"termos": ["COPROLOGICO"], "sem_guia": true, "motivo": "A clínica não faz."},
@@ -128,7 +197,7 @@
     {"termos": [["PILATES", "DRENAGEM", "HIDROGINASTICA"]], "sem_guia": true, "motivo": "A clínica não faz."},
     {"termos": [["ACUPUNTURA", "LASER"]], "sem_guia": true, "motivo": "É só particular."},
     {"termos": [["IMPLANO", "CARIOTIPO", "FOLICUL", "HIPERBARICA"]], "aceita": ["ECOGRAFIA", "FETAL", "CONCEPCAO", "CONTRACEPCAO"], "sem_guia": true, "motivo": "Não é a clínica que faz a autorização."},
-    {"termos": ["ROTINA", ["TRI1", "TRI2", "TRI3", "TROMBOFILIA", "DHEG", "CONTROLE", "GINECOLOGICA", "ECLAMPSIA"]], "sem_guia": true, "motivo": "Rotina de laboratório está fora por enquanto."},
+    {"termos": ["ROTINA", ["TRI1", "TRI2", "TRI3", "TROMBOFILIA", "DHEG", "CONTROLE", "ECLAMPSIA"]], "sem_guia": true, "motivo": "Rotina de laboratório está fora por enquanto."},
     {"termos": ["CORTESIA"], "sempre": true, "sem_guia": true, "motivo": "Cortesia: não há autorização de convênio."},
     {"termos": [["COPARTICIPACAO", "TRANSACO", "TRANSASOCO", "REPASSE", "BLOQUEADO"]], "sempre": true, "sem_guia": true, "motivo": "Não é atendimento de paciente."},
     {"termos": ["EMERGENCIA"], "motivo": "Atendimento aberto pela aba Emergência, não é horário da agenda."}
@@ -136,8 +205,10 @@
   "consulta": {
     "aceita": ["PRIMEIRA", "1", "1A", "GINECO", "OBSTETR", "PRENATAL", "GESTANTE", "CONSULTORIO", "SEMANAL", "TRIAGEM", "OXIMETRIA", "NAO", "INVASIVA"],
     "acrescentar": false,
-    "sem_triagem": ["POSTAL", "AMIL", "FASCAL", "CBMDF", "PLENUM", "TST", "BRB", "PMDF", "TRT"],
-    "coleta_talvez": {"dias_sem_consulta": 180, "nunca_convenio": ["AMIL", "PLENUM", "CBMDF"], "nunca_profissional": ["MARCONDES CARNEIRO LEITE JUNIOR"]}
+    "_acrescenta_na_lista": "O agendamento marca só a consulta; quem autoriza acrescenta a triagem e a coleta (Lucas, 30/12/2026). Conferido nas guias do GDF de jul. a dez/2026 e na agenda do Saúde Caixa de nov. e dez/2026: triagem em toda consulta de ginecologia e obstetrícia; coleta só com ginecologista, nunca em pré-natal. O GDF autoriza 2 coletas em 365 dias: com 2, negou 66 de 67. Menor de idade: a coleta não entra sozinha.",
+    "acrescenta_na_lista": {"convenios": ["GDF", "CAIXA"], "coleta": {"maximo": 2, "em_dias": 365, "idade_minima": 18}},
+    "sem_triagem": ["POSTAL", "AMIL", "FASCAL", "CBMDF", "PLENUM", "TST", "BRB", "PMDF", "TRT", "CAESAN", "CONAB"],
+    "coleta_talvez": {"dias_sem_consulta": 180, "nunca_convenio": ["AMIL", "PLENUM", "CBMDF", "BRB", "CAESAN", "CONAB"], "nunca_profissional": ["MARCONDES CARNEIRO LEITE JUNIOR"]}
   },
   "guias": {
     "triagem": {"tipo": "Triagem", "codigos": ["41401514"]},
@@ -171,13 +242,23 @@
     {"id": "triagem", "guia": "triagem", "termos": [["TRIAGEM", "OXIMETRIA"]], "aceita": ["NAO", "INVASIVA"], "grupo": "Ecografia", "subgrupo": "SEM CATEGORIA", "marcar": ["TRIAGEM", "OXIMETRIA NÃO INVASIVA"], "no_pdf": ["OXIMETRIA NÃO INVASIVA"], "cid": "R06.0"}
   ],
   "relatorios": [
-    {"id": "nutricao", "codigos_junto_por_convenio": {"SAUDE CAIXA": ["20101090", "20101104"], "_": "Saúde Caixa: 50000560 + antropometria + bioimpedância, como no vídeo da equipe (sem o 41301048)."}, "tuss": ["50000560"], "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"],
+    {"id": "nutricao", "sempre_junto": ["GDF", "CAIXA"], "tuss": ["50000560"], "fora_da_tabela": ["CAIXA"], "_fora_da_tabela": "O 50000560 não está na tabela do Saúde Caixa no iGUT, mas está nas 4 guias de nutrição autorizadas que foram lidas (out. a dez/2026).", "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"],
      "codigos_junto": ["20101090", "20101104", "41301048"],
-     "_codigos_junto": "Antropometria (20101090) e bioimpedância (20101104 e 41301048) vão na guia junto da consulta de nutrição, como a equipe fez (GDF, 06/11/2026) e o modelo pede. Lucas, 28/12/2026. Só os que o convênio aceita."},
+     "_codigos_junto": "Nutrição vai sempre com antropometria (20101090) e bioimpedância (20101104 e 41301048), nos dois convênios (documento único de 29/12/2026, 4.3; nas guias antigas, 3 de 4 do Saúde Caixa e 2 de 3 do GDF têm os três)."},
     {"id": "fonoaudiologia", "tuss": ["50000616"], "_tuss": "50000616 Sessão Individual Ambulatorial de Fonoaudiologia: na aba -TIPO- dos Códigos do iGUT (Saúde Caixa) e na tabela do GDF, como o Lucas mostrou. O modelo do pedido é SESSÃO FONO.", "termos": ["FONO"], "filtro": "sessão fono", "modelo": "SESSÃO FONO", "cids": ["P92.5", "N64.0"]},
     {"id": "fisioterapia", "termos": ["FISIO"], "aceita": ["PELVICA"], "filtro": "relatório clínico fisio", "modelo": "Relatório Clínico Fisioterapeutico", "cids": ["R10.2", "N80.0"], "_cids": "R10.2 primeiro: é o CID das guias de fisioterapia da equipe no GDF (out e nov/2026); a guia leva o primeiro que estiver no PDF.", "cids_modo": "qualquer", "aviso": "O modelo traz justificativa de assoalho pélvico e 4 sessões. Confirme que é o caso."},
     {"id": "psicologia", "termos": [["PSICOLOG", "PSICOTERAP"]], "filtro": "psicólogo", "modelo": "Encaminho paciente para acompanhamento com psicólogo", "cids": ["F41"], "aviso": "O modelo traz CID F41 (ansiedade) e 10 sessões. Confirme que é o caso."}
   ],
+  "segundo_documento": {
+    "_": "Terapias e nutrição (documento único de 29/12/2026, 4.4): relatório + pedido com CID em Exames. O modelo ainda não existe na aba Exames do iGUT (conferido em 29/12/2026). Os textos são os que a equipe escreveu à mão em 02/10/2026 (nutrição e fono); os CIDs são os do documento da clínica. Fisioterapia e psicologia: não há pedido antigo em Exames, o médico escreve. conferido_pelo_medico: só ligar depois que ele conferir e os modelos existirem.",
+    "conferido_pelo_medico": false,
+    "modelos": {
+      "nutricao": {"nome": "Nutrição", "texto": ["Acompanhamento Nutricional", "Avaliação da Composição Corporal por Bioimpedância/ Antropometria"], "cids": ["E63.9"]},
+      "fonoaudiologia": {"nome": "Fonoaudiologia", "texto": ["SESSÃO FONOAUDIOLOGIA"], "cids": ["P92.5", "N64.0"]},
+      "fisioterapia": {"nome": "Fisioterapia", "texto": [], "cids": ["N80.0", "R10.2"]},
+      "psicologia": {"nome": "Psicologia", "texto": [], "cids": ["F41"]}
+    }
+  },
   "terapias_aceitam": ["SEMANAL", "SESSAO", "SESSOES", "CONSULTA", "AVALIACAO", "TERAPIA", "ATENDIMENTO", "ACOMPANHAMENTO", "ENCAMINHAMENTO", "PRIMEIRA", "1", "1A", "INDIVIDUAL", "CONSULTORIO"],
   "nao_medicos": ["ENFERM", "TECNIC", "NUTRI", "FONO", "FISIO", "PSICOLOG", "PSICOTERAP"],
   "modelos_proibidos": [

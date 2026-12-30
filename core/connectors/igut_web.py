@@ -306,65 +306,8 @@ class IgutWebScraper:
             return result
 
         page = self._page
-        # A aplicação iGUT é uma SPA carregada na raiz (/) onde moram os modais oficiais
-        # (#myModal2 / #formPacienteAgendado, #myModalExamesNovo e #myModalConsultaPdf).
-        if not page.url.startswith(self.base_url) or "/usuarios/login" in page.url:
-            await page.goto(self.base_url, wait_until="domcontentloaded", timeout=self.timeout_ms * 2)
-            await self._wait_idle()
-
-        if "/usuarios/login" in page.url:
-            raise RuntimeError(
-                "Sessão iGUT expirada. Execute scripts/renovar_sessao_igut.bat para renovar."
-            )
-
         appt_id_str = str(appointment_id).strip()
-        patient_id = ""
-
-        # -- 0. Abre o agendamento oficial na SPA (consultasAgendadas) ----
-        try:
-            # Limpa o que ficou na tela: se o mesmo atendimento já foi aberto, os dados velhos passariam por novos.
-            await page.evaluate(
-                """(id) => {
-                    for (const sel of ['#consultaIdPacienteAgendado', '#idPacienteAgendado']) { const e = document.querySelector(sel); if (e) e.value = ''; }
-                    const status = document.querySelector('#consultaestadoavulsoPacienteAgendado');
-                    if (status) status.innerHTML = '';
-                    if (typeof consultasAgendadas === 'function') consultasAgendadas(id);
-                }""",
-                int(appt_id_str) if appt_id_str.isdigit() else appt_id_str,
-            )
-            # Aguarda o formulário #formPacienteAgendado carregar os dados reais do agendamento
-            for _ in range(30):
-                loaded = await page.evaluate(
-                    """(expectedId) => {
-                        const cid = (document.querySelector('#consultaIdPacienteAgendado')?.value || '').trim();
-                        const pid = (document.querySelector('#idPacienteAgendado')?.value || '').trim();
-                        const sel = document.querySelector('#consultaestadoavulsoPacienteAgendado');
-                        const opts = sel ? sel.options.length : 0;
-                        return {cid, pid, opts, ok: cid === String(expectedId) && pid !== '' && opts > 1};
-                    }""",
-                    appt_id_str,
-                )
-                if loaded.get("ok"):
-                    patient_id = str(loaded["pid"])
-                    break
-                await asyncio.sleep(0.35)
-        except Exception as exc:
-            msg = f"Erro ao abrir agendamento {appt_id_str} no iGUT: {exc}"
-            logger.warning(msg)
-            result["errors"].append(msg)
-
-        # Fallback para descobrir paciente_id via /consultas/edit/{id} caso o modal não tenha carregado
-        if not patient_id:
-            try:
-                html_edit = await page.evaluate(
-                    "async (id) => { const r = await fetch('/consultas/edit/' + id); return await r.text(); }",
-                    appt_id_str,
-                )
-                m_pid = re.search(r"Prontu[aá]rio:\s*(\d+)", html_edit or "")
-                if m_pid:
-                    patient_id = m_pid.group(1)
-            except Exception:
-                pass
+        patient_id = await self._open_appointment(appt_id_str, result)
 
         if expected_patient_id and patient_id != str(expected_patient_id):
             who = "é de outra paciente" if patient_id else "não mostrou de quem é"
@@ -387,69 +330,7 @@ class IgutWebScraper:
             return result
 
         # -- 1. Altera status do agendamento para "Autorizado" ------------
-        try:
-            status_set = await page.evaluate(
-                """() => {
-                    const sel = document.querySelector('#consultaestadoavulsoPacienteAgendado');
-                    if (!sel) return {ok: false, reason: 'select_not_found'};
-                    let targetVal = '';
-                    for (const opt of sel.options) {
-                        const t = (opt.text || '').trim().toLowerCase();
-                        if (t === 'autorizado' || t === 'autorizada') {
-                            targetVal = opt.value;
-                            break;
-                        }
-                    }
-                    if (!targetVal) return {ok: false, reason: 'option_not_found', opts: [...sel.options].map(o => o.value + ':' + o.text.trim()).slice(0, 15)};
-                    if (sel.value === targetVal) return {ok: true, already: true, val: targetVal};
-                    sel.value = targetVal;
-                    sel.dispatchEvent(new Event('change', {bubbles: true}));
-                    if (window.jQuery) {
-                        window.jQuery(sel).val(targetVal).trigger('change');
-                    }
-                    return {ok: true, val: targetVal};
-                }"""
-            )
-            if status_set.get("already"):
-                result["status_changed"] = True  # já estava "Autorizado": não grava de novo
-            elif status_set.get("ok"):
-                try:
-                    async with page.expect_response(
-                        lambda r: f"consultas/editagendada/{appt_id_str}" in r.url and r.status == 200,
-                        timeout=12_000,
-                    ):
-                        await page.evaluate("() => salvarPacienteAgendado('fechar')")
-                    # Com outros horários da paciente no mesmo dia, o iGUT pergunta se replica o status.
-                    # A guia é só deste atendimento: nunca replica.
-                    for _ in range(10):
-                        if await self._answer_notices():
-                            break
-                        await asyncio.sleep(0.3)
-                    # O servidor pode recusar por falta de um campo obrigatório e a tela dizer "Salvo": lê de novo.
-                    kept_status = await page.evaluate(
-                        "async id => String(((await (await fetch('/consultas/agendada/' + id)).json()).Consulta || {}).consultaestadoavulso_id ?? '')",
-                        appt_id_str,
-                    )
-                    if kept_status != str(status_set.get("val")):
-                        raise RuntimeError("o iGUT não guardou. Pode faltar um campo obrigatório no agendamento; mude à mão")
-                    result["status_changed"] = True
-                    logger.info(
-                        "iGUT: status alterado para Autorizado (val=%s, appt %s).",
-                        status_set.get("val"),
-                        appt_id_str,
-                    )
-                except Exception as exc:
-                    msg = f"Erro ao salvar status Autorizado (editagendada): {exc}"
-                    logger.warning(msg)
-                    result["errors"].append(msg)
-            else:
-                msg = f"Select de status do agendamento não pronto: {status_set}"
-                logger.warning(msg)
-                result["errors"].append(msg)
-        except Exception as exc:
-            msg = f"Erro ao alterar status da consulta: {exc}"
-            logger.warning(msg)
-            result["errors"].append(msg)
+        result["status_changed"] = await self._set_status(appt_id_str, "Autorizado", result["errors"])
 
         # -- 2. Envia o PDF como arquivo do paciente (Arquivos e Imagens) -
         await self._send_pdf(result, **pdf)
@@ -528,6 +409,189 @@ class IgutWebScraper:
 
         result["success"] = not result["errors"]
         return result
+
+    # Os nomes do status no iGUT, sem acento.
+    _STATUS = {"Autorizado": ["autorizado", "autorizada"], "Em Análise": ["em analise"]}
+
+    async def _open_appointment(self, appt_id_str: str, result: dict[str, Any]) -> str:
+        """Abre o agendamento na tela do iGUT e devolve o número da paciente ("" se não mostrou)."""
+        page = self._page
+        # A aplicação iGUT é uma SPA carregada na raiz (/) onde moram os modais oficiais
+        # (#myModal2 / #formPacienteAgendado, #myModalExamesNovo e #myModalConsultaPdf).
+        if not page.url.startswith(self.base_url) or "/usuarios/login" in page.url:
+            await page.goto(self.base_url, wait_until="domcontentloaded", timeout=self.timeout_ms * 2)
+            await self._wait_idle()
+
+        if "/usuarios/login" in page.url:
+            raise RuntimeError(
+                "Sessão iGUT expirada. Execute scripts/renovar_sessao_igut.bat para renovar."
+            )
+
+        patient_id = ""
+
+        # -- 0. Abre o agendamento oficial na SPA (consultasAgendadas) ----
+        try:
+            # Limpa o que ficou na tela: se o mesmo atendimento já foi aberto, os dados velhos passariam por novos.
+            await page.evaluate(
+                """(id) => {
+                    for (const sel of ['#consultaIdPacienteAgendado', '#idPacienteAgendado']) { const e = document.querySelector(sel); if (e) e.value = ''; }
+                    const status = document.querySelector('#consultaestadoavulsoPacienteAgendado');
+                    if (status) status.innerHTML = '';
+                    if (typeof consultasAgendadas === 'function') consultasAgendadas(id);
+                }""",
+                int(appt_id_str) if appt_id_str.isdigit() else appt_id_str,
+            )
+            # Aguarda o formulário #formPacienteAgendado carregar os dados reais do agendamento
+            for _ in range(30):
+                loaded = await page.evaluate(
+                    """(expectedId) => {
+                        const cid = (document.querySelector('#consultaIdPacienteAgendado')?.value || '').trim();
+                        const pid = (document.querySelector('#idPacienteAgendado')?.value || '').trim();
+                        const sel = document.querySelector('#consultaestadoavulsoPacienteAgendado');
+                        const opts = sel ? sel.options.length : 0;
+                        return {cid, pid, opts, ok: cid === String(expectedId) && pid !== '' && opts > 1};
+                    }""",
+                    appt_id_str,
+                )
+                if loaded.get("ok"):
+                    patient_id = str(loaded["pid"])
+                    break
+                await asyncio.sleep(0.35)
+        except Exception as exc:
+            msg = f"Erro ao abrir agendamento {appt_id_str} no iGUT: {exc}"
+            logger.warning(msg)
+            result["errors"].append(msg)
+
+        # Fallback para descobrir paciente_id via /consultas/edit/{id} caso o modal não tenha carregado
+        if not patient_id:
+            try:
+                html_edit = await page.evaluate(
+                    "async (id) => { const r = await fetch('/consultas/edit/' + id); return await r.text(); }",
+                    appt_id_str,
+                )
+                m_pid = re.search(r"Prontu[aá]rio:\s*(\d+)", html_edit or "")
+                if m_pid:
+                    patient_id = m_pid.group(1)
+            except Exception:
+                pass
+        return patient_id
+
+    async def _set_status(self, appt_id_str: str, wanted: str, errors: list[str]) -> bool:
+        """Muda o status do agendamento aberto e confere que o iGUT guardou."""
+        page = self._page
+        try:
+            status_set = await page.evaluate(
+                """names => {
+                    const sel = document.querySelector('#consultaestadoavulsoPacienteAgendado');
+                    if (!sel) return {ok: false, reason: 'select_not_found'};
+                    let targetVal = '';
+                    for (const opt of sel.options) {
+                        const t = (opt.text || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                        if (names.includes(t)) {
+                            targetVal = opt.value;
+                            break;
+                        }
+                    }
+                    if (!targetVal) return {ok: false, reason: 'option_not_found', opts: [...sel.options].map(o => o.value + ':' + o.text.trim()).slice(0, 15)};
+                    if (sel.value === targetVal) return {ok: true, already: true, val: targetVal};
+                    sel.value = targetVal;
+                    sel.dispatchEvent(new Event('change', {bubbles: true}));
+                    if (window.jQuery) {
+                        window.jQuery(sel).val(targetVal).trigger('change');
+                    }
+                    return {ok: true, val: targetVal};
+                }""", self._STATUS[wanted]
+            )
+            if status_set.get("already"):
+                return True  # já estava assim: não grava de novo
+            elif status_set.get("ok"):
+                try:
+                    async with page.expect_response(
+                        lambda r: f"consultas/editagendada/{appt_id_str}" in r.url and r.status == 200,
+                        timeout=12_000,
+                    ):
+                        await page.evaluate("() => salvarPacienteAgendado('fechar')")
+                    # Com outros horários da paciente no mesmo dia, o iGUT pergunta se replica o status.
+                    # A guia é só deste atendimento: nunca replica.
+                    for _ in range(10):
+                        if await self._answer_notices():
+                            break
+                        await asyncio.sleep(0.3)
+                    # O servidor pode recusar por falta de um campo obrigatório e a tela dizer "Salvo": lê de novo.
+                    kept_status = await page.evaluate(
+                        "async id => String(((await (await fetch('/consultas/agendada/' + id)).json()).Consulta || {}).consultaestadoavulso_id ?? '')",
+                        appt_id_str,
+                    )
+                    if kept_status != str(status_set.get("val")):
+                        raise RuntimeError("o iGUT não guardou. Pode faltar um campo obrigatório no agendamento; mude à mão")
+                    logger.info("iGUT: status alterado para %s (val=%s, appt %s).", wanted, status_set.get("val"), appt_id_str)
+                    return True
+                except Exception as exc:
+                    msg = f"Erro ao salvar status {wanted} (editagendada): {exc}"
+                    logger.warning(msg)
+                    errors.append(msg)
+            else:
+                msg = f"Select de status do agendamento não pronto: {status_set}"
+                logger.warning(msg)
+                errors.append(msg)
+        except Exception as exc:
+            msg = f"Erro ao alterar status da consulta: {exc}"
+            logger.warning(msg)
+            errors.append(msg)
+        return False
+
+    async def attach_print(
+        self, *, appointment_id: str, image_path: str, guide_number: str, em_analise: bool, expected_patient_id: str = "",
+        doctor_name: str = "", appointment_type: str = "Consulta", appointment_date_ddmm: str = "", procedure_codes: list[str] | None = None,
+        separate_guide: str = "", print_there: bool = False,
+    ) -> dict[str, Any]:
+        """Guia em análise ou autorizada em parte: guarda o print do convênio em "Arquivos e Imagens". Em análise, muda o status para "Em Análise".
+
+        O nome não começa com "AUT": esse começo quer dizer guia autorizada. A guia da triagem, da coleta e a segunda não mudam o status da consulta.
+        """
+        result: dict[str, Any] = {"appointment_id": appointment_id, "print_uploaded": print_there, "status_changed": False, "errors": []}
+        if self.dry_run:
+            return {**result, "dry_run": True}
+        appt_id_str = str(appointment_id).strip()
+        try:
+            patient_id = await self._open_appointment(appt_id_str, result)
+            if not patient_id or (expected_patient_id and patient_id != str(expected_patient_id)):
+                who = "é de outra paciente" if patient_id else "não mostrou de quem é"
+                result["errors"].append(f"Não guardei o print da guia: no iGUT, o horário {appt_id_str} {who}.")
+                return {**result, "success": False}
+            if em_analise and not separate_guide:
+                result["status_changed"] = await self._set_status(appt_id_str, "Em Análise", result["errors"])
+            if not print_there:
+                await self._send_print(result, patient_id, appt_id_str, Path(image_path), _build_doc_name(
+                    doctor_name=doctor_name, appointment_type=appointment_type, appointment_date_ddmm=appointment_date_ddmm, procedure_codes=procedure_codes,
+                ).replace("AUT ", "EM ANALISE - " if em_analise else "PARCIAL - ", 1), guide_number)
+        finally:
+            await self._close_windows()
+        return {**result, "success": not result["errors"]}
+
+    async def _send_print(self, result: dict[str, Any], patient_id: str, appt_id_str: str, image: Path, name: str, guide_number: str) -> None:
+        if not str(image) or not image.is_file():
+            result["errors"].append("O print da tela do convênio não foi feito. Tire e guarde nos arquivos da paciente.")
+            return
+        try:
+            answer = await self._context.request.post(
+                f"{self.base_url}/unidades/salvarprontuariospdf/{patient_id}",
+                multipart={
+                    "file": {"name": image.name, "mimeType": "image/png", "buffer": image.read_bytes()},
+                    "prontuariopdfNome": name, "prontuariopdfValidade": datetime.now().strftime("%Y-%m-%d"), "prontuariopdfTipo": "DOCUMENTOS",
+                    "prontuariopdfConsultaid": appt_id_str,
+                    # Sem "Guia N": é por esse texto que o sistema acha o PDF da guia já autorizada.
+                    "prontuariopdfObs": f"Print do convênio, pedido {guide_number or 'sem número'}",
+                },
+                timeout=30_000,
+            )
+            said = (await answer.text()).strip()
+            result["print_uploaded"] = bool(answer.ok and said == "1")
+            if not result["print_uploaded"]:
+                result["errors"].append(f"O iGUT não guardou o print da guia (resposta {answer.status}). Guarde à mão nos arquivos da paciente.")
+        except Exception as exc:
+            logger.warning("iGUT: o print não foi enviado: %s", exc)
+            result["errors"].append("Não consegui guardar o print da guia no iGUT. Guarde à mão nos arquivos da paciente.")
 
     # ------------------------------------------------------------------
     # Helpers
