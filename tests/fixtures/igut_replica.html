@@ -25,7 +25,7 @@ i{display:inline-block;width:12px;height:12px;background:#aaa} .colunas{display:
 <select id="uni"><option value="">Selecione</option><option value="1">Unidade Asa Sul</option><option value="2">Unidade Asa Norte</option></select>
 <button onclick="enviar()">Enviar</button><button onclick="unidade.hidden=true">Cancelar</button></div>
 <div id="aviso" class="pop" hidden><b>Atenção</b><p>Existe uma consulta aberta para este paciente.</p>
-<button onclick="aviso.hidden=true;consulta()">Continuar Consulta</button><button onclick="window.novo=1;aviso.hidden=true;consulta()">Iniciar Novo Atendimento</button><button>Cancelar</button></div>
+<button onclick="aviso.hidden=true; location.protocol === 'http:' ? fetch('/consultas/edit/9').then(consulta) : consulta()">Continuar Consulta</button><button onclick="window.novo=1;aviso.hidden=true;consulta()">Iniciar Novo Atendimento</button><button>Cancelar</button></div>
 
 <div id="cons" hidden><h2><i></i> <span id="cnome"></span></h2><div><span id="cconv"></span> | Tipo:</div>
 <div><b>Prontuário:</b> <span id="cpront"></span> <b>Atendimento:</b> 9 <b>Data:</b> <span id="dt"></span> <b>Estado Civil:</b> SOLTEIRO(A)</div>

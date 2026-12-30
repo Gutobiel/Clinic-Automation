@@ -75,7 +75,7 @@ def _name_below(lines: list[str], at: int, patient: str) -> bool:
     below: list[str] = []
     for line in lines[at + 1:at + 5]:
         text = normalize_text(line).strip()
-        if _FIM.search(text):
+        if _FIM.search(text) and not _same_name(" ".join([*below, text]), patient):  # "Nascimento" também é sobrenome (caso real, 11/01/2027)
             break
         if _ROTULO.match(text) and not below:
             continue
@@ -83,6 +83,16 @@ def _name_below(lines: list[str], at: int, patient: str) -> bool:
             break
         below.append(text)
     return any(_same_name(" ".join(below[:n]), patient) for n in range(1, len(below) + 1))
+
+
+def _short_name(lines: list[str], number: str, patient: str) -> bool:
+    """O nome logo depois do número tem o primeiro nome e só sobrenomes da paciente, mas falta algum: quem confirma é uma pessoa."""
+    want = re.findall(r"[A-Z]{2,}", normalize_text(patient))
+    for i, line in enumerate(lines[:-1]):
+        read = re.findall(r"[A-Z]{2,}", normalize_text(lines[i + 1])) if _number(line) == number else []
+        if len(read) >= 2 and read[0] == want[0] and set(read) < set(want):
+            return True
+    return False
 
 
 def card_in(lines: list[str], patient: str, rule: dict[str, Any]) -> tuple[set[str], str]:
@@ -120,6 +130,9 @@ def decide(readings: list[dict[str, Any]], patient: str, rule: dict[str, Any]) -
     if len(sure) > 1:
         ends = ", ".join(f"final {n[-4:]}" for n in sorted(sure))
         return CardResult(motivo=f"Há fotos de carteirinhas diferentes nos arquivos da paciente ({ends}). Uma pessoa escolhe qual vale.", achados=sorted(sure))
+    if len(doubt) == 1 and any(_short_name([str(x) for x in r.get("linhas") or []], next(iter(doubt)), patient) for r in readings):
+        return CardResult(motivo=f"Achei a carteirinha (final {next(iter(doubt))[-4:]}), mas o nome impresso nela está mais curto que o do cadastro. "
+                                 "Confira se é da paciente e digite o número no cadastro.", achados=sorted(doubt))
     if doubt:
         return CardResult(motivo="Achei a foto da carteirinha, mas não deu para confirmar o número ou o nome. Confira e digite no cadastro.", achados=sorted(doubt))
     return CardResult(motivo="Não achei nos arquivos uma foto legível da carteirinha deste convênio com o nome da paciente.")
@@ -153,6 +166,7 @@ _MAX_FOTOS = 8
 _MAX_BYTES = 12_000_000
 _FOTO = {b"\xff\xd8\xff": ".jpg", b"\x89PNG": ".png", b"RIFF": ".webp", b"BM": ".bmp", b"%PDF": ".pdf"}
 _CARTEIRINHA = re.compile(r"\bCART", re.I)
+_NAO_E_CARTEIRINHA = re.compile(r"\bAUT|GUIA|REPORT|PEDIDO|LAUDO|EXAME|RESULT|RELAT|RECEITA|IDENTIDADE|\bRG\b|\bCNH\b|TERMO|CONTRATO", re.I)
 _GUIA = re.compile(r"\bAUT|GUIA|report", re.I)  # a recepção também guarda a guia só com um número no nome
 _MAX_GUIAS = 10
 
@@ -210,8 +224,8 @@ async def card_from_files(records: Any, appointment_id: str, patient: str, rule:
         for name, url in files[: 3 * _MAX_FOTOS]:
             if len(paths) == _MAX_FOTOS:
                 break
-            if re.search(r"\.pdf\b", f"{name} {url}", re.I) and not _CARTEIRINHA.search(name):
-                continue  # os outros PDFs são guias, pedidos e laudos
+            if re.search(r"\.pdf\b", f"{name} {url}", re.I) and not _CARTEIRINHA.search(name) and _NAO_E_CARTEIRINHA.search(name):
+                continue  # guias, pedidos e laudos. PDF sem nome nenhum pode ser a carteirinha (caso real, 14/01/2027)
             raw = base64.b64decode(await records.file(url))
             ext = next((e for magic, e in _FOTO.items() if raw.startswith(magic)), "")
             if ext and len(raw) <= _MAX_BYTES:

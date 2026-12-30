@@ -81,11 +81,12 @@ def test_sem_caso_anterior_no_convenio_fica_com_uma_pessoa(com_caso, sem_caso):
 
 @pytest.mark.parametrize("convenio", CONVENIOS)
 @pytest.mark.parametrize("codigo", ["31303293", "31303269", "31303072"])
-def test_diu_implante_e_polipo_dizem_que_o_medico_faz(convenio, codigo):
+def test_diu_implante_e_polipo_usam_so_o_pedido_que_o_medico_escreveu(convenio, codigo):
+    """Mudou em 30/12/2026 (Lucas): antes ia sempre para uma pessoa. O sistema continua sem escrever este pedido (test_pedido_do_medico.py)."""
     for ok in (False, True):
         plano = catalogo(ok).plan(marcacao(convenio, [codigo]))
-        assert plano.decisao == CONFERIR and not plano.proposta and "médico" in plano.motivo
-        assert codigo == "31303072" or "CID Z30" in plano.motivo
+        assert plano.decisao == PREPARAR and not plano.proposta and plano.appointment["pedido_do_medico"] and "médico já escreveu" in plano.resumo()
+        assert plano.cids == [] and not plano.exames  # o CID só vem do que o médico assinou
 
 
 @pytest.mark.parametrize("convenio", CONVENIOS)

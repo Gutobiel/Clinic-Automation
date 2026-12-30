@@ -145,7 +145,11 @@ def same_doctor(logged: str, expected: str) -> bool:
 
 
 async def _refuse_request(route: Any) -> None:
-    await route.abort()
+    """Segura só o que grava (POST). O iGUT abre a consulta pelo mesmo endereço (GET): barrar tudo deixava a tela em "Carregando" (30/12/2026)."""
+    if route.request.method == "GET":
+        await route.fallback()
+    else:
+        await route.abort()
 
 
 class IgutOrderAssistant:
@@ -539,8 +543,8 @@ class IgutOrderAssistant:
     async def _check_consultation(self, name: str, cpf: str, insurance: str, numbers: list[str]) -> None:
         """Continua a consulta aberta, se o iGUT perguntar, e confere se é a paciente certa, hoje."""
         start, resumed, text, header = time.monotonic(), False, "", None
-        limit = self.timeout_ms / 1000
-        grace = min(2.0, limit / 2)  # a pergunta "Atenção" demora um pouco para aparecer
+        limit = 3 * self.timeout_ms / 1000  # abrir a consulta é o passo mais lento do iGUT: em 30/12/2026 passou de 17 segundos
+        grace = min(2.0, self.timeout_ms / 2000)  # a pergunta "Atenção" demora um pouco para aparecer
         right_patient = False
         while time.monotonic() - start < limit + grace:
             text = await self._text()

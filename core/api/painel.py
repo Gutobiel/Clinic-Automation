@@ -563,7 +563,8 @@ class Painel:
             self.store.problema(dia, chave, f"{rotulo}: {texto}")
 
     def _pedidos(self, dia: str) -> list[dict[str, Any]]:
-        return [i for i in self.itens_ativos(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"]
+        return [i for i in self.itens_ativos(dia) if i["decisao"] == PREPARAR and not i["removido"] and i["etapa"] == "na_lista"
+                and not (i["plano"].get("appointment") or {}).get("pedido_do_medico")]  # DIU, pólipo: o médico já escreveu e assinou
 
     def _para_aprovar(self, dia: str) -> list[dict[str, Any]]:
         """Todos os pedidos que o sistema pode ter de fazer: os novos e os que devem usar um pedido já assinado.

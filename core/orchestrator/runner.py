@@ -900,6 +900,10 @@ class GuideOrchestrator:
     def _attendance_with_order(self, portal_key: str, codes: list[str]) -> str:
         """Tipo de atendimento da guia com pedido, pelo começo dos códigos (portals.json). Códigos de tipos diferentes: nenhum."""
         table = {k: v for k, v in (self.pack.portals.get(portal_key, {}).get("tipo_atendimento_com_pedido") or {}).items() if not k.startswith("_")}
+        together = self.pack.portals.get(portal_key, {}).get("tipo_atendimento_codigos_juntos") or []
+        for group in together:  # guia que a equipe faz com códigos de tipos diferentes: vale o tipo visto nela
+            if set(group["com"]) <= {str(c) for c in codes} <= {*group["com"], *group["e"]}:
+                return str(group["tipo"])
         found = set()
         for code in codes:
             match = max((k for k in table if str(code).startswith(k)), key=len, default="")
@@ -1163,6 +1167,9 @@ class GuideOrchestrator:
 
         if getattr(connector, "card_confirmed", ""):
             self.store.update_job(job.id, metadata_patch={"carteirinha_confirmada": connector.card_confirmed})
+        if result.get("refused"):  # o portal recusou e nada foi criado: depois da correção, pode pedir (e procura repetida antes)
+            self.store.update_job(job.id, metadata_patch={"portal_sent_at": ""})
+            self.store.record_event(job.id, "PORTAL_REQUEST_REFUSED", str(result.get("denial_reason") or ""))
         status = str(result.get("status") or "FAILED").upper()
         is_unstable = bool(result.get("portal_unstable"))
         if is_unstable:

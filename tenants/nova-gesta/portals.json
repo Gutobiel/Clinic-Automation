@@ -19,6 +19,7 @@
           "50000560": "04 - Consulta"
         },
         "tabela": "22 - Procedimentos e eventos em saúde",
+        "tabela_dispositivo": "20",
         "anexo": "03 – Pedido do profissional de saúde"
       },
       "history_url": "https://gdf.maida.health/solicitacoes/historico/solicitacao",
@@ -63,8 +64,19 @@
       "tipo_atendimento_com_pedido": {
         "_": "Guia com pedido no Saúde Caixa: o 'Tipo de atendimento' pelo começo do código. Opções vistas no portal em 28/12/2026: Consulta, Exames, Outras Terapias, Pequena Cirurgia... Exames de imagem (409), coleta (4130) e oximetria (4140): Exames. Nutrição (50000560 e avaliações 20101): Consulta, como no vídeo da equipe. Outro código: uma pessoa decide.",
         "409": "Exames", "4130": "Exames", "4140": "Exames", "50000560": "Consulta", "20101": "Consulta",
-        "50000470": "Outras Terapias", "_psicologia": "Sessão de psicoterapia (50000470): 'Outras Terapias', como nas guias de psicologia da equipe (portal, 11/12/2026)."
+        "50000470": "Outras Terapias", "_psicologia": "Sessão de psicoterapia (50000470): 'Outras Terapias', como nas guias de psicologia da equipe (portal, 11/12/2026).",
+        "50000616": "Outras Terapias",
+        "31602215": "Outras Terapias",
+        "50000144": "Outras Terapias",
+        "20203020": "Outras Terapias",
+        "41301544": "Exames",
+        "41301552": "Exames",
+        "_terapias": "Campo 32 da guia impressa (3 = Outras Terapias, 23 = Exames), lido em 45 guias da equipe em 30/12/2026: fono 50000616, sozinha ou com 31602215 (14 guias), e fisioterapia 50000144 e 20203020 (11 guias) saem com 3; colposcopia e vulvoscopia (1 guia), com 23."
       },
+      "tipo_atendimento_codigos_juntos": [
+        { "com": ["50000560"], "e": ["20101090", "20101104", "41301048"], "tipo": "Consulta",
+          "_": "Nutrição com a bioimpedância (41301048) na mesma guia: campo 32 = 4 (Consulta) nas guias impressas da equipe de 08/12 e 21/12/2026, lidas em 30/12/2026." }
+      ],
       "aliases": ["SAUDE CAIXA", "SAÚDE CAIXA", "CAIXA", "CEF"]
     },
     "benner_conecta_amhp": {

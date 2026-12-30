@@ -118,6 +118,7 @@ class IgutGuideCheck:
         self.este = replace(atendimento(appt, self.hoje), consulta=consulta)
         self.locais = locais or []  # (número, atendimento) das guias que o próprio sistema pediu e guardou
         self.autorizado = autorizado  # há sinal de que a equipe já tem a guia (a agenda diz "Autorizado", ou um arquivo), mas sem número
+        self.mesmo_procedimento: frozenset[str] = frozenset()  # DIU: qualquer um destes códigos é a mesma guia
         self.pedir_outra = False  # uma pessoa confirmou que a guia velha deste atendimento não serve
         self._outros: list[Atendimento] | None = None
         self._numeros: dict[str, str] = {}
@@ -136,8 +137,17 @@ class IgutGuideCheck:
         return self._outros
 
     async def numero(self, atendimento_id: str) -> str:
-        """O número da guia em "Códigos e Guia" do atendimento, pelo registro de alterações do iGUT (não abre nem muda a tela)."""
+        """O número da guia em "Códigos e Guia" do atendimento, como está agora. Se a tela não vier, pelo registro de alterações.
+
+        O registro pode estar atrasado. Caso real (04/01/2027): ele dizia 13000001, e a guia do atendimento já era a 13000002.
+        """
         if atendimento_id not in self._numeros:
+            try:
+                shown = re.sub(r"\D", "", (await self.records.guide(atendimento_id))["numero"])
+                self._numeros[atendimento_id] = shown if shown.strip("0") else ""
+                return self._numeros[atendimento_id]
+            except OrderPreparationError as exc:
+                logger.info("Códigos e Guia não abriu; vale o registro: %s", exc)
             _, html = await self.records._get(f"/logs/logdetalhado/CONSULTA_AGENDADA/{atendimento_id}/undefined/undefined", "o registro do atendimento")
             found = ""
             for log in await self.records.page.evaluate(_LOG_ROWS, html):  # do mais novo para o mais antigo
@@ -237,7 +247,7 @@ class IgutGuideCheck:
 
     async def decidir(self, guias: list[Guia]) -> Decisao:
         """A decisão para este atendimento. Se o iGUT não abrir, o erro sobe: sem ver os três lugares, nada é pedido."""
-        s = Situacao(self.este, await self.outros() if guias else [])
+        s = Situacao(self.este, await self.outros() if guias else [], mesmo_procedimento=self.mesmo_procedimento)
         for g in guias:
             s.ligados[g.numero.lstrip("0")] = await self.donos(g.numero, g.pedida_em)
         if guias and self.este.id not in self._numeros:

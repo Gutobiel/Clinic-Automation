@@ -820,20 +820,22 @@ async def test_a_guia_da_consulta_continua_igual(settings) -> None:
     separate = [j for j in now if j["metadata"].get("guia")]
     assert before and [j for j in now if j not in separate] == before
     assert {j["metadata"]["guia"] for j in separate} == {"triagem"}
-    # A triagem só entra na consulta de gineco ou obstetrícia, e nunca em Postal, Amil, particular ou convênio sem portal.
-    assert sorted(j["igut_appointment_id"] for j in separate) == sorted(f"{n}{m}-triagem" for n in (1, 2, 3, 5) for m in (0, 1, 2))
+    # A triagem só entra na consulta de gineco ou obstetrícia, e nunca em TJDFT (dá glosa), Postal, Amil, particular ou convênio sem portal.
+    assert sorted(j["igut_appointment_id"] for j in separate) == sorted(f"{n}{m}-triagem" for n in (1, 2, 3, 5) for m in (0, 1))
 
 
-async def test_consulta_com_coleta_e_exame_vira_uma_guia_para_cada_um(settings) -> None:
+@pytest.mark.parametrize(("conv", "consulta", "leva_triagem"), [("TJDF", "90050390", False), ("INAS - GDF", "10101012", True), ("SAUDE CAIXA", "10101012", True)])
+async def test_consulta_com_coleta_e_exame_vira_uma_guia_para_cada_um(settings, conv: str, consulta: str, leva_triagem: bool) -> None:
+    """O TJDFT glosa a triagem: ela some mesmo quando está lançada no iGUT, e as outras guias continuam."""
     names = ["CONSULTA GINECOLOGIA", "Coleta de material cérvico-vaginal", "Oximetria Não Invasiva", "US - Transvaginal (útero, ovário, anexos e vagina)"]
-    codes = ["90050390", "41301099", "41401514", "40901300"]
-    slot = horario(" ".join(names), conv="TJDF", explicit_tuss_codes=codes, procedures=[{"name": n, "tuss_code": c} for n, c in zip(names, codes, strict=True)])
+    codes = [consulta, "41301099", "41401514", "40901300"]
+    slot = horario(" ".join(names), conv=conv, explicit_tuss_codes=codes, procedures=[{"name": n, "tuss_code": c} for n, c in zip(names, codes, strict=True)])
     other = {"patient": {"id": "3", "name": "Outra Pessoa", "cpf": "111.444.777-35", "phone": ""}}
     exam = horario("US Mamária + Triagem", "778", explicit_tuss_codes=["40901114", "41401514"], **other)
     made = await jobs_of(settings, [slot, exam])
     seen = [(j["igut_appointment_id"], j["appointment_type"].split(":")[0], j["procedure_codes"], j["metadata"].get("igut_parent_id")) for j in made]
     assert seen == [
-        ("777", "Consulta", ["90050390"], None), ("777-triagem", "Triagem", ["41401514"], "777"),
+        ("777", "Consulta", [consulta], None), *([("777-triagem", "Triagem", ["41401514"], "777")] if leva_triagem else []),
         ("777-coleta", "Coleta de preventivo", ["41301099"], "777"),
         ("777-exame", "Exame", [], "777"),  # o código vem de "Códigos", no iGUT, junto com o pedido
         ("778", "US Mamária + Triagem", ["40901114"], None), ("778-triagem", "Triagem", ["41401514"], "778"),
@@ -1067,7 +1069,7 @@ class FakeIgut:
         self.uploads: list[str] = []  # PDFs em "Arquivos e Imagens"
         self.patient_files: dict[str, bytes] = {}  # o que já está em "Arquivos e Imagens": "28/12/2026 AUT CONSULTA - DRA X (05/01)"
         self.appointments: dict[int, list[dict]] = {2: [], 3: []}  # os outros atendimentos da paciente: 2 = feitos, 3 = marcados
-        self.closed_places: set[str] = set()  # lugares do iGUT que não abrem: "arquivos", "registro"
+        self.closed_places: set[str] = set()  # lugares do iGUT que não abrem: "arquivos", "registro", "codigos_e_guia"
         self.forgets_guide = False  # a tela diz que salvou, mas o iGUT não guardou
         self.required = False  # falta um campo obrigatório no agendamento
         self.same_day = False  # a paciente tem outros horários no mesmo dia: o iGUT pergunta se replica o status
@@ -1195,7 +1197,7 @@ class FakeIgut:
             name = f"{kind}_{match[1]}_{order['day']:%Y%m%d}_777_2_{order['cpf']}_PACIENTE TESTE SILVA.pdf"
             self.files["/guardado/" + name] = order["pdf"]
             return 302, html, b"", {"Location": "/guardado/" + quote(name)}
-        if method == "POST" and (match := re.fullmatch(r"/consultas/examesnovo/(\d+)/CONSULTA", path)):
+        if method == "POST" and (match := re.fullmatch(r"/consultas/examesnovo/(\d+)/CONSULTA", path)) and "codigos_e_guia" not in self.closed_places:
             rows = self.codes.get(match[1], [])
             fields = "".join(
                 f"<article><input name=exameTabela{n} value=22><input name=exame{n} value='{code}'><input name=exameDesc{n} value='{name}'>"
@@ -2443,14 +2445,14 @@ async def test_fechar_a_segunda_guia_nao_mexe_na_primeira(settings, tmp_path) ->
 
 
 async def test_para_uma_pessoa_com_guia_ja_lancada_no_igut_fica_como_ja_tem_guia(tela, settings, igut) -> None:
-    """Caso real (06/01/2027): "Procedimento" com um código que o sistema não sabe pedir (era a colposcopia; hoje, o pólipo), já
+    """Caso real (06/01/2027): "Procedimento" com um código que o sistema não sabe pedir (era a colposcopia; hoje, um código que o catálogo não lê), já
     autorizado pela equipe. O sistema não sabe fazer o pedido, mas a guia já está lá: não é caso para uma pessoa."""
     person = {"id": "2", "numerocarteiraconvenio": "0045012345678901", "datavalidade": ""}
     plans = []
     for aid in ("790", "791"):
         plan = CAT.plan({**horario("Procedimento", aid=aid, conv="GDF Saúde", esp="Ginecologista"),
-                         "igut_codes": ["31303072"], "igut_nomes": {"31303072": "Excisão de pólipo cervical"}})
-        assert plan.decisao == CONFERIR and "Excisão de pólipo cervical (31303072)" in plan.motivo, plan.motivo
+                         "igut_codes": ["31303170"], "igut_nomes": {"31303170": "Procedimento desconhecido"}})
+        assert plan.decisao == CONFERIR and "Procedimento desconhecido (31303170)" in plan.motivo, plan.motivo
         plans.append(plan)
         igut.slots[aid] = {"Consulta": {"numerocarteiraconvenio": "00450123456789"}, "Paciente": person}
     igut.guides["790"] = {"ConsultaGuiaOperadora": "777001", "Consultadataautorizacao": "22/12/2026"}
@@ -2458,7 +2460,7 @@ async def test_para_uma_pessoa_com_guia_ja_lancada_no_igut_fica_como_ja_tem_guia
     out: dict = {}
     await programa.simulate(browser, settings, "Asa Norte", plans, out=out)
     assert out[plans[0].chave] == ("JÁ TEM GUIA", "Guia 777001 de 22/12/2026 em Códigos e Guia, no iGUT. Não pede outra.")
-    assert out[plans[1].chave][0] == "PARA UMA PESSOA" and "pólipo" in out[plans[1].chave][1]
+    assert out[plans[1].chave][0] == "PARA UMA PESSOA" and "Procedimento desconhecido" in out[plans[1].chave][1]
     assert igut.sent == [] and igut.finished == 0 and igut.status == {} and igut.uploads == []  # nada foi gravado
 
 
@@ -2707,3 +2709,14 @@ async def test_triagem_ja_negada_pelo_limite_do_periodo_nao_chama_ninguem(motivo
     assert await programa.run_list(browser, settings, "Asa Norte", [plan]) == []
     result = (await programa.authorize(browser, settings, "Asa Norte", [plan]))[plan.chave]
     assert (result["situacao"], pedidos) == (situacao, ["13300077"]), result
+
+
+@pytest.mark.parametrize(("codigos", "tipo"), [
+    (["50000560", "20101090", "20101104", "41301048"], "Consulta"),  # nutrição completa: campo 32 = 4 nas guias da equipe
+    (["50000560", "20101090", "20101104"], "Consulta"),
+    (["41301048"], "Exames"),  # a bioimpedância sozinha continua como exame
+    (["50000616", "31602215"], "Outras Terapias"),
+    (["50000560", "41301099"], ""),  # mistura que a equipe nunca fez: não chuta
+])
+def test_tipo_de_atendimento_do_saude_caixa(settings, codigos, tipo) -> None:
+    assert GuideOrchestrator(settings, browser_agent=FakePortal())._attendance_with_order("saude_caixa", codigos) == tipo

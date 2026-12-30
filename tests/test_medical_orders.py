@@ -119,7 +119,7 @@ def test_cada_guia_tem_o_seu_pedido_com_um_cid_so(tipo: str, pedidos: dict[str, 
 
 
 @pytest.mark.parametrize(("conv", "pede"), [
-    ("SAUDE CAIXA", True), ("INAS - GDF", True), ("TJDF", True), ("PLAN ASSISTE (MPU)", True), ("TRE SAUDE", True), ("STF-MED", True),
+    ("SAUDE CAIXA", True), ("INAS - GDF", True), ("PLAN ASSISTE (MPU)", True), ("TRE SAUDE", True), ("STF-MED", True),
     ("POSTAL SAUDE (ECT)", False), ("AMIL", False), ("FASCAL", False), ("CBMDF", False), ("PLENUM SAUDE", False), ("TST SAUDE", False),
     ("BRB SAUDE", False), ("PMDF - AMHP", False), ("TRT SAUDE", False),
 ])
@@ -694,8 +694,8 @@ def test_tipo_desconhecido_usa_os_codigos_do_igut() -> None:
     com = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["40901300", "40901386"]})
     assert com.decisao == PREPARAR and "TRANSVAGINAL COM DOPPLER" in com.resumo()
     assert any("valem os códigos lançados em Códigos e Guia" in a for a in com.avisos)
-    estranho = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["31303072"], "igut_nomes": {"31303072": "Excisão de pólipo cervical"}})
-    assert estranho.decisao == CONFERIR and "Excisão de pólipo cervical (31303072)" in estranho.motivo
+    estranho = EM_USO.plan({**appt("Exame da Dra. Fulana", conv="INAS - GDF"), "igut_codes": ["31303170"], "igut_nomes": {"31303170": "Procedimento desconhecido"}})
+    assert estranho.decisao == CONFERIR and "Procedimento desconhecido (31303170)" in estranho.motivo
 
 
 @pytest.mark.parametrize(("codigos", "trecho"), [

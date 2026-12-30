@@ -100,7 +100,7 @@ class DailyApproval:
 
     def why_not(self, plan: OrderPlan, today: date) -> str:
         """Por que este pedido não está aprovado, para a tela. Vazio quando está."""
-        if self.covers(plan, today):
+        if self.covers(plan, today) or plan.appointment.get("pedido_do_medico"):  # o sistema não assina: usa o que o médico já assinou
             return ""
         before = self.conteudos.get(plan.chave)
         if before is None:

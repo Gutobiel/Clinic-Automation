@@ -168,12 +168,12 @@ async def test_guia_ja_lancada_que_vence_antes_nao_passa_como_certa(convenio, te
 @CONV
 async def test_guia_lancada_num_exame_que_o_sistema_nao_conhece_tambem_e_verificada(convenio, tela, settings, igut, consulta) -> None:  # noqa: F811
     """Caso real: a guia 13000052, de 01/12, num "Procedimento" de 06/01 com código que o catálogo não lê."""
-    plan = consulta(convenio, appointment_type="Procedimento", igut_codes=["31303072"])
+    plan = consulta(convenio, appointment_type="Procedimento", igut_codes=["31303170"])
     assert plan.decisao == "CONFERIR"
     igut.guides["777"] = {"ConsultaGuiaOperadora": "90000001", "Consultavalidadedasenha": f"{DIA + timedelta(days=5):%d/%m/%Y}"}
-    boa = guia("90000001", PEDIDA, consulta=False, codigos=("31303072",), validade=DIA + timedelta(days=5))
+    boa = guia("90000001", PEDIDA, consulta=False, codigos=("31303170",), validade=DIA + timedelta(days=5))
     assert (await confere(tela, settings, plan, Leitor(boa)))[0] == "JÁ TEM GUIA"
-    negada = guia("90000001", PEDIDA, NEGADA, consulta=False, codigos=("31303072",))
+    negada = guia("90000001", PEDIDA, NEGADA, consulta=False, codigos=("31303170",))
     grupo, texto = await confere(tela, settings, plan, Leitor(negada))
     assert grupo == "PARA UMA PESSOA" and "negou" in texto
     igut.guides["777"]["Consultavalidadedasenha"] = f"{DIA - timedelta(days=1):%d/%m/%Y}"

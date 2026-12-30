@@ -114,7 +114,9 @@ paciente e autorizou a guia; número que alguém digitou nunca é trocado. O cad
 A gravação está ligada (`gravar_no_cadastro`). Testada em 30/12/2026 no iGUT real, só no cadastro de teste: GDF com 9 e com 14 dígitos e Saúde Caixa
 com 16. Gravou só a carteirinha, não trocou número que já existia e recusou convênio diferente do cadastro.
 
-Medido em 29/12/2026 com 33 pacientes que tinham foto e número digitado: 26 iguais, 7 para uma pessoa, **nenhum errado**. PDF ainda não é lido.
+Medido em 29/12/2026 com 33 pacientes que tinham foto e número digitado: 26 iguais, 7 para uma pessoa, **nenhum errado**. Desde 30/12/2026 também lê PDF, mesmo sem nome
+(ficam de fora os que dizem guia, pedido, laudo, exame ou documento), e sobrenome "Nascimento" não é mais confundido com o campo "Nasc.".
+Nome impresso mais curto que o do cadastro: o programa mostra o final do número, e uma pessoa confere.
 Convênio novo: acrescente a carteirinha dele em `carteirinhas`, no catálogo, e meça antes de usar.
 
 ### Laboratório e o que não pede guia
@@ -148,10 +150,10 @@ Cada pacote tem o seu convênio e o seu código (`pacotes_mensais` no catálogo)
 
 | Convênio | Terapia | Guia do mês |
 | :--- | :--- | :--- |
-| GDF | Fisioterapia | Códigos da última guia da paciente no GDF; quantidade = sessões do mês; tipo "03 - Outras Terapias"; CID R10.2 |
-| Saúde Caixa | Psicologia | 50000470 (sessão de psicoterapia); quantidade = sessões do mês; tipo "Outras Terapias" (como nas guias da equipe, out a dez/2026) |
+| GDF | Fisioterapia, fono e psicologia | Códigos da última guia da paciente no GDF; quantidade = sessões do mês; tipo "03 - Outras Terapias". Paciente nova: só a consulta da especialidade, x1 |
+| Saúde Caixa | Fisioterapia, fono e psicologia | Mesmos códigos e quantidades da última guia autorizada; outra guia só quando as sessões dela acabam. Paciente nova: `primeira_guia`, lida nas guias da equipe (psicologia sem guia anterior fica com uma pessoa) |
 
-Se o portal já tem a guia do mês, o programa só a acompanha. Fono e fisioterapia no Saúde Caixa ainda ficam com uma pessoa: as perguntas estão na aba Perguntas.
+Se o portal já tem a guia do mês, o programa só a acompanha.
 
 ### Fisioterapia no GDF: uma guia por mês
 
@@ -185,6 +187,25 @@ Antes de preencher, o programa olha o Prontuário, sem abrir atendimento: a aba 
 
 A triagem e a coleta são de cada consulta: só vale o pedido feito depois da consulta anterior da paciente. Conferido em 96 pedidos reais: 83 passaram nessa regra, e os outros 13 eram de uma consulta anterior.
 
+### DIU e pólipo: o médico escreve, o programa usa
+
+Nesses dois, o próprio médico escreve o pedido em Relatório, com o código e o CID, e assina. O programa **nunca** escreve este pedido. Ele:
+
+1. procura no portal a guia que a equipe já pediu (DIU hormonal e não hormonal valem como o mesmo procedimento) e usa essa;
+2. se não há guia, usa o pedido assinado, com o código e o CID que o médico pôs; no GDF, o DIU leva também o dispositivo (Mirena ou Kyleena);
+3. se falta o pedido, o CID ou o dispositivo, diz o que falta e para.
+
+**Pólipo no GDF:** em 30/12/2026 o portal recusou o código 31303072 na guia de SP/SADT, como Exame e como Pequena Cirurgia ("incompatível com o
+tipo de guia solicitado"). O programa não tenta de novo: a equipe confirma com o GDF qual guia ou código usar.
+
+### Regras confirmadas em 30/12/2026
+
+- **TJDFT nunca leva triagem** (dá glosa). A consulta e o preventivo continuam.
+- **Dra. Ellen** pede preventivo só se não houve coleta nos últimos 30 dias. O programa olha os códigos de todas as consultas da paciente no período,
+  com qualquer profissional, e as guias de coleta guardadas. Se não conseguir ler, para e avisa: não supõe que não houve.
+- **Aviso vermelho do GDF** no lugar da guia: o motivo vai para a tela, e o atendimento não fica marcado como enviado.
+- O número da guia é lido na tela "Códigos e Guia", e não no registro de alterações, que pode estar atrasado.
+
 ## Uma guia para cada pedido
 
 Nas guias que a equipe já autorizou, a consulta vai sozinha, e a triagem, a coleta e o exame feitos nela têm guia própria. O sistema faz igual:
@@ -209,14 +230,14 @@ Nas guias que a equipe já autorizou, a consulta vai sozinha, e a triagem, a col
 | Convênio, quando há pedido | O que acontece hoje |
 | :--- | :--- |
 | GDF Saúde | O conector do GDF (sem IA) preenche a SP/SADT, anexa o PDF e envia uma vez. Testado no portal real. |
-| Saúde Caixa | O conector do Saúde Caixa (sem IA, desde 28/12/2026): cabeçalho, eventos com a quantidade do iGUT, **Inserir anexos > SOLICITAÇÃO MÉDICA**, Salvar e Validar. Telas do anexo vistas no portal real; o envio completo ainda não foi testado lá. |
+| Saúde Caixa | O conector do Saúde Caixa (sem IA, desde 28/12/2026): cabeçalho, eventos com a quantidade do iGUT, **Inserir anexos > SOLICITAÇÃO MÉDICA**, Salvar e Validar. Envio completo feito no portal real em 30/12/2026, em dois casos (nutrição com 4 códigos e obstétrica com doppler). Com pedido, ou com mais de um código, o programa relê a guia na aba **Resumo** e só diz "autorizada" se todos os códigos estiverem autorizados; se um estiver em análise, ou se não der para ler, a guia fica em análise. |
 | Outros convênios | A IA entra no portal, anexa o PDF e pede a guia. Só foi testado em portal simulado. |
 | Consulta sem pedido | Continua igual. |
 
 - **Guia repetida (os dois convênios):** a equipe costuma pedir as guias dias antes e só depois lançar no iGUT (caso real: 28/12/2026, três guias do Saúde Caixa pedidas no dia, ainda fora do iGUT). Por isso, antes de pedir, o programa olha o próprio portal:
   - Saúde Caixa, consulta ou pedido: o programa lê **todas as páginas** da lista (20 por página, da mais antiga para a mais nova) e só confia nela quando mostra a busca desta paciente (ou "Nenhum registro foi encontrado"). Cada guia dos últimos 10 dias (ou desde o pedido, se for mais antigo) é aberta na aba Resumo: se tiver o mesmo código (na consulta, qualquer código de consulta 1.01.01.xxx), **para tudo** e chama uma pessoa. Guia que não abre também para.
   - GDF com pedido: guia com o mesmo código nos últimos 10 dias (ou desde o pedido) para tudo. A consulta do GDF já fazia isso.
-- Saúde Caixa com pedido: O PDF tem de ter até 3 MB. O tipo de atendimento vem do código (`tipo_atendimento_com_pedido` em `portals.json`: exames → "Exames", nutrição → "Consulta"); código fora da tabela, CID ou código que não aparece exatamente na pesquisa do portal: para, sem enviar. Nunca escolhe "o primeiro da lista".
+- Saúde Caixa com pedido: O PDF tem de ter até 3 MB. O tipo de atendimento vem do código (`tipo_atendimento_com_pedido` em `portals.json`: exames → "Exames", nutrição → "Consulta", terapias → "Outras Terapias"). Guia com códigos de tipos diferentes só sai se a equipe já fez igual (`tipo_atendimento_codigos_juntos`: nutrição com bioimpedância sai como "Consulta"); código fora da tabela, CID ou código que não aparece exatamente na pesquisa do portal: para, sem enviar. Nunca escolhe "o primeiro da lista". Na janela de pesquisa do portal, só a linha da própria opção vale, e o campo é conferido depois do clique: em 30/12/2026 o programa clicava em "Cancelar", porque a tela real tem tabelas dentro de tabelas. Se o portal responde "Verifique mensagens nos campos", o programa para e mostra o campo.
 - Solicitante, na guia com pedido: quem assinou o pedido. Na consulta do GDF: o médico da agenda, se o CRM dele estiver na lista do portal; se não estiver, o Dr. Marcondes. Executante: o médico da agenda.
 - Nos outros convênios, é preciso ter a chave da OpenAI ou do Gemini no `.env`.
 - O GDF aceita até 4 códigos por guia. O COMBO tem mais, e o sistema pede **duas guias**, divididas como a equipe sempre fez (histórico do GDF, set a dez/2026; regra em `tenants/nova-gesta/portals.json`, `guias_divididas`):
@@ -272,15 +293,17 @@ O registro local `data/pedidos_assinados.json` guarda os dados do pedido só at�
 
 **Falta ver ou testar:**
 
-- no iGUT real, a lista aprovada de uma vez, do começo ao fim;
-- no iGUT real, a aba Relatório (nutrição, fono, fisio e psicologia) e o PDF chegar ao Drive;
-- nos portais reais, "Anexar Arquivos" no Saúde Caixa e o anexo do pedido no GDF Saúde.
+- um dia inteiro de guias com pedido, de uma vez, nos dois convênios (em 30/12/2026 foram casos escolhidos um a um: 1 no GDF e 2 no Saúde Caixa);
+- fono, fisioterapia e psicologia até a guia, nos portais reais (só a nutrição já foi, no Saúde Caixa);
+- finalizar no iGUT real a consulta antiga que ficou aberta (`consulta_antiga`), começar a nova e seguir até a guia.
+
+**Como o iGUT abre a consulta:** a página da consulta é lida (GET) e gravada (POST) no mesmo endereço, `/consultas/edit/<número>`. A trava que impede a gravação automática barra só o POST; se barrar também o GET, a tela fica parada em "Carregando".
 
 **Perguntas para a clínica:**
 
 1. (Respondida em 30/12/2026: ginecologista leva triagem e coleta; obstetra, só triagem.)
 2. Em MPU, PF, Câmara, Proasa, E-Vida, BACEN, TRF e Serpro, só parte das consultas tem triagem. O que decide? Enquanto não houver resposta, o sistema não acrescenta triagem em nenhuma.
-3. (Colposcopia respondida pelo histórico: relatório COLPO/VULVO/ANUS, CID Z01.4.) DIU: o médico escreve o relatório, e a guia leva também o código do dispositivo, que o sistema ainda não pede.
+3. (Colposcopia e DIU respondidos: ver "DIU e pólipo".) Pólipo no GDF: qual guia ou código o convênio aceita?
 4. O MAPA é pedido por escrito. O documento diz CID I10, mas um pedido já feito traz I49. Qual vale? Enquanto não houver resposta, continua CONFERIR; o Holter não serve no lugar, porque mede outra coisa.
 5. "COMBO" sem a palavra carótidas são mesmo os cinco exames sem as carótidas?
 6. Obstétrica com doppler junto com transvaginal, no mesmo horário: quais exames marcar? Em dois pedidos já feitos, foi um pedido só, com CID Z34, mas os exames eram os da morfológica do I trimestre. Como a agenda não diz isso, continua CONFERIR. Obstétrica simples com transvaginal não tem dúvida: um pedido só, Z34.

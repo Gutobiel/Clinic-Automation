@@ -51,6 +51,7 @@ class Portal:
         self.linha: list[str] = []  # a ordem em que as coisas aconteceram
         self.cai_no_envio = False  # o envio chega ao convênio, mas a resposta se perde
         self.some_no_envio = False  # o envio nem chega
+        self.recusa = ""  # o aviso vermelho que o portal mostra no lugar de criar a guia
 
     def guia(self, codigo: str = "41401514", situacao: str = "AUTORIZADA", cartao: str = CARTAO, dia: str = HOJE, tipo: str = "SP_SADT") -> dict:
         n = len(self.guias) + 1
@@ -80,6 +81,9 @@ class Portal:
             self.linha.append("envio")
             if self.some_no_envio:
                 await route.abort()
+                return
+            if self.recusa:
+                await route.fulfill(status=400, body=self.recusa, headers=CORS)
                 return
             corpo = json.loads(route.request.post_data)
             self.enviados.append(corpo)
@@ -418,3 +422,19 @@ def test_tipo_de_atendimento_pelo_codigo() -> None:
     assert sp_sadt_rules(REGRAS, ("50000560", "20101090", "41301048"))["tipo_atendimento"] == "04 - Consulta"
     with pytest.raises(MaidaNeedsPersonError):
         sp_sadt_rules(REGRAS, ("50000179", "50000560"))
+
+
+async def test_aviso_do_portal_no_lugar_da_guia_e_lido_e_nada_fica_como_enviado(conector, tmp_path) -> None:
+    """Caso real de 30/12/2026: o GDF mostrou um aviso vermelho e não criou a guia. O motivo tem que chegar à pessoa."""
+    portal = Portal()
+    portal.recusa = "O item 41401514 é incompatível com o tipo de guia solicitado."
+    r = await pede(conector, portal, tmp_path)
+    assert r["status"] == "NEEDS_PERSON" and r["refused"] and portal.recusa in r["denial_reason"] and "Nenhuma guia foi criada" in r["denial_reason"]
+    assert portal.linha == ["aviso", "envio"] and portal.guias == []  # tentou uma vez só
+
+
+async def test_diu_vai_com_o_dispositivo_na_tabela_dele(conector, tmp_path) -> None:
+    portal = Portal()
+    r = await pede(conector, portal, tmp_path, codes=("31303293", "0000064078"), cid="Z01.4")
+    assert r["status"] == "AUTHORIZED", r
+    assert [i[0] for i in portal.enviados[0]["itens"]] == ["31303293", "0000064078"]

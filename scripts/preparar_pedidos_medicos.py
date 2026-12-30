@@ -23,6 +23,7 @@ import argparse
 import asyncio
 import functools
 import json
+import logging
 import os
 import re
 import subprocess
@@ -76,6 +77,7 @@ from core.orchestrator.runner import GuideOrchestrator
 from scripts.renovar_sessao_igut import DEBUG_PORT, cdp_ready, find_browser
 from scripts.watcher_agendamento_cpf import fetch_patient_appointments_by_cpf, normalize_cpf_digits
 
+logger = logging.getLogger(__name__)
 DONE_FILE = ROOT / "data" / "pedidos_assinados.json"
 GUIAS = {"": "", "triagem": " (guia da triagem)", "coleta": " (guia da coleta)", "exame": " (guia do exame)"}
 ORDERS_SUBFOLDER = "03_Pedidos_Medicos"
@@ -561,6 +563,24 @@ async def signed_orders(
         yield order, check, pdf
 
 
+def by_doctor(plan: OrderPlan) -> dict[str, Any]:
+    """Pedido que só o médico escreve (DIU, polipectomia): o que procurar. Vazio nos outros. O programa nunca faz este pedido."""
+    return plan.appointment.get("pedido_do_medico") or {}
+
+
+def follow_doctors_order(plan: OrderPlan, codes: list[str], cids: list[str]) -> None:
+    """A guia leva os códigos e o CID que o médico escreveu no pedido."""
+    if codes and cids and plan.relatorio:
+        plan.codigos, plan.relatorio = list(codes), replace(plan.relatorio, cids=list(cids))
+
+
+def no_doctors_order(plan: OrderPlan, why_not: list[str]) -> str:
+    own = by_doctor(plan)
+    said = f" No prontuário, {'; '.join(dict.fromkeys(why_not))}." if why_not else ""
+    return (f"Falta o pedido do médico ({own['nome']}): não há no prontuário um relatório assinado, dentro do prazo, com o código "
+            f"{' ou '.join(own['procurar'])} e o CID.{said} O programa não escreve este pedido: o médico escreve em Relatório, assina, e o programa faz o resto.")
+
+
 async def use_existing(page: Any, settings: AppSettings, plan: OrderPlan, *, sozinho: bool = False) -> bool:
     """Antes de fazer um pedido, vê no Prontuário se um médico já fez um que sirva. Quem decide usar é a pessoa.
 
@@ -580,8 +600,14 @@ async def use_existing(page: Any, settings: AppSettings, plan: OrderPlan, *, soz
         question = "  Usar este pedido? [s/N] " if check.duvidas else "  Usar este pedido, sem fazer outro? [S/n] "
         answer = "s" if sozinho else (await ask(question)).lower()
         if answer == "s" or (not answer and not check.duvidas):
+            if by_doctor(plan):
+                follow_doctors_order(plan, check.codigos, check.cids)
+                mark(plan.chave, codigos=plan.codigos, cids=plan.cids)
             mark(plan.chave, assinado_em=order.data.isoformat(), pedido=asdict(plan), igut=order.key, ja_existia=True)
             return True
+    if by_doctor(plan):
+        print(f"  {no_doctors_order(plan, why_not)}")
+        return False
     if why_not:
         print(f"  Vai um pedido novo: {'; '.join(dict.fromkeys(why_not))}")
     return False
@@ -595,6 +621,8 @@ async def fill_and_sign(page: Any, settings: AppSettings, unidade: str, plan: Or
             await page.goto(settings.igut_web_url)
             if await use_existing(page, settings, plan):
                 return True
+            if by_doctor(plan):  # o programa não escreve este pedido
+                return False
             result = await assistant.prepare(plan, unidade=unidade)
             break
         except (OrderPreparationError, PlaywrightError) as exc:
@@ -744,6 +772,8 @@ async def run_list(
         try:
             if plan.chave in load_done() or await use_existing(page, settings, plan, sozinho=True):
                 continue
+            if by_doctor(plan):  # sem o pedido do médico, a autorização ainda procura a guia que a equipe já pediu
+                continue
             if not plan.talvez_apos:
                 todo.append(plan)
                 continue
@@ -860,7 +890,9 @@ def guide_check(page: Any, orch: GuideOrchestrator, plan: OrderPlan, codes: Iter
     cpf = normalize_cpf_digits(a["patient"].get("cpf") or "")
     ours = [(str(j.guide_number), str((j.metadata or {}).get("igut_parent_id") or j.igut_appointment_id).split("-")[0])
             for j in orch.store.list_jobs(tenant_slug=orch.settings.tenant_slug, limit=10_000) if j.guide_number and cpf and normalize_cpf_digits(j.patient_cpf) == cpf]
-    return IgutGuideCheck(IgutRecords(page), orch.igut, a, consulta=guide_kind(plan) == "consulta", codigos=set(codes), locais=ours, autorizado=autorizado)
+    check = IgutGuideCheck(IgutRecords(page), orch.igut, a, consulta=guide_kind(plan) == "consulta", codigos=set(codes), locais=ours, autorizado=autorizado)
+    check.mesmo_procedimento = frozenset(by_doctor(plan).get("procurar") or ())
+    return check
 
 
 async def saved_guide(page: Any, orch: GuideOrchestrator, plan: OrderPlan) -> Any:
@@ -919,9 +951,11 @@ async def authorize(
             note(plan, "fora" if why_not.startswith("Fora da automação") else "sem_guia", why_not)
             continue
         # A agenda já diz Autorizado ou Em Análise: a guia existe. Sem pedido no Drive, o programa só procura essa guia no portal.
-        status = guia_na_agenda(a)
+        status, own = guia_na_agenda(a), by_doctor(plan)
         no_order = plan.decisao == PREPARAR and "pdf" not in load_done().get(plan.chave, {})
-        if no_order and not status:
+        if own and not no_order:
+            follow_doctors_order(plan, load_done()[plan.chave].get("codigos") or [], load_done()[plan.chave].get("cids") or [])
+        if no_order and not status and not own:
             team = {}
             if not plan.guia:  # guia que a equipe já pediu não precisa de pedido novo: só conferir
                 try:
@@ -943,8 +977,8 @@ async def authorize(
                 photo = _fotos_lidas.get((str((a.get("patient") or {}).get("id") or a["appointment_id"]), a["insurance"]["name"]))
                 from_photo = typed[0] if photo and photo.numero == typed[0] else ""
                 print(f"  Carteirinha {'lida nos arquivos da paciente' if from_photo else 'digitada no iGUT'}: final {typed[0][-4:]}.")
-        appt, qty = a, {}
-        route = orch._route(a) if plan.decisao == PREPARAR and not plan.guia else None
+        appt, qty = ({**a, "explicit_tuss_codes": list(plan.codigos)} if own else a), {}
+        route = None if own else orch._route(a) if plan.decisao == PREPARAR and not plan.guia else None
         if route and a.get("pacote_mensal"):  # terapia do mês: os códigos do pacote; a quantidade, o conector acerta pelas sessões
             appt = {**a, "explicit_tuss_codes": list(plan.codigos)}
         elif route and a.get("primeira_da_terapia"):  # paciente nova: só a consulta da especialidade, uma vez
@@ -1068,7 +1102,7 @@ async def authorize(
                     if not codes:
                         note(plan, "pessoa", f"A agenda está como {status}, mas não há código de exame no iGUT para achar a guia no portal. Não pedi outra: confira a guia no convênio.")
                         continue
-                check = guide_check(page, orch, plan, codes, autorizado=signed)
+                check = guide_check(page, orch, plan, [*codes, *own.get("procurar", [])], autorizado=signed)
                 check.pedir_outra = confirmed
                 if not job.batch_index:
                     try:
@@ -1088,7 +1122,25 @@ async def authorize(
             ):
                 note(plan, "pessoa", f"Não pedi a guia: {card_wrong_size(number)} Não achei o número certo na última guia nem nas fotos. Confira e digite no cadastro.")
                 continue
-            if check and check.autorizado and no_order:
+            if check and own and not check.autorizado:  # DIU, pólipo: a equipe costuma pedir antes e não lançar o número no iGUT
+                try:
+                    choice = await find_guide(orch, page, plan, job.portal_key, check, visible=visible)
+                except (OrderPreparationError, PlaywrightError) as exc:
+                    note(plan, "pessoa", f"Não pedi a guia: {why(exc)}")
+                    continue
+                if choice is None or choice.fazer == PESSOA:
+                    note(plan, "pessoa", choice.motivo if choice else "Não pedi a guia: o portal do convênio não abriu para ver se a equipe já pediu.")
+                    continue
+                if choice.fazer in (USAR, ESPERAR):
+                    job = orch.store.update_job(job.id, metadata_patch={"existing_authorization": choice.numero},
+                                                procedure_codes=sorted(choice.guia.codigos) if choice.guia else None) or job
+                elif no_order:
+                    note(plan, "sem_pedido", no_doctors_order(plan, []))
+                    continue
+                elif own.get("recusado"):
+                    note(plan, "pessoa", own["recusado"])
+                    continue
+            elif check and check.autorizado and no_order:
                 # A guia já existe e não há pedido para anexar: só lê o portal. Achou, acompanha; não achou, é com uma pessoa.
                 try:
                     choice = await find_guide(orch, page, plan, job.portal_key, check, visible=visible)
@@ -1293,7 +1345,8 @@ async def simulate(
                 if len(codes) > route.max_items_per_guide and not parts:
                     put("PARA UMA PESSOA", f"São {len(codes)} códigos, e {route.display_name} aceita até {route.max_items_per_guide} por guia.")
                     continue
-                another = "" if a.get("pacote_mensal") else await has_guide(parts[0] if parts else codes)
+                own = by_doctor(plan)
+                another = "" if a.get("pacote_mensal") else await has_guide([*codes, *own["procurar"]] if own else parts[0] if parts else codes)
                 if another is None:
                     continue
                 qty = (dict(a["como_a_ultima"]["codigos"]) if a.get("como_a_ultima") else {} if a.get("primeira_da_terapia")
@@ -1307,10 +1360,19 @@ async def simulate(
                     async for order, check, _pdf in signed_orders(page, settings, plan, por_que=why_not):
                         if not check.duvidas:
                             made = True
+                            if own:
+                                follow_doctors_order(plan, check.codigos, check.cids)
+                                codes = plan.codigos
                             break
                         why_not.append(f"o de {order.data:%d/%m/%Y} não bate com este atendimento: {' '.join(check.duvidas).rstrip('.')}")
+                if own and not made:
+                    put("PARA UMA PESSOA", no_doctors_order(plan, why_not))
+                    continue
+                if own.get("recusado"):
+                    put("PARA UMA PESSOA", own["recusado"])
+                    continue
                 # O pedido antigo que não serve não vai para uma pessoa: o programa faz um novo, que entra na aprovação do médico.
-                todo.append("usa o pedido que já existe" if made else f"faz o pedido ({plan.resumo()}, CID {', '.join(plan.cids)})"
+                todo.append(f"usa o pedido que o médico já escreveu ({own['nome']}, CID {', '.join(plan.cids)})" if own and plan.cids else "usa o pedido que já existe" if made else f"faz o pedido ({plan.resumo()}, CID {', '.join(plan.cids)})"
                             + (f", porque {'; '.join(dict.fromkeys(why_not))}" if why_not else ""))
                 if parts:
                     todo.append(f"pede {len(parts)} guias, divididas como a equipe faz: " + "; ".join(shown(p) for p in parts))
@@ -1673,18 +1735,26 @@ def guias_nossas(settings: AppSettings, plans: list[OrderPlan]) -> set[str]:
     return {i for i in ids if i and any(j.guide_number and not (j.metadata or {}).get("guia_da_equipe") for j in store.jobs_of_appointment(settings.tenant_slug, i))}
 
 
-async def smears_in_codes(rows: list[dict[str, Any]]) -> set[str] | None:
-    """Os dias em que a equipe lançou a coleta em "Códigos e Guia" (a agenda só diz "consulta"). None se o iGUT não mostrou."""
-    if not rows:
-        return set()
-    async with igut_records() as records:
-        if records is None:
-            return None
-        try:
-            return {o["date"][:10] for o in rows if any(c == "41301099" for c, _ in await records.codes(str(o["appointment_id"]), linked=True))}
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Coletas anteriores: %s", why(exc))
-            return None
+async def recent_smears(rows: list[dict[str, Any]], appointment_id: str, since: date, until: date) -> set[str] | None:
+    """Os dias em que a paciente fez coleta entre `since` e `until`, que a agenda não diz ("consulta"). None se o iGUT não mostrou.
+
+    Olha dois lugares, porque a equipe nem sempre preenche os dois: "Códigos e Guia" de cada atendimento do período, com qualquer
+    profissional, e as guias de coleta guardadas em Arquivos e Imagens. Uma falha é tentada de novo antes de desistir.
+    """
+    for attempt in range(3):
+        async with igut_records() as records:
+            if records is None:
+                return None
+            try:
+                found = {o["date"][:10] for o in rows if any(c == "41301099" for c, _ in await records.codes(str(o["appointment_id"]), linked=True))}
+                async for _, saved, day, text in guias_nos_arquivos(records, appointment_id, "coleta", since, date.today()):
+                    if "41301099" in re.sub(r"[.\-]", "", text) and since <= (day or saved) <= until:
+                        found.add((day or saved).isoformat())
+                return found
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Coletas anteriores, tentativa %s: %s", attempt + 1, why(exc))
+        await asyncio.sleep(1)
+    return None
 
 
 async def add_triage_and_smear(
@@ -1697,7 +1767,8 @@ async def add_triage_and_smear(
     - se a consulta é retorno, ou se a equipe já autorizou a consulta (ela já cuidou do resto). A que este programa autorizou
       (`pedidas`) não conta: a triagem e a coleta dela ainda faltam (caso real: 15 consultas de janeiro, 7 do GDF e 8 do Saúde Caixa);
     - a coleta, em gestante, em menor de idade e quando já há as que o convênio autoriza no período. A obstetra que pede coleta
-      (`obstetras`, no catálogo) pede também em gestante, se não houve outra nos dias dela.
+      (`obstetras`, no catálogo) pede também em gestante, se não houve outra nos dias dela. Quando o iGUT não deixa ver se
+      houve, a coleta dela aparece para uma pessoa: nunca é pedida no escuro nem some sem ninguém saber.
     """
     rule = (catalog.data["consulta"].get("acrescenta_na_lista") or {}).get("coleta") or {}
     added = False
@@ -1716,7 +1787,8 @@ async def add_triage_and_smear(
             want = [g for g in want if g != "triagem"]
         if "coleta" in want and (_COLETA.search(said) or "41301099" in said):
             want.remove("coleta")
-        elif "coleta" in want and "coleta" not in ours:
+        blind = seen = ""  # coleta da obstetra: por que não deu para ver as anteriores, ou o que foi visto
+        if "coleta" in want and "coleta" not in ours:
             why_not = ""
             if unread:
                 why_not = "a paciente tem um procedimento no mesmo dia sem o código em Códigos e Guia, que pode ser a coleta"
@@ -1736,12 +1808,18 @@ async def add_triage_and_smear(
                               and (_COLETA.search(_said(o)) or f"{o.get('appointment_id')}-coleta" in done)}
                     recent = catalog.obstetrician_smear_days(a)
                     if recent:
-                        near = [o for o in rows if this.dia - timedelta(days=recent) <= date.fromisoformat(o["date"][:10]) <= this.dia]
-                        found = await smears_in_codes(near)
+                        start = this.dia - timedelta(days=recent)
+                        near = [o for o in rows if start <= date.fromisoformat(o["date"][:10]) <= this.dia]
+                        known = {d for d in smears if start <= date.fromisoformat(d)}
+                        found = known or await recent_smears(near, main, start, this.dia)
                         if found is None:
-                            why_not = f"não consegui ver no iGUT se a paciente fez outra nos últimos {recent} dias"
-                        elif found | {d for d in smears if this.dia - timedelta(days=recent) <= date.fromisoformat(d)}:
-                            why_not = f"a paciente já fez uma nos últimos {recent} dias"
+                            blind = f"não consegui ver no iGUT se a paciente fez outra coleta desde {start:%d/%m/%Y}"
+                        elif found:
+                            last = date.fromisoformat(max(found))
+                            why_not = (f"a paciente já fez uma nos últimos {recent} dias, em {last:%d/%m/%Y}. "
+                                       f"A próxima pode ser pedida a partir de {last + timedelta(days=recent + 1):%d/%m/%Y}")
+                        else:
+                            seen = f"Não há outra coleta desde {start:%d/%m/%Y}: olhei a agenda, os códigos de {len(near)} atendimento(s) e as guias guardadas."
                     if why_not:
                         pass
                     elif not recent and gestante(this, [atendimento(o, today) for o in rows]):
@@ -1759,9 +1837,14 @@ async def add_triage_and_smear(
         for order in extra:
             order.avisos = [w for w in order.avisos if not w.startswith("Se a consulta for com coleta")]
             order.avisos.append(f"{names[order.guia]} acrescentada pelo sistema: a agenda marca só a consulta.")
+            if order.guia == "coleta" and seen:
+                order.avisos.append(seen)
+            if order.guia == "coleta" and blind:
+                order.decisao, order.motivo = CONFERIR, f"Coleta de preventivo: {blind}. Abra o iGUT e carregue a lista de novo."
         if missing := [names[g] for g in want if g not in {o.guia for o in extra}]:
             plan.avisos.append(f"Não consegui acrescentar: {', '.join(missing)}. Confira com a equipe.")
-        plan.motivo = "Consulta sem pedido médico. Vão em guias próprias: " + ", ".join(names[o.guia].lower() for o in extra) + "." if extra else plan.motivo
+        if sure := [names[o.guia].lower() for o in extra if o.decisao == PREPARAR]:
+            plan.motivo = f"Consulta sem pedido médico. Vão em guias próprias: {', '.join(sure)}."
         plans += extra
         added = added or bool(extra)
     if added:

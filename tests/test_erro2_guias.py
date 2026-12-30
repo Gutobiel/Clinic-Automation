@@ -461,10 +461,11 @@ async def test_confere_no_igut_de_quem_e_cada_guia(convenio: str, tela, settings
 
 
 @CONV
-@pytest.mark.parametrize("lugar", ["arquivos", "registro"])
-async def test_lugar_que_nao_abre_nao_pede(convenio: str, lugar: str, tela, settings, igut) -> None:  # noqa: F811
+@pytest.mark.parametrize("lugares", [{"arquivos"}, {"registro", "codigos_e_guia"}], ids=["arquivos", "numero"])
+async def test_lugar_que_nao_abre_nao_pede(convenio: str, lugares: set[str], tela, settings, igut) -> None:  # noqa: F811
+    """O número da guia vem da tela Códigos e Guia ou, se ela falhar, do registro. Só sem os dois é que não dá para saber."""
     _, page = await tela()
-    igut.closed_places = {lugar}
+    igut.closed_places = lugares
     este = {**horario("Consulta - 20 min", conv=convenio), "date": (date.today() + timedelta(days=9)).isoformat()}
     check = IgutGuideCheck(IgutRecords(page), IgutApiConnector(settings), este, consulta=True, codigos={"10101012"})
     with pytest.raises(Exception, match="não mostrou"):

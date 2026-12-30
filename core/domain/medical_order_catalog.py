@@ -213,6 +213,21 @@ class MedicalOrderCatalog:
         flat = " ".join(_text(str(appt.get("appointment_type") or "")).split()).strip(" -")
         return flat in (self.data.get("pelo_codigo") or {}).get("tipos", [])
 
+    def doctors_order(self, appt: dict[str, Any], codes: list[str]) -> dict[str, Any]:
+        """Procedimento cujo pedido o próprio médico escreve (DIU, polipectomia): o que procurar no prontuário e no portal. Vazio = não é."""
+        rules = self.data.get("pedido_do_medico") or {}
+        if len(codes) != 1 or not isinstance(rule := rules.get(codes[0]), dict):
+            return {}
+        who = normalize_text((appt.get("insurance") or {}).get("name"))
+        device = rule.get("dispositivos") or {}
+        return {
+            "nome": rule["nome"], "texto": rule["texto"], "codigos": codes, "procurar": [*codes, *rule.get("equivale", [])],
+            "dispositivos": device if any(c in who for c in rule.get("dispositivo_nos_convenios", [])) else {}, "sem_exemplo": bool(device) and not any(
+                c in who for c in rule.get("dispositivo_nos_convenios", [])),
+            "falta": (self.data.get("sem_pedido_pronto") or {}).get(codes[0], ""),
+            "recusado": next((t for c, t in (rule.get("recusado_nos_convenios") or {}).items() if c in who), ""),  # o portal não aceita o código
+        }
+
     def _by_codes(self, appt: dict[str, Any]) -> tuple[str, list[str]]:
         """O exame pelos códigos lançados em Códigos e Guia; devolve também os códigos que o catálogo não sabe ler."""
         by_code = self.data.get("pelo_codigo") or {}
@@ -418,9 +433,16 @@ class MedicalOrderCatalog:
             if agenda in who:
                 return why
         found, unknown = self._read(self._kind(appt), self._words(_text(prof.get("specialty"))), "GINECOLOGIA")
+        if (never := self.never_triage(appt)) and found and not unknown and all(f.tipo == "exame" and f.regra.get("id") == "triagem" for f in found):
+            return never
         if found and not unknown and all(f.tipo == "pular" and f.regra.get("sem_guia") for f in found):
             return " ".join(dict.fromkeys(f.regra["motivo"] for f in found))
         return ""
+
+    def never_triage(self, appt: dict[str, Any]) -> str:
+        """Por que este convênio não leva triagem nem quando ela está marcada na agenda (o convênio glosa). Vazio = leva."""
+        who = normalize_text((appt.get("insurance") or {}).get("name"))
+        return next((why for name, why in (self.data["consulta"].get("nunca_triagem") or {}).items() if not name.startswith("_") and name in who), "")
 
     def plan(self, appt: dict[str, Any], **options: Any) -> OrderPlan:
         """O que o agendamento pede. Quando só a tabela que espera o ok resolve, fica com uma pessoa e diz qual seria o pedido."""
@@ -463,6 +485,14 @@ class MedicalOrderCatalog:
             if unknown:
                 nomes = appt.get("igut_nomes") or {}
                 lidos = "; ".join(f"{nomes.get(c) or 'sem nome'} ({c})" for c in unknown)
+                if own := self.doctors_order(appt, unknown):
+                    rest = [f"{nomes.get(c) or 'sem nome'} ({c})" for c in map(str, appt["igut_codes"]) if c not in own["codigos"]]
+                    if rest:
+                        avisos.append(f"Em Códigos e Guia também há {'; '.join(rest)}. Só vai nesta guia o que o médico pediu; confira se este precisa de outra.")
+                    plan = result(PREPARAR, relatorio=ReportItem("", f"pedido que o médico já escreveu ({own['nome']})", [], procedimento=own["texto"]),
+                                  codigos=list(own["codigos"]), regras=["pedido_do_medico"])
+                    plan.appointment = {**appt, "pedido_do_medico": own}
+                    return plan
                 ditos = [t for c in unknown if (t := (self.data.get("sem_pedido_pronto") or {}).get(c))]
                 if ditos:
                     return result(CONFERIR, f"Em Códigos e Guia, no iGUT: {lidos}. {' '.join(dict.fromkeys(ditos))}")
@@ -515,7 +545,9 @@ class MedicalOrderCatalog:
             why = "A clínica não pede triagem neste convênio."
         elif not written and not self.data["consulta"]["acrescentar"]:
             why = "A agenda não pede triagem, e o programa não acrescenta sozinho."
-        if is_consult and why:
+        if never := self.never_triage(appt):
+            why = never
+        if (is_consult or never) and why and (is_consult or any(f.regra.get("id") == "triagem" for f in found)):
             skipped.insert(0, why)
             found = [f for f in found if f.regra.get("id") != "triagem"]
         exams = list({f.regra["id"]: f.regra for f in found if f.tipo in ("exame", "consulta")}.values())

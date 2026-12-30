@@ -76,6 +76,10 @@ class BennerPortalInstabilityError(BennerWesError):
 _JS_NORM = "const norm = s => (s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toUpperCase().replace(/\\s+/g, ' ').trim(); name = norm(name);"
 
 
+_OPCAO = 'a[onclick*="lkp_ok"]'  # as linhas que dá para escolher na janela de pesquisa; "Cancelar" e os títulos ficam de fora
+_FECHAR_MS = 15_000  # com o portal lento, fechar antes disso perdia a escolha
+
+
 def _norm(text: str | None) -> str:
     if not text:
         return ""
@@ -521,6 +525,20 @@ class BennerWesConnector:
             logger.debug("Não foi possível salvar screenshot %s", path)
         return str(path)
 
+    async def _field_empty(self, button_id: str) -> bool:
+        """Verdadeiro só se o campo do botão (ex.: CID_btn -> CID) existe na tela e está vazio."""
+        field = self._benner.locator(f"input[name='{button_id.removesuffix('_btn')}']").first
+        return bool(await field.count()) and not (await field.input_value()).strip()
+
+    async def _refused_fields(self) -> str:
+        """O portal recarregou o formulário com "Verifique mensagens nos campos": os avisos que ele pôs. Vazio se salvou."""
+        body = await self._body_text()
+        if "VERIFIQUE MENSAGENS NOS CAMPOS" not in _norm(body):
+            return ""
+        lines = [re.sub(r"\s+", " ", x).strip() for x in body.splitlines()]
+        at = [i for i, x in enumerate(lines) if re.search(r"CAMPO OBRIGATORIO|INVALID", _norm(x))]
+        return "; ".join(dict.fromkeys(" ".join(x for x in lines[max(0, i - 1):i + 1] if x)[:120] for i in at)) or "sem detalhe"
+
     async def _open_popup(self, trigger: Any) -> Any:
         """Clica em um botão de lookup e devolve a janela popup aberta."""
         try:
@@ -565,8 +583,11 @@ class BennerWesConnector:
         require_match: bool = False,
     ) -> str:
         """Seleciona um resultado no popup e fecha a janela."""
-        links = popup.locator("a[name=fcsFld]")
+        links = popup.locator(_OPCAO)  # todas as linhas: só a primeira tem name="fcsFld" (portal, 30/12/2026)
         total = await links.count()
+        if total == 0:
+            links = popup.locator("a[name=fcsFld]")
+            total = await links.count()
         if total == 0:
             links = popup.locator("a")
             total = await links.count()
@@ -607,7 +628,7 @@ class BennerWesConnector:
 
         chosen_text = texts[target_idx] if target_idx < len(texts) else ""
         try:
-            async with popup.expect_event("close", timeout=4_000):
+            async with popup.expect_event("close", timeout=_FECHAR_MS):
                 await links.nth(target_idx).click(timeout=6_000)
         except Exception:
             # O popup pode já ter fechado ao clicar ou demorar mais que o timeout.
@@ -649,38 +670,48 @@ class BennerWesConnector:
             require_match=require_match,
         )
         logger.info("Lookup %s -> %s", label or button_id, chosen)
+        if require_match and await self._field_empty(button_id):
+            raise BennerLookupError(f"O campo {label or button_id} continuou vazio depois da escolha.")
         return chosen
 
     async def _lookup_row(self, button_id: str, value: str, *, label: str = "") -> str:
-        """Pesquisa `value` e escolhe só a linha em que alguma coluna é exatamente `value` (sem pontos). Nunca a primeira."""
+        """Pesquisa `value` e escolhe só a linha em que alguma coluna é exatamente `value` (sem pontos). Nunca a primeira.
+
+        A janela real tem tabelas dentro de tabelas: a linha de fora também "contém" o valor, e o primeiro link dela é "Cancelar"
+        (caso real, 30/12/2026). Por isso valem só as linhas sem outra linha dentro, e o campo é conferido depois do clique.
+        """
         trigger = self._benner.locator(f"#{button_id}").first
         if not await trigger.count():
             raise BennerWesError(f"Botão de lookup não encontrado: {button_id}")
         popup = await self._open_popup(trigger)
-        await self._popup_search(popup, value)
+        await self._popup_search(popup, value, wait_rows=True)
         wanted = re.sub(r"\W", "", value).upper()
         index = await popup.evaluate(
-            """(wanted) => {
-                const rows = [...document.querySelectorAll('tr')].filter(tr => tr.querySelector('a'));
+            """([wanted, option]) => {
                 const clean = t => (t || '').replace(/\\W/g, '').toUpperCase();
-                return rows.findIndex(tr => [...tr.querySelectorAll('td')].some(td => clean(td.innerText) === wanted));
+                return [...document.querySelectorAll(option)].findIndex(a => {
+                    const tr = a.closest('tr');
+                    return tr && !tr.querySelector('tr') && [...tr.querySelectorAll('td')].some(td => clean(td.innerText) === wanted);
+                });
             }""",
-            wanted,
+            [wanted, _OPCAO],
         )
         if index < 0:
             seen = await popup.evaluate("() => [...document.querySelectorAll('tr')].map(tr => (tr.innerText||'').replace(/\\s+/g,' ').trim()).filter(Boolean).slice(0, 8)")
             await popup.close()
             raise BennerNeedsPersonError(f"No campo {label or button_id} do Saúde Caixa não há '{value}'. Opções: {seen}")
-        row = popup.locator("tr").filter(has=popup.locator("a")).nth(index)
-        text = re.sub(r"\s+", " ", await row.inner_text()).strip()
+        option = popup.locator(_OPCAO).nth(index)
+        text = re.sub(r"\s+", " ", await option.evaluate("a => a.closest('tr').innerText")).strip()
         try:
-            async with popup.expect_event("close", timeout=4_000):
-                await row.locator("a").first.click(timeout=6_000)
+            async with popup.expect_event("close", timeout=_FECHAR_MS):
+                await option.click(timeout=6_000)
         except Exception:
             pass
         await self._wait(1.5)
         if not popup.is_closed():
             await popup.close()
+        if await self._field_empty(button_id):
+            raise BennerWesError(f"O Saúde Caixa não aceitou a escolha de '{value}' no campo {label or button_id}: o campo continuou vazio.")
         logger.info("Lookup %s -> %s", label or button_id, text)
         return text
 
@@ -921,6 +952,24 @@ class BennerWesConnector:
             return parsed
         return {**parsed, **{k: resumo[k] for k in ("event_situation", "partial", "awaiting_documents", "status", "denial_reason")}}
 
+    async def _confirm_answer(self, parsed: dict[str, Any]) -> dict[str, Any]:
+        """Antes de dizer "autorizada": relê a guia na aba Resumo, que traz a situação de cada código. Termina na tela principal.
+
+        Caso real (30/12/2026): nutrição com 4 códigos. Depois de Validar, a tela dizia autorizada; no Resumo, 3 códigos estavam
+        autorizados e a bioimpedância, em análise. Sem conseguir ler o Resumo, a guia fica "em análise" e o sistema a acompanha."""
+        number = str(parsed.get("authorization") or parsed.get("guide_number") or "")
+        if parsed.get("status") != "AUTHORIZED" or not number:
+            return parsed
+        await self.guide_codes(number)
+        text = await self._body_text()
+        resumo = parse_authorization_result(text)
+        await self.open_guide(number)
+        main = parse_authorization_result(await self._body_text())
+        if not _RE_RESUMO.search(text):
+            resumo.update(status="IN_ANALYSIS", event_situation="Em análise", partial=False, awaiting_documents=False)
+        return {**parsed, **{k: main[k] for k in ("auth_password", "validity_date", "value") if main[k]},
+                **{k: resumo[k] for k in ("event_situation", "partial", "awaiting_documents", "status", "denial_reason")}}
+
     async def _own_guide(self, number: str, patient_name: str, codes: tuple[str, ...]) -> tuple[str, str]:
         """A autorização e o link da guia com este número na lista da paciente. Só lê; para se for de outra pessoa ou de outro exame."""
         wanted = number.strip().lstrip("0")
@@ -1153,6 +1202,8 @@ class BennerWesConnector:
             raise BennerWesError("Link 'Salvar' do evento não encontrado.")
         await self._wait(4)
         await self._check_portal_instability("após salvar evento")
+        if refused := await self._refused_fields():
+            raise BennerWesError(f"O Saúde Caixa não salvou o evento {tuss_code}: {refused}.")
         # Depois de salvar o evento, a guia volta para o modo de edição.
         await self._wait_for_link("Validar", timeout_ms=20_000)
 
@@ -1333,9 +1384,11 @@ class BennerWesConnector:
 
     async def _attach_order(self, pdf: Path) -> None:
         """Anexa o pedido médico na guia: Inserir anexos > SOLICITAÇÃO MÉDICA > arquivo > Salvar (como no vídeo da equipe)."""
-        link = self._benner.locator("a", has_text="Inserir anexos").first
+        # A guia tem também "Inserir Anexos - Quimioterapia" e outros (portal, 30/12/2026): vale só o que não diz mais nada.
+        link = self._benner.locator("a").filter(has_text=re.compile(r"^\s*(Inserir anexos?|Anexar arquivos?)\s*$", re.I)).first
         if not await link.count():
-            raise BennerWesError("Link 'Inserir anexos' não encontrado na guia.")
+            seen = await self._benner.locator("a").filter(has_text=re.compile("anex", re.I)).all_inner_texts()
+            raise BennerWesError(f"Link 'Inserir anexos' não encontrado na guia. Opções: {seen}")
         await link.click()
         await self._wait(3)
         chosen = await self._lookup("TIPODOCUMENTO_btn", exact="SOLICITAÇÃO MÉDICA", label="TIPO DO DOCUMENTO", require_match=True)
@@ -1359,6 +1412,8 @@ class BennerWesConnector:
             raise BennerWesError("Link 'Salvar' do anexo não encontrado.")
         await self._wait(4)
         await self._check_portal_instability("após anexar o pedido")
+        if refused := await self._refused_fields():
+            raise BennerWesError(f"O Saúde Caixa não salvou o anexo do pedido: {refused}.")
         if not await self._wait_for_link("Validar", timeout_ms=20_000):
             # Depois do anexo, volta para a guia pelo número no caminho (SP/SADT Solicitadas > nº > ...).
             crumbs = self._benner.locator("a").filter(has_text=re.compile(r"^\d{6,}$"))
@@ -1570,6 +1625,9 @@ class BennerWesConnector:
             result.update(parsed)
             if self.on_number and parsed.get("status") in ("AUTHORIZED", "IN_ANALYSIS") and parsed.get("guide_number"):
                 self.on_number(parsed["guide_number"])  # guarda já: se algo falhar daqui em diante, o número não se perde
+            if order_pdf or len(codes) > 1:
+                parsed = await self._confirm_answer(parsed)
+                result.update(parsed)
             result["steps"].append(f"Validação: {parsed.get('status')}")
             result.update(await self._print_for_igut(parsed))
 

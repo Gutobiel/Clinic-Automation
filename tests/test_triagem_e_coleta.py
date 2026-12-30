@@ -210,11 +210,12 @@ def lancadas(monkeypatch, *dias: str | None) -> list[list[str]]:
     """O que "Códigos e Guia" mostra das consultas recentes. None = o iGUT não respondeu."""
     lidas: list[list[str]] = []
 
-    async def ler(rows):
+    async def ler(rows, appointment_id, since, until):
+        assert (appointment_id, until - since) == ("10", timedelta(days=30))
         lidas.append([o["appointment_id"] for o in rows])
         return None if dias == (None,) else set(dias)
 
-    monkeypatch.setattr(programa, "smears_in_codes", ler)
+    monkeypatch.setattr(programa, "recent_smears", ler)
     return lidas
 
 
@@ -234,7 +235,9 @@ async def test_dra_ellen_pede_coleta_mesmo_em_gestante_se_nao_houve_outra_ha_pou
 async def test_dra_ellen_nao_repete_coleta_recente(monkeypatch, conv) -> None:
     lancadas(monkeypatch, (DIA - timedelta(days=20)).isoformat())
     planos = await montar([marcado(conv=conv, **ELLEN)], Agenda([feito("1", 20, conv=conv, **ELLEN)]))
-    assert "10-coleta" not in planos and any("já fez uma nos últimos 30 dias" in w for w in planos["10"].avisos)
+    ultima = DIA - timedelta(days=20)
+    assert "10-coleta" not in planos and any(
+        f"já fez uma nos últimos 30 dias, em {ultima:%d/%m/%Y}" in w and f"a partir de {ultima + timedelta(days=31):%d/%m/%Y}" in w for w in planos["10"].avisos)
     lancadas(monkeypatch)
     pela_agenda = await montar([marcado(conv=conv, **ELLEN)], Agenda([feito("1", 20, "ROTINA PREVENTIVO", conv=conv)]))
     assert "10-coleta" not in pela_agenda
@@ -245,7 +248,72 @@ async def test_dra_ellen_nao_repete_coleta_recente(monkeypatch, conv) -> None:
 
 
 @pytest.mark.parametrize("conv", CONVENIOS)
-async def test_dra_ellen_sem_ver_o_igut_nao_pede_coleta(monkeypatch, conv) -> None:
+async def test_dra_ellen_sem_ver_o_igut_a_coleta_vai_para_uma_pessoa(monkeypatch, conv) -> None:
+    """Nem pede no escuro, nem some da lista: aparece para conferir, dizendo o que fazer."""
     lancadas(monkeypatch, None)
     planos = await montar([marcado(conv=conv, **ELLEN)], Agenda([feito("1", 20, conv=conv)]))
-    assert sorted(planos) == ["10", "10-triagem"] and any("não consegui ver no iGUT" in w for w in planos["10"].avisos)
+    assert sorted(planos) == ["10", "10-coleta", "10-triagem"]
+    coleta = planos["10-coleta"]
+    assert coleta.decisao == CONFERIR and "Abra o iGUT e carregue a lista de novo" in coleta.motivo
+    assert "coleta" not in planos["10"].motivo and "triagem" in planos["10"].motivo
+
+
+class Prontuario:
+    """Códigos e Guia por atendimento e os arquivos da paciente, com as falhas que o iGUT dá no começo."""
+
+    def __init__(self, codigos: dict[str, list[str]], falhas: int = 0) -> None:
+        self.codigos, self.falhas, self.vezes = codigos, falhas, 0
+
+    async def codes(self, aid, *, linked=False):
+        self.vezes += 1
+        if self.vezes <= self.falhas:
+            raise RuntimeError("iGUT lento")
+        return [(c, "") for c in self.codigos.get(aid, [])]
+
+
+@pytest.mark.parametrize(("codigos", "guias", "falhas", "esperado"), [
+    ({}, [], 0, set()),
+    ({"1": ["10101012", "41301099"]}, [], 0, {-20}),  # lançada em Códigos e Guia
+    ({"1": ["10101012"]}, [(-19, -20, "Código 41301099")], 0, {-20}),  # só na guia guardada, com o dia no nome
+    ({}, [(-10, None, "4.13.01.09-9")], 0, {-10}),  # sem o dia no nome, vale o dia em que foi guardada
+    ({}, [(-10, None, "41401514")], 0, set()),  # guia de outro exame
+    ({}, [(-10, 5, "41301099")], 0, set()),  # guia de um dia depois desta consulta
+    ({"1": ["41301099"]}, [], 2, {-20}),  # o iGUT falhou duas vezes e respondeu na terceira
+    ({"1": ["41301099"]}, [], 9, None),  # não respondeu: ninguém adivinha
+])
+async def test_onde_o_programa_procura_a_coleta_dos_ultimos_30_dias(monkeypatch, codigos, guias, falhas, esperado) -> None:
+    from contextlib import asynccontextmanager
+
+    ficha = Prontuario(codigos, falhas)
+
+    @asynccontextmanager
+    async def aberto():
+        yield ficha
+
+    async def arquivos(records, aid, tipo, desde, hoje):
+        assert (records, aid, tipo) == (ficha, "10", "coleta")
+        for salvo, dia, texto in guias:
+            yield "guia", DIA + timedelta(days=salvo), dia and DIA + timedelta(days=dia), texto
+
+    async def sem_espera(_):
+        return None
+
+    monkeypatch.setattr(programa, "igut_records", aberto)
+    monkeypatch.setattr(programa, "guias_nos_arquivos", arquivos)
+    monkeypatch.setattr(programa.asyncio, "sleep", sem_espera)
+    achadas = await programa.recent_smears([feito("1", 20)], "10", DIA - timedelta(days=30), DIA)
+    assert achadas == (None if esperado is None else {(DIA + timedelta(days=d)).isoformat() for d in esperado})
+
+
+@pytest.mark.parametrize("conv", ["TJDF", "TJDFT", "PRO-SAUDE TJDFT"])
+def test_tjdft_nao_paga_triagem(conv) -> None:
+    """Nem marcada na agenda. Grazi, do faturamento, 30/12/2026."""
+    sozinha = marcado(tipo="TRIAGEM", conv=conv)
+    [plano] = CAT.plan_agenda([sozinha])
+    assert plano.decisao == PULAR and "TJDFT" in plano.motivo and "TJDFT" in CAT.no_guide(sozinha)
+    junto = marcado(conv=conv, tipos_secundarios=["TRIAGEM", "COLETA DE PREVENTIVO"])
+    assert [p.guia for p in CAT.plan_agenda([junto]) if p.decisao == PREPARAR] == ["coleta"]
+    assert not any("triagem" in p.regras for p in CAT.plan_agenda([junto]))
+    # A consulta continua pedindo a guia dela, e nos outros convênios a triagem marcada continua valendo.
+    assert not CAT.no_guide(marcado(conv=conv))
+    assert CAT.plan_agenda([marcado(tipo="TRIAGEM", conv="BACEN")])[0].decisao == PREPARAR

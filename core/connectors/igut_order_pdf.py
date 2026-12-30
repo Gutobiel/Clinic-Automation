@@ -34,6 +34,32 @@ class PdfCheck:
     parecido: bool = False  # traz pelo menos um exame do pedido ou, no relatório, um CID dele
     sessoes: str = ""
     cids: list[str] = field(default_factory=list)  # os CIDs do pedido que estão escritos no PDF, na ordem do catálogo
+    codigos: list[str] = field(default_factory=list)  # pedido escrito pelo médico: os códigos da guia, que saem do próprio PDF
+
+
+def written_by_doctor(text: str, own: dict[str, Any], note: str = "") -> tuple[list[str], list[str], str]:
+    """Do pedido que o próprio médico escreveu (DIU, polipectomia): os códigos da guia, os CIDs e o que falta. Nada é completado por fora.
+
+    `note`: a anotação da agenda, que também diz qual é o dispositivo ("Inserção de DIU Mirena").
+    """
+    plain = " ".join(normalize_text(text).split())
+    numbers = {re.sub(r"\D", "", n) for n in re.findall(r"\d[\d.\-]{6,}\d", plain)}
+    codes = [c for c in own["procurar"] if c in numbers][:1]
+    if not codes:
+        return [], [], f"não traz o código {' ou '.join(own['procurar'])}"
+    # "CID Z30 / N80", "CID10: N84.0": os que vêm logo depois da palavra CID, na ordem em que o médico escreveu.
+    found = re.search(r"\bCID(?:\s*-?\s*10)?\b[^A-Z0-9]{0,6}((?:[A-Z]\d{2}(?:\.?\d)?(?![A-Z0-9])[\s,;/|()E-]*)+)", plain)
+    cids = [f"{c[:3]}.{c[3:].strip('.')}".rstrip(".") for c in re.findall(r"[A-Z]\d{2}(?:\.?\d)?", found[1])] if found else []
+    if not cids:
+        return codes, [], "não traz o CID"
+    if own.get("sem_exemplo"):
+        return codes, cids, "é de um convênio em que a equipe ainda não fez guia de DIU: não sei se o dispositivo vai junto"
+    if devices := own.get("dispositivos"):
+        which = [c for name, c in devices.items() if name in plain] or [c for name, c in devices.items() if name in normalize_text(note)]
+        if len(which) != 1:
+            return codes, cids, f"não diz qual é o dispositivo ({' ou '.join(n.title() for n in devices)})"
+        codes = [*codes, *which]
+    return codes, cids, ""
 
 
 async def keep_downloads(browser: Any, folder: Path) -> None:
@@ -168,22 +194,27 @@ def check_order_pdf(
         month = rf"(?:0?{signed_on.month}|DE {_MONTHS[signed_on.month - 1]} DE)"
         if not re.search(rf"\b0?{signed_on.day} {month} (?:20)?{signed_on:%y}\b", words):
             result.duvidas.append(f"Não achei no PDF a data da assinatura ({signed_on:%d/%m/%Y}).")
+        if own := plan.appointment.get("pedido_do_medico"):
+            result.codigos, result.cids, wrong = written_by_doctor(text, own, str(plan.appointment.get("anotacao") or ""))
+            result.parecido = bool(result.codigos)
+            if wrong:
+                result.duvidas.append(f"O pedido que o médico escreveu {wrong}.")
         exams = [e for item in plan.exames for e in item.no_pdf or item.marcar or [item.lista_tem]]
         lines = _exam_lines(text)
         # O nome comprido pode quebrar em duas linhas: aí o texto está lá, mas uma pessoa confirma.
         missing = [e for e in exams if _flat(e) not in lines]
-        if missing:
+        if missing and not own:
             result.duvidas.append(f"Não achei no PDF: {', '.join(missing)}.")
         # A chave da assinatura tem letras e números que podem parecer um CID.
         body = flat.split("ASSINADODIGITALMENTE")[0]
         cids = [_flat(c) in body for c in plan.cids]
-        result.cids = [c for c, ok in zip(plan.cids, cids) if ok]
-        if not (any(cids) if plan.relatorio and plan.relatorio.cids_modo == "qualquer" else all(cids)):
+        result.cids = result.cids if own else [c for c, ok in zip(plan.cids, cids) if ok]
+        if not own and not (any(cids) if plan.relatorio and plan.relatorio.cids_modo == "qualquer" else all(cids)):
             result.duvidas.append(f"Não achei no PDF o CID {', '.join(plan.cids)}.")
         if plan.relatorio:
             if missing := plan.relatorio.sem_procedimento(text.split("PACIENTE", 1)[-1]):
                 result.duvidas.append(missing[0].upper() + missing[1:] + ".")
-            result.parecido = any(cids) or _same_therapy(f"{plan.relatorio.modelo} {plan.relatorio.filtro}", body)
+            result.parecido = result.parecido if own else any(cids) or _same_therapy(f"{plan.relatorio.modelo} {plan.relatorio.filtro}", body)
         else:
             result.parecido = any(_flat(e) in flat for e in exams)
         result.sessoes = find_sessions(" ".join(text.split())) if plan.relatorio else ""

@@ -70,6 +70,13 @@
       "40101010": {"GDF": 7, "SAUDE CAIXA": 2}, "41301544": {"GDF": 24, "SAUDE CAIXA": 1}
     }
   },
+  "pedido_do_medico": {
+    "_": "Procedimentos em que o próprio médico escreve e assina o pedido no prontuário (aba Relatorio), com o código e o CID. O sistema nunca escreve este pedido: usa o que já está assinado, com o CID que o médico pôs. Antes, procura no portal a guia que a equipe já pediu. Lido em 30/12/2026: as duas guias de DIU de janeiro já estavam autorizadas no GDF, e o pedido da polipectomia já estava assinado.",
+    "31303293": {"nome": "inserção de DIU", "texto": ["DIU", "INTRA UTERINO"], "equivale": ["31303269"], "dispositivos": {"MIRENA": "0000064078", "KYLEENA": "0000079787"}, "dispositivo_nos_convenios": ["GDF"]},
+    "31303269": {"nome": "inserção de DIU", "texto": ["DIU", "INTRA UTERINO"], "equivale": ["31303293"], "dispositivos": {"MIRENA": "0000064078", "KYLEENA": "0000079787"}, "dispositivo_nos_convenios": ["GDF"]},
+    "31303072": {"nome": "polipectomia", "texto": ["POLIP"], "recusado_nos_convenios": {
+      "GDF": "O pedido do médico está certo e guardado no Drive, mas o GDF não aceita o código 31303072 na guia de SP/SADT: tentei em 30/12/2026 como Exame e como Pequena Cirurgia, e o portal respondeu 'incompatível com o tipo de guia solicitado'. A equipe confirma com o GDF qual guia ou código usar no pólipo."}}
+  },
   "sem_pedido_pronto": {
     "_": "Códigos em que o sistema não tem como fazer o pedido, e o que dizer para a pessoa (documento único, 3.2 e 4.8).",
     "_diu": "Lido em 30/12/2026: 53 guias de DIU do GDF em 2026 (CID Z30 na maioria; Z30.0 e Z30.1 em poucas) e os pedidos do prontuário nos dois convênios. O relatório é escrito pelo médico da consulta anterior. Em 45 das 53, a guia leva também o código do dispositivo, que não é da tabela 22 e que o sistema ainda não pede.",
@@ -208,6 +215,10 @@
     "_acrescenta_na_lista": "O agendamento marca só a consulta; quem autoriza acrescenta a triagem e a coleta (Lucas, 30/12/2026). Conferido nas guias do GDF de jul. a dez/2026 e na agenda do Saúde Caixa de nov. e dez/2026: triagem em toda consulta de ginecologia e obstetrícia; coleta só com ginecologista, nunca em pré-natal. O GDF autoriza 2 coletas em 365 dias: com 2, negou 66 de 67. Menor de idade: a coleta não entra sozinha.",
     "acrescenta_na_lista": {"convenios": ["GDF", "CAIXA"], "coleta": {"maximo": 2, "em_dias": 365, "idade_minima": 18,
       "obstetras": {"ELLEN TIEKO TSUGAMI DALLA COSTA": 30}, "_obstetras": "Obstetra que também pede a coleta, mesmo em gestante, se não houve outra neste número de dias (Dra. Ellen, pelo Lucas, 30/12/2026). O máximo do ano continua valendo."}},
+    "nunca_triagem": {
+      "_": "Convênio que glosa a triagem: não pede nem quando ela está marcada na agenda (Grazi, do faturamento, pelo Lucas, 30/12/2026).",
+      "TJDF": "O TJDFT não paga a triagem (glosa): não pedir."
+    },
     "sem_triagem": ["POSTAL", "AMIL", "FASCAL", "CBMDF", "PLENUM", "TST", "BRB", "PMDF", "TRT", "CAESAN", "CONAB"],
     "coleta_talvez": {"dias_sem_consulta": 180, "nunca_convenio": ["AMIL", "PLENUM", "CBMDF", "BRB", "CAESAN", "CONAB"], "nunca_profissional": ["MARCONDES CARNEIRO LEITE JUNIOR"]}
   },

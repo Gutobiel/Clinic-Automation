@@ -146,7 +146,7 @@ import asyncio as _asyncio  # noqa: E402
 from datetime import datetime as _dt, timedelta as _td  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
-from core.connectors.benner_wes import BennerWesConnector, GUIA_RECENTE_DIAS  # noqa: E402
+from core.connectors.benner_wes import BennerNeedsPersonError, BennerWesConnector, BennerWesError, GUIA_RECENTE_DIAS  # noqa: E402
 
 
 def _sem_portal(guias: list[dict], codigos: dict[str, set[str]] | None = None) -> BennerWesConnector:
@@ -556,3 +556,133 @@ def test_exame_em_analise_nao_vira_negado() -> None:
 def test_situacao_da_guia_pela_aba_resumo(resumo: str, situacao: str) -> None:
     from core.connectors.benner_wes import benner_situation
     assert benner_situation(parse_authorization_result(resumo.replace("{n}", "95000001"))) == situacao
+
+
+# ---------------------------------------------------------------- a janela de pesquisa, como no portal real (30/12/2026)
+
+def _janela(campo: str, linhas: list[tuple[str, str]]) -> str:
+    """Tabelas dentro de tabelas, "Cancelar" como primeiro link, e name="fcsFld" só na primeira linha."""
+    corpo = "".join(f"<tr><td><a href='#' {'name=fcsFld' if n == 0 else ''} onclick='lkp_ok(this); return false;'>{d}</a></td><td>{c}</td></tr>"
+                    for n, (d, c) in enumerate(linhas))
+    return ("<script>function lkp_cancel(){window.close()} function lkp_ok(a){window.opener.document.getElementsByName('" + campo + "')[0].value=a.innerText;window.close()}"
+            "</script><table><tr><td><table><tr><td><input name='srch'><input type='image'></td></tr>"
+            "<tr><td><a href='#' onclick='lkp_cancel(); return false;'>Cancelar</a></td></tr><tr><td><table>"
+            f"<tr><td><a href='#'>Descrição</a></td><td><a href='#'>Código</a></td></tr>{corpo}</table></td></tr></table></td></tr></table>")
+
+
+JANELAS = {
+    "CID": [("Deficiência nutricional", "E63.0"), ("Deficiência nutricional não especificada", "E63.9")],
+    "EVENTO": [("Consulta com nutricionista", "5.00.00.560")],
+    "CODIGOTABELA": [("Outras Tabelas", "00"), ("Terminologia Unificada (TUSS)", "22")],
+    "TIPOATENDIMENTO": [("Consulta", "4"), ("Exames", "23"), ("Outras Terapias", "3")],
+    "TIPODOCUMENTO": [("LAUDO", "1"), ("SOLICITAÇÃO MÉDICA", "2")],
+}
+PAGINAS = {
+    "guia": "<a href='/quimio'>Inserir Anexos - Quimioterapia</a> <a href='/anexo'>Inserir anexos</a> <a href='#'>Validar</a>",
+    "quimio": "<p>Peso Beneficiário</p>",
+    "so-quimio": "<a href='/quimio'>Inserir Anexos - Quimioterapia</a>",
+    "anexo": "<input name='TIPODOCUMENTO'><img id='TIPODOCUMENTO_btn' width=9 height=9 onclick=\"window.open('/TIPODOCUMENTO')\"><span id='nome'></span>"
+             "<img id='ANEXO_btn' width=9 height=9 onclick=\"window.open('/arquivo')\"><a href='/guia'>Salvar</a>",
+    "arquivo": "<input type='file' name='arquivo'><input type='button' value='Enviar' onclick=\"window.opener.document.getElementById('nome').innerText="
+               "document.getElementsByName('arquivo')[0].files[0].name;window.close()\">",
+}
+
+
+@pytest.fixture
+async def tela_do_portal(monkeypatch):
+    from playwright.async_api import async_playwright
+
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    campos = "".join(f"<input name='{c}'><img id='{c}_btn' width=9 height=9 onclick=\"window.open('/{c}')\">" for c in JANELAS)
+
+    async def responde(route) -> None:
+        campo = route.request.url.rsplit("/", 1)[-1]
+        corpo = _janela(campo, JANELAS[campo]) if campo in JANELAS else PAGINAS.get(campo, campos)
+        await route.fulfill(content_type="text/html; charset=utf-8", body=f"<html><body>{corpo}</body></html>")
+
+    monkeypatch.setattr(b, "_wait", _nada)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        b._context = await browser.new_context()
+        await b._context.route("**/*", responde)
+        b._benner = await b._context.new_page()
+        await b._benner.goto("https://portal.ficticio/")
+        yield b
+        await browser.close()
+
+
+async def test_janela_escolhe_a_linha_certa_e_nunca_o_cancelar(tela_do_portal) -> None:
+    b = tela_do_portal
+    valor = b._benner.locator
+    await b._lookup_row("CID_btn", "E63.9", label="CID")
+    assert await valor("[name=CID]").input_value() == "Deficiência nutricional não especificada"
+    await b._lookup_row("EVENTO_btn", "50000560", label="EVENTO")
+    assert await valor("[name=EVENTO]").input_value() == "Consulta com nutricionista"
+    # Só a primeira linha tem name="fcsFld": antes, qualquer outra opção era impossível de escolher.
+    await b._lookup("TIPOATENDIMENTO_btn", exact="Outras Terapias", require_match=True)
+    assert await valor("[name=TIPOATENDIMENTO]").input_value() == "Outras Terapias"
+    with pytest.raises(BennerNeedsPersonError, match="E66"):
+        await b._lookup_row("CID_btn", "E66", label="CID")
+
+
+async def test_campo_que_ficou_vazio_ou_evento_recusado_para_na_hora(tela_do_portal) -> None:
+    b = tela_do_portal
+    await b._benner.evaluate("() => { const c = document.getElementsByName('CID')[0]; Object.defineProperty(c, 'value', {get: () => '', set: () => {}}); }")
+    with pytest.raises(BennerWesError, match="continuou vazio"):
+        await b._lookup_row("CID_btn", "E63.9", label="CID")
+    await b._benner.set_content("<p>Verifique mensagens nos campos</p><div>Evento</div><div>Campo obrigatório</div>")
+    assert await b._refused_fields() == "Evento Campo obrigatório"
+    await b._benner.set_content("<p>Operação concluída</p>")
+    assert await b._refused_fields() == ""
+
+
+async def test_anexa_o_pedido_no_lugar_certo_e_nao_em_quimioterapia(tela_do_portal, tmp_path) -> None:
+    b = tela_do_portal
+    pdf = tmp_path / "2026-12-30_pedido_medico.pdf"
+    pdf.write_bytes(b"%PDF-1.4 ficticio")
+    await b._benner.goto("https://portal.ficticio/guia")
+    await b._attach_order(pdf)
+    assert b._benner.url.endswith("/guia")
+    await b._benner.goto("https://portal.ficticio/so-quimio")
+    with pytest.raises(BennerWesError, match="Quimioterapia"):  # sem o botão certo, para e diz quais viu
+        await b._attach_order(pdf)
+
+
+RESUMO_NUTRICAO = """Autorização 95000001
+Situação da Autorização {geral}
+EVENTOS SOLICITADOS
+1 Evento 4.13.01.048 - Bioimpedanciometria (ambulatorial) exame
+ Situação {bio}
+2 Evento 5.00.00.560 - Consulta ambulatorial por nutricionista
+ Situação Autorizado
+"""
+
+
+@pytest.mark.parametrize(("resumo", "esperado"), [
+    (RESUMO_NUTRICAO.format(geral="Em análise", bio="Em análise"), "IN_ANALYSIS"),  # caso real de 30/12/2026
+    (RESUMO_NUTRICAO.format(geral="Autorizada", bio="Autorizado"), "AUTHORIZED"),
+    (RESUMO_NUTRICAO.format(geral="Autorizada", bio="Negado"), "NEEDS_PERSON"),
+    ("A página não carregou", "IN_ANALYSIS"),  # sem ler o Resumo, nunca diz "autorizada"
+])
+async def test_so_diz_autorizada_depois_de_ver_cada_codigo_no_resumo(monkeypatch, resumo, esperado) -> None:
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    tela = {"agora": ""}
+
+    async def abre(_n, _href="") -> str:
+        tela["agora"] = "Autorização\n95000001\nSituação\nAberta\nData de validade\n29/04/2027\n"
+        return ""
+
+    async def codigos(_n, _href="") -> set[str]:
+        tela["agora"] = resumo
+        return set()
+
+    async def corpo() -> str:
+        return tela["agora"]
+
+    for nome, falso in (("open_guide", abre), ("guide_codes", codigos), ("_body_text", corpo)):
+        monkeypatch.setattr(b, nome, falso)
+    dito = {"status": "AUTHORIZED", "authorization": "95000001", "guide_number": "95000001", "event_situation": "Autorizado",
+            "partial": False, "awaiting_documents": False, "denial_reason": "", "auth_password": "", "validity_date": "", "value": ""}
+    r = await b._confirm_answer(dito)
+    assert (r["status"], r["validity_date"], r["guide_number"]) == (esperado, "29/04/2027", "95000001")
+    assert await b._confirm_answer({**dito, "status": "DENIED"}) == {**dito, "status": "DENIED"}  # só a "autorizada" precisa de prova

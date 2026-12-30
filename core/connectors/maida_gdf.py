@@ -71,6 +71,10 @@ class MaidaPortalInstabilityError(MaidaGdfError):
     """Portal GDF Saúde / WAF retornou erro de instabilidade (400/502/503/504/500)."""
 
 
+class MaidaRefusedError(MaidaGdfError):
+    """O portal mostrou um aviso e não criou a guia: dá para corrigir e enviar de novo."""
+
+
 class MaidaNeedsPersonError(MaidaGdfError):
     """Algo não bate, ou não dá para saber se a guia já foi pedida: uma pessoa olha antes de seguir."""
 
@@ -1738,8 +1742,12 @@ class MaidaGdfConnector:
         await asyncio.sleep(1)
         await choose("Código CBO", rules["cbo"], code(rules["cbo"]), occurrence=1, fallback=gdf_only_cbo)
 
+        row = r"^\s*(\d{10}|\d{8})\s+\S.*?\s(\d+)\s*$"
         for item in request.codes:
-            await self._choose("Tabela", rules["tabela"], exact(rules["tabela"]))
+            if len(item) == 10:  # dispositivo do DIU: a equipe lança na tabela 20 (guias lidas no GDF em 30/12/2026)
+                await self._choose("Tabela", rules["tabela_dispositivo"], code(rules["tabela_dispositivo"]))
+            else:
+                await self._choose("Tabela", rules["tabela"], exact(rules["tabela"]))
             await asyncio.sleep(0.8)
             await self._choose("Código e descrição do procedimento ou item", item, code(item), searches=[item])
             for _ in range(request.quantity(item)):  # o campo começa em 0; cada clique no "+" soma 1
@@ -1749,11 +1757,11 @@ class MaidaGdfConnector:
             # O GDF confere o item antes de pôr na lista; para alguns códigos isso demora.
             for _ in range(30):
                 await asyncio.sleep(0.5)
-                if item in [code for code, _ in re.findall(r"^\s*(\d{8})\s+\S.*?\s(\d+)\s*$", await self._body_text(), re.M)]:
+                if item in [shown for shown, _ in re.findall(row, await self._body_text(), re.M)]:
                     break
             else:
                 raise MaidaLookupError(f"O GDF não pôs o item {item} na guia depois de 15 segundos.")
-        added = re.findall(r"^\s*(\d{8})\s+\S.*?\s(\d+)\s*$", await self._body_text(), re.M)
+        added = re.findall(row, await self._body_text(), re.M)
         if sorted(added) != sorted((item, str(request.quantity(item))) for item in request.codes):
             raise MaidaLookupError("Os códigos ou as quantidades que ficaram na guia do GDF não são os do pedido.")
 
@@ -2004,15 +2012,27 @@ class MaidaGdfConnector:
         return (f"{head} Autorizado: {'; '.join(yes) or 'nada'}. Não autorizado: {'; '.join(no) or 'o portal não diz'}. "
                 "Uma pessoa decide se recorre ou se atende só com o que saiu.")
 
-    async def _new_guide(self, known: list[dict[str, Any]], request: SpSadtRequest) -> dict[str, Any]:
-        """A guia que apareceu no histórico depois do envio."""
+    async def _refusal(self, before: str) -> str:
+        """O aviso que o GDF mostrou no lugar de criar a guia. Só vale se a tela continua no resumo, com o botão de enviar."""
+        body = await self._body_text()
+        if "RESUMO - SOLICITACAO DE SP/SADT" not in _norm(body) or "ENVIAR SOLICITACAO" not in _norm(body):
+            return ""
+        old = {line.strip() for line in before.splitlines()}
+        return " ".join(line.strip() for line in body.splitlines() if len(line.strip()) > 10 and line.strip() not in old)[:300]
+
+    async def _new_guide(self, known: list[dict[str, Any]], request: SpSadtRequest, summary: str = "") -> dict[str, Any]:
+        """A guia que apareceu no histórico depois do envio. `summary`: o texto do resumo antes do clique."""
         before = {g["idGuia"] for g in known}
-        for _ in range(20):
+        warning = ""
+        for turn in range(20):
+            warning = (await self._refusal(summary) if summary else "") or warning  # o aviso pode sumir da tela
             await asyncio.sleep(3)
             guides = await self.patient_guides(card_number=request.card_number, patient_cpf=request.patient_cpf, since=request.order_date)
             new = await self._same_guides([g for g in guides if g["idGuia"] not in before], request.codes, valid=False)
             if new:
                 return new[0]
+            if warning and turn >= 5:  # caso real (30/12/2026): "O item 31303072 é incompatível com o tipo de guia solicitado."
+                raise MaidaRefusedError(warning)
         raise MaidaNeedsPersonError("a guia não apareceu no histórico do GDF")
 
     async def authorize_with_order(
@@ -2080,10 +2100,11 @@ class MaidaGdfConnector:
             result["steps"].append(f"Guia preenchida e conferida com o pedido ({', '.join(request.codes)}, CID {request.cid})")
             button = await self._button("Enviar solicitação")
             await self._still_none(known, **same_patient, codes=request.codes, consulta=False)
+            summary = await self._body_text()
             sent()
             clicked = True
             await button.click(timeout=15_000)
-            guide = await self._new_guide(known, request)
+            guide = await self._new_guide(known, request, summary)
             result["steps"].append("Solicitação enviada uma vez")
             number = str(guide.get("numeroGuia") or guide.get("numeroGuiaPrestador") or "")
             if number and self.on_number:
@@ -2095,7 +2116,9 @@ class MaidaGdfConnector:
             logger.exception("Guia com pedido no GDF não concluída")
             text = str(exc).splitlines()[0]
             result["errors"].append(text)
-            if clicked and not result["guide_number"]:
+            if isinstance(exc, MaidaRefusedError):
+                result.update(status="NEEDS_PERSON", refused=True, denial_reason=f"O GDF não aceitou a guia: \"{text}\" Nenhuma guia foi criada.")
+            elif clicked and not result["guide_number"]:
                 result["status"] = "NEEDS_PERSON"
                 result["denial_reason"] = (
                     f"A solicitação chegou a ser enviada ao GDF, mas {text[:1].lower()}{text[1:].rstrip('.')}. "

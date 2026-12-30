@@ -153,3 +153,38 @@ async def test_grava_no_cadastro_so_a_carteirinha(dados, extra, convenio, respos
         assert (ok, diz in texto) == (gravou, True), texto
         assert await page.evaluate("document.cookie") == "paciente_id=77" and not await page.evaluate("!!window.aberta")  # deixa a tela como estava
         await b.close()
+
+
+@pytest.mark.parametrize("cartao, regra, numero", [(CARTAO_GDF, GDF, "12345678901234"), (CARTAO_CAIXA, CAIXA, "0101234567890056")])
+def test_nascimento_tambem_e_sobrenome(cartao, regra, numero) -> None:
+    nome = "ANA CLARA EXEMPLO DO NASCIMENTO"
+    assert ler([nome if x == ANA else x for x in cartao], nome=nome, regra=regra).numero == numero
+    data = ["DATA DE NASCIMENTO" if x == ANA else x for x in cartao]  # só o rótulo, sem o nome dela
+    assert not ler(data, nome=nome, regra=regra).numero
+
+
+@pytest.mark.parametrize("cartao, regra", [(CARTAO_GDF, GDF), ([CARTAO_CAIXA[3], *CARTAO_CAIXA[:3], CARTAO_CAIXA[3], *CARTAO_CAIXA[5:]], CAIXA)])
+def test_nome_mais_curto_no_cartao_fica_com_uma_pessoa(cartao, regra) -> None:
+    r = ler(["ANA CLARA DE SOUZA" if x == ANA else x for x in cartao], regra=regra)
+    assert not r.numero and "mais curto que o do cadastro" in r.motivo
+
+
+@pytest.mark.parametrize("regra, cartao", [(GDF, CARTAO_GDF), (CAIXA, CARTAO_CAIXA)])
+async def test_pdf_sem_nome_pode_ser_a_carteirinha(monkeypatch, regra, cartao) -> None:
+    import base64
+    abertos = []
+
+    class Arquivos:
+        async def files(self, _a):
+            return [("AUTORIZACAO 1.pdf", "u1.pdf"), ("PEDIDO.pdf", "u2.pdf"), ("", "u3.pdf")]
+
+        async def file(self, url):
+            abertos.append(url)
+            return base64.b64encode(b"%PDF-1.4 ficticio").decode()
+
+    async def ler_fotos(caminhos, _marcas):
+        return [{"arquivo": str(p), "tamanho": t, "linhas": cartao} for p in caminhos for t in (1, 2, 3)]
+
+    monkeypatch.setattr(cp, "read_photos", ler_fotos)
+    assert (await cp.card_from_files(Arquivos(), "1", ANA, regra)).numero
+    assert abertos == ["u3.pdf"]

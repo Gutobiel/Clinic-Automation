@@ -81,6 +81,7 @@ class Situacao:
     outros: list[Atendimento] = field(default_factory=list)
     ligados: dict[str, list[Atendimento]] = field(default_factory=dict)  # número da guia -> atendimentos (Códigos e Guia, Arquivos)
     com_numero: set[str] = field(default_factory=set)  # atendimentos com uma guia lançada, qualquer que seja: não gastaram outra
+    mesmo_procedimento: frozenset[str] = frozenset()  # códigos do mesmo procedimento (DIU hormonal e não hormonal): a guia com qualquer um serve
 
     def donos(self, numero: str) -> list[Atendimento]:
         return self.ligados.get(numero.lstrip("0"), [])
@@ -160,6 +161,9 @@ def julgar(guia: Guia, s: Situacao, codigos: frozenset[str], hoje: date, usadas:
     a guia foi usada é o atendimento feito no iGUT. Sem como saber de qual atendimento ela é, vai guia nova (Lucas, 30/12/2026).
     """
     igual = guia.consulta if s.este.consulta else guia.codigos == codigos
+    # DIU: a guia leva também o dispositivo (Mirena, 0000064078), que não é código da tabela TUSS, de 8 números.
+    tuss = {c for c in guia.codigos if len(c) == 8}
+    igual = igual or bool(s.mesmo_procedimento and tuss and tuss <= s.mesmo_procedimento)
     parecida = guia.consulta if s.este.consulta else bool(guia.codigos & codigos)
     so_triagem = not s.este.consulta and codigos <= _TRIAGEM_E_COLETA
     if so_triagem and guia.codigos - _TRIAGEM_E_COLETA and s.este.id not in {a.id for a in s.donos(guia.numero)}:
