@@ -150,9 +150,6 @@ async def plans_of_day(settings: AppSettings, day: str, *, incluir_particular: b
             if own.decisao == PULAR and own.chave == main:
                 plans.append(own)
     await mark_returns(once, catalog, plans)
-    for plan in plans:
-        if plan.decisao == PREPARAR and not guia_na_agenda(plan.appointment) and (missing := catalog.second_document(plan)):
-            plan.decisao, plan.motivo = CONFERIR, missing
     await add_triage_and_smear(once, catalog, plans, appts, load_done(), pedidas=guias_nossas(settings, plans))
     return [p for p in plans if incluir_particular or "PARTICULAR" not in normalize_text(p.appointment["insurance"]["name"])]
 
@@ -1676,6 +1673,20 @@ def guias_nossas(settings: AppSettings, plans: list[OrderPlan]) -> set[str]:
     return {i for i in ids if i and any(j.guide_number and not (j.metadata or {}).get("guia_da_equipe") for j in store.jobs_of_appointment(settings.tenant_slug, i))}
 
 
+async def smears_in_codes(rows: list[dict[str, Any]]) -> set[str] | None:
+    """Os dias em que a equipe lançou a coleta em "Códigos e Guia" (a agenda só diz "consulta"). None se o iGUT não mostrou."""
+    if not rows:
+        return set()
+    async with igut_records() as records:
+        if records is None:
+            return None
+        try:
+            return {o["date"][:10] for o in rows if any(c == "41301099" for c, _ in await records.codes(str(o["appointment_id"]), linked=True))}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Coletas anteriores: %s", why(exc))
+            return None
+
+
 async def add_triage_and_smear(
     api: Any, catalog: MedicalOrderCatalog, plans: list[OrderPlan], appts: list[dict[str, Any]], done: dict[str, Any], *, pedidas: Any = (),
 ) -> None:
@@ -1685,7 +1696,8 @@ async def add_triage_and_smear(
     - se a paciente já tem uma marcada no mesmo dia (a equipe marca como agendamento separado), ou um "Procedimento" que não dá para ler;
     - se a consulta é retorno, ou se a equipe já autorizou a consulta (ela já cuidou do resto). A que este programa autorizou
       (`pedidas`) não conta: a triagem e a coleta dela ainda faltam (caso real: 15 consultas de janeiro, 7 do GDF e 8 do Saúde Caixa);
-    - a coleta, em gestante, em menor de idade e quando já há as que o convênio autoriza no período.
+    - a coleta, em gestante, em menor de idade e quando já há as que o convênio autoriza no período. A obstetra que pede coleta
+      (`obstetras`, no catálogo) pede também em gestante, se não houve outra nos dias dela.
     """
     rule = (catalog.data["consulta"].get("acrescenta_na_lista") or {}).get("coleta") or {}
     added = False
@@ -1722,7 +1734,17 @@ async def add_triage_and_smear(
                     since = this.dia - timedelta(days=rule["em_dias"])
                     smears = {o["date"][:10] for o in rows if since <= date.fromisoformat(o["date"][:10]) <= this.dia
                               and (_COLETA.search(_said(o)) or f"{o.get('appointment_id')}-coleta" in done)}
-                    if gestante(this, [atendimento(o, today) for o in rows]):
+                    recent = catalog.obstetrician_smear_days(a)
+                    if recent:
+                        near = [o for o in rows if this.dia - timedelta(days=recent) <= date.fromisoformat(o["date"][:10]) <= this.dia]
+                        found = await smears_in_codes(near)
+                        if found is None:
+                            why_not = f"não consegui ver no iGUT se a paciente fez outra nos últimos {recent} dias"
+                        elif found | {d for d in smears if this.dia - timedelta(days=recent) <= date.fromisoformat(d)}:
+                            why_not = f"a paciente já fez uma nos últimos {recent} dias"
+                    if why_not:
+                        pass
+                    elif not recent and gestante(this, [atendimento(o, today) for o in rows]):
                         why_not = "a paciente está em pré-natal"
                     elif len(smears) >= rule["maximo"]:
                         why_not = f"a paciente já tem {len(smears)} nos últimos {rule['em_dias']} dias, e o convênio não autoriza mais que isso"

@@ -53,6 +53,14 @@ class ReportItem:
     cids_modo: str = "todos"
     repetido_igual: bool = False  # há modelos de mesmo nome e mesmo texto; qualquer um serve
     codigos_junto: list[str] = field(default_factory=list)  # vão na guia junto do código de "Códigos", se o convênio aceita
+    procedimento: list[str] = field(default_factory=list)  # o relatório só vale como pedido se trouxer um destes nomes
+
+    def sem_procedimento(self, text: str) -> str:
+        """Só o relatório basta para a guia quando ele diz o procedimento e o CID (equipe, 30/12/2026). Devolve o que falta; o CID é visto à parte."""
+        body = re.sub(r"[^A-Z0-9]+", " ", normalize_text(text))
+        if not self.procedimento or any(name in body for name in self.procedimento):
+            return ""
+        return f"o relatório não traz o nome do procedimento ({', '.join(n.lower() for n in self.procedimento[:3])})"
 
 
 @dataclass
@@ -544,7 +552,7 @@ class MedicalOrderCatalog:
                 PREPARAR,
                 relatorio=ReportItem(
                     rule["filtro"], rule["modelo"], list(rule["cids"]), rule.get("cids_modo", "todos"),
-                    bool(rule.get("repetido_igual")), list(rule.get("codigos_junto", [])),
+                    bool(rule.get("repetido_igual")), list(rule.get("codigos_junto", [])), list(rule.get("procedimento", [])),
                 ),
                 regras=[rule["id"]],
             )
@@ -616,19 +624,6 @@ class MedicalOrderCatalog:
                 found |= set(rule.get("tuss") or []) if any(normalize_text(c) in normalize_text(name) for c in rule.get("fora_da_tabela") or []) else set()
         return found
 
-    def second_document(self, plan: OrderPlan) -> str:
-        """Terapia e nutrição precisam de dois documentos: o relatório e um pedido com CID em Exames (documento único, 4.4).
-
-        Enquanto o modelo do pedido não existe no iGUT, ou o médico não o conferiu, a guia não é pedida só com o relatório. Devolve o motivo.
-        """
-        rule = self.data.get("segundo_documento") or {}
-        kind = next((r for r in plan.regras if r in (rule.get("modelos") or {})), "")
-        if not kind or rule.get("conferido_pelo_medico"):
-            return ""
-        model = rule["modelos"][kind]
-        return (f"{model['nome']}: a guia precisa de dois documentos, o relatório e um pedido com CID em Exames. O modelo desse pedido ainda não existe "
-                "no iGUT: o médico confere o texto, e aí o sistema cria. Até lá, a equipe faz esta guia como hoje.")
-
     def orders(self, appt: dict[str, Any], **options: Any) -> list[OrderPlan]:
         """Um pedido por guia do convênio.
 
@@ -654,7 +649,13 @@ class MedicalOrderCatalog:
         if unknown or not found or any(f.tipo != "consulta" for f in found):
             return []
         pregnant = _any(self._words(kind), ["OBSTETR", "PRENATAL", "GESTANTE"]) and not _any(self._words(kind), ["GINECO"])
-        return ["triagem", "coleta"] if _any(specialty, ["GINECO"]) and not pregnant else ["triagem"]
+        return ["triagem", "coleta"] if self.obstetrician_smear_days(appt) or (_any(specialty, ["GINECO"]) and not pregnant) else ["triagem"]
+
+    def obstetrician_smear_days(self, appt: dict[str, Any]) -> int:
+        """Obstetra que pede a coleta quando não houve outra nestes dias (Dra. Ellen). 0 = a regra comum."""
+        rule = (self.data["consulta"].get("acrescenta_na_lista") or {}).get("coleta") or {}
+        doctor = normalize_text((appt.get("professional") or {}).get("name"))
+        return next((days for name, days in (rule.get("obstetras") or {}).items() if normalize_text(name) == doctor), 0)
 
     def triage_with_exam(self, orders: list[OrderPlan]) -> None:
         """Triagem junto com o exame da mesma paciente no mesmo dia leva o CID do exame (regra da equipe)."""

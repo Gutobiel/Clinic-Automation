@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from core.config.settings import load_tenant_pack
 from core.connectors.maida_gdf import (
     MaidaGdfConnector,
+    MaidaLookupError,
     build_gdf_doctor_search_terms,
     can_capture_gdf_guide,
     detect_gdf_portal_instability,
@@ -260,3 +263,26 @@ async def test_guia_de_exame_com_mais_de_4_codigos_nunca_vai_ao_portal() -> None
     pedido = SpSadtRequest(**{**campos, "codes": ("40901122", "40901173", "40901300", "40901386", "40901483"), "cid": "Z014"})
     r = await c.authorize_with_order(pedido, {}, sent=lambda: None)
     assert r["status"] == "NEEDS_PERSON" and "aceita até 4" in r["denial_reason"]
+
+
+@pytest.mark.parametrize(("nome", "crm", "escolhido"), [
+    ("Dra. Marcia Maria Holanda Rodrigues Vasconcelos", "17506", "17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL"),
+    ("MARCONDES CARNEIRO LEITE JUNIOR", "17641", "17641 - MARCONDES CARNEIRO LEITE JUNIOR"),
+    ("MEDICA QUE O GDF NAO TEM", "99999", "17641 - MARCONDES CARNEIRO LEITE JUNIOR"),  # fora da lista: o solicitante de sempre
+    ("LARISSA ABU KAMEL LASMAR", "33717", "17641 - MARCONDES CARNEIRO LEITE JUNIOR"),  # o mesmo CRM é de outra pessoa na lista
+    ("NUTRICIONISTA SEM CRM", "", "17641 - MARCONDES CARNEIRO LEITE JUNIOR"),
+])
+def test_consulta_sai_no_nome_de_quem_atende_como_a_equipe_faz(nome: str, crm: str, escolhido: str) -> None:
+    lista = ["17641 - MARCONDES CARNEIRO LEITE JUNIOR", "17641 - OUTRA PESSOA DE OUTRO ESTADO", "17506 - MARCIA MARIA HOLANDA RODRIGUES VASCONCEL",
+             "33717 - ADRIEL FELIPE DE REZENDE"]
+    gdf = MaidaGdfConnector(username="u", password="s", headless=True)
+
+    async def choose(label, wanted, accept, *, searches=None, **_):
+        assert label == "Profissional solicitante" and all(searches)
+        servem = [o for o in lista if accept(o)]
+        if len(servem) != 1:
+            raise MaidaLookupError(f"No campo '{label}' do GDF não há a opção {wanted}.")
+        return servem[0]
+
+    gdf._choose = choose
+    assert asyncio.run(gdf._choose_requester(nome, crm)) == escolhido

@@ -4,6 +4,10 @@ Salvar assina o pedido com o certificado do médico. Por isso o sistema só salv
 aprovada, e com o conteúdo aprovado. Mudou a paciente, o exame, o código, a quantidade, o CID, o convênio
 o médico ou o dia do atendimento: precisa aprovar de novo, e o aviso diz o que mudou. Mudou só o horário, o texto da agenda
 ou a ordem: a aprovação continua valendo (documento único de 29/12/2026, erro 1). Ela vale 30 dias (Lucas, 30/12/2026).
+
+O médico também pode aprovar de uma vez só, por 30 dias, todos os pedidos que o sistema sabe fazer (`geral`): ele não quer
+aprovar um por um (Lucas, 30/12/2026). Quem dá essa aprovação é ele, com o login dele, e pode encerrar quando quiser.
+O que o sistema não tem certeza continua indo para uma pessoa: só pedido com regra confirmada chega até aqui.
 """
 from __future__ import annotations
 
@@ -12,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from core.domain.medical_order_catalog import OrderPlan
+from core.domain.medical_order_catalog import PREPARAR, OrderPlan
 from core.domain.medical_order_policy import normalize_text
 
 SEM_APROVACAO = "Falta a aprovação do médico"
@@ -69,6 +73,7 @@ class DailyApproval:
     por: str  # quem aprovou
     em: datetime
     conteudos: dict[str, dict[str, Any]] = field(default_factory=dict, hash=False)  # por atendimento: o que foi aprovado
+    geral: bool = False  # vale para todo pedido que o sistema sabe fazer, até `ate`
 
     @classmethod
     def of(cls, por: str, plans: list[OrderPlan], em: datetime | None = None) -> "DailyApproval":
@@ -89,6 +94,8 @@ class DailyApproval:
 
     def covers(self, plan: OrderPlan, today: date) -> bool:
         in_time = self.em.date() <= today <= self.ate
+        if self.geral:
+            return in_time and bool(self.por) and plan.decisao == PREPARAR
         return in_time and self.conteudos.get(plan.chave) == approved_content(plan)
 
     def why_not(self, plan: OrderPlan, today: date) -> str:

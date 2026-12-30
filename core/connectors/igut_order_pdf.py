@@ -181,6 +181,8 @@ def check_order_pdf(
         if not (any(cids) if plan.relatorio and plan.relatorio.cids_modo == "qualquer" else all(cids)):
             result.duvidas.append(f"Não achei no PDF o CID {', '.join(plan.cids)}.")
         if plan.relatorio:
+            if missing := plan.relatorio.sem_procedimento(text.split("PACIENTE", 1)[-1]):
+                result.duvidas.append(missing[0].upper() + missing[1:] + ".")
             result.parecido = any(cids) or _same_therapy(f"{plan.relatorio.modelo} {plan.relatorio.filtro}", body)
         else:
             result.parecido = any(_flat(e) in flat for e in exams)

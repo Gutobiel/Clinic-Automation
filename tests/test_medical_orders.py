@@ -491,6 +491,7 @@ async def test_para_quando_o_pedido_nao_bate() -> None:
         ("?modeloerrado", "Sessão", "Fonoaudiologia", {}, "modelo escolhido na tela é 'Relatório fono'"),
         ("?fonodobrado", "Sessão", "Fonoaudiologia", {}, "Achei 2 vezes"),
         ("?cidextra", "Sessão", "Fonoaudiologia", {}, "fora do documento: F41"),
+        ("?semnome", "Fisioterapia pélvica", "Fisioterapia", {}, "nome do procedimento"),
     ]
     for case, result in zip(cases, await fill_many(cases, timeout_ms=2500), strict=True):
         assert case[4] in result.get("parou", ""), (case[:3], result)

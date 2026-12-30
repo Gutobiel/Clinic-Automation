@@ -201,3 +201,51 @@ async def test_o_pedido_guardado_no_painel_volta_igual(conv) -> None:
     assert volta.chave == "10-coleta" and volta.codigos == ["41301099"]
     de_novo = {o.chave for o in CAT.plan_agenda([volta.appointment])}
     assert de_novo == {"10-triagem", "10-coleta"}
+
+
+ELLEN = {"esp": "Obstetrícia", "medico": "ELLEN TIEKO TSUGAMI DALLA COSTA"}
+
+
+def lancadas(monkeypatch, *dias: str | None) -> list[list[str]]:
+    """O que "Códigos e Guia" mostra das consultas recentes. None = o iGUT não respondeu."""
+    lidas: list[list[str]] = []
+
+    async def ler(rows):
+        lidas.append([o["appointment_id"] for o in rows])
+        return None if dias == (None,) else set(dias)
+
+    monkeypatch.setattr(programa, "smears_in_codes", ler)
+    return lidas
+
+
+@pytest.mark.parametrize("conv", CONVENIOS)
+async def test_dra_ellen_pede_coleta_mesmo_em_gestante_se_nao_houve_outra_ha_pouco(monkeypatch, conv) -> None:
+    lidas = lancadas(monkeypatch)
+    prenatal = [feito("1", 28, "Ecografia Obstétrica com Doppler", conv=conv), feito("2", 45, conv=conv, **ELLEN)]
+    planos = await montar([marcado(conv=conv, **ELLEN)], Agenda(prenatal))
+    assert sorted(planos) == ["10", "10-coleta", "10-triagem"], [p.avisos for p in planos.values()]
+    assert planos["10-coleta"].decisao == PREPARAR and planos["10-coleta"].codigos == ["41301099"]
+    assert lidas == [["1"]]  # só olha as consultas dos últimos 30 dias
+    # A mesma paciente com outra obstetra continua só com a triagem.
+    assert sorted(await montar([marcado(conv=conv, esp="Obstetrícia")], Agenda(prenatal))) == ["10", "10-triagem"]
+
+
+@pytest.mark.parametrize("conv", CONVENIOS)
+async def test_dra_ellen_nao_repete_coleta_recente(monkeypatch, conv) -> None:
+    lancadas(monkeypatch, (DIA - timedelta(days=20)).isoformat())
+    planos = await montar([marcado(conv=conv, **ELLEN)], Agenda([feito("1", 20, conv=conv, **ELLEN)]))
+    assert "10-coleta" not in planos and any("já fez uma nos últimos 30 dias" in w for w in planos["10"].avisos)
+    lancadas(monkeypatch)
+    pela_agenda = await montar([marcado(conv=conv, **ELLEN)], Agenda([feito("1", 20, "ROTINA PREVENTIVO", conv=conv)]))
+    assert "10-coleta" not in pela_agenda
+    # O limite do ano, que é do convênio, vale para ela também.
+    duas = [feito("1", 60, "ROTINA PREVENTIVO", conv=conv), feito("2", 200, "ROTINA PREVENTIVO", conv=conv)]
+    planos = await montar([marcado(conv=conv, **ELLEN)], Agenda(duas))
+    assert "10-coleta" not in planos and any("já tem 2" in w for w in planos["10"].avisos)
+
+
+@pytest.mark.parametrize("conv", CONVENIOS)
+async def test_dra_ellen_sem_ver_o_igut_nao_pede_coleta(monkeypatch, conv) -> None:
+    lancadas(monkeypatch, None)
+    planos = await montar([marcado(conv=conv, **ELLEN)], Agenda([feito("1", 20, conv=conv)]))
+    assert sorted(planos) == ["10", "10-triagem"] and any("não consegui ver no iGUT" in w for w in planos["10"].avisos)

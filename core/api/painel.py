@@ -621,10 +621,31 @@ class Painel:
         self.store.log(dia, f"{approval.por} aprovou {len(itens)} pedido(s) médico(s).")
         return len(itens)
 
+    def aprovacao_geral(self) -> DailyApproval | None:
+        """A aprovação do médico para todos os pedidos que o sistema sabe fazer. None se não há, se ele encerrou ou se passou o prazo."""
+        saved = self.store.aprovacao_geral()
+        if not saved:
+            return None
+        geral = DailyApproval(saved["por"], datetime.fromisoformat(saved["em"]).replace(tzinfo=None), geral=True)
+        return geral if date.today() <= geral.ate else None
+
+    def aprovar_geral(self, por: str) -> str:
+        """Só o médico chama (a rota confere). Devolve o último dia em que vale."""
+        em = datetime.now()
+        self.store.encerrar_geral(por)
+        self.store.aprovar_geral(por, em.isoformat(timespec="seconds"))
+        return DailyApproval(por, em, geral=True).ate.isoformat()
+
+    def _geral_na_tela(self) -> dict[str, str] | None:
+        geral = self.aprovacao_geral()
+        return geral and {"por": geral.por, "em": geral.em.isoformat(timespec="seconds"), "ate": geral.ate.isoformat()}
+
     def aprovacao(self, dia: str) -> DailyApproval | None:
         """O que o médico aprovou para o dia e ainda vale (30 dias), contando, com a automação rodando, do dia em que ela começou:
         a execução que atravessa a meia-noite termina com a mesma aprovação. O que já venceu fica junto só se nada valer, para o
         aviso dizer de quando é."""
+        if geral := self.aprovacao_geral():
+            return geral
         saved = self.store.aprovacao(dia)
         if not saved:
             return None
@@ -958,6 +979,7 @@ class Painel:
             "execucao": self.execucao,
             "aprovacao": ultima and {"por": ultima["por"], "em": ultima["em"], "chaves": [c for a in aprovadas for c in a["chaves"]],
                                      "dias": len(aprovadas)},
+            "aprovacao_geral": self._geral_na_tela(),
             "cobertura": {"aprovados": sum(p["cobertura"]["aprovados"] for p in partes), "total": sum(p["cobertura"]["total"] for p in partes),
                           "faltam": [f for p in partes for f in p["cobertura"]["faltam"]], "fora": [f for p in partes for f in p["cobertura"]["fora"]]},
             "indicadores": ind,
@@ -1069,6 +1091,10 @@ class Aprovacao(BaseModel):
     dia: str = ""
     dias: list[str] | None = None
     chaves: list[str] | None = None
+
+
+class AprovacaoGeral(BaseModel):
+    ligar: bool = True
 
 
 class Item(BaseModel):
@@ -1245,6 +1271,14 @@ def criar_rotas(painel: Painel, guide_summary: Any = None) -> APIRouter:
         partes = [painel._cobertura(d) for d in dias]
         return {"aprovados": aprovados, "total": sum(p["total"] for p in partes), "faltam": [f for p in partes for f in p["faltam"]],
                 "fora": [f for p in partes for f in p["fora"]]}
+
+    @rotas.post("/painel/api/aprovacao-geral")
+    async def aprovacao_geral(dados: AprovacaoGeral, quem: dict[str, Any] = Depends(medico)) -> dict[str, Any]:
+        """O médico aprova de uma vez os pedidos dos próximos 30 dias, ou encerra essa aprovação. Só o perfil Médico."""
+        if not dados.ligar:
+            painel.store.encerrar_geral(quem["nome"])
+            return {"ate": ""}
+        return {"ate": painel.aprovar_geral(quem["nome"])}
 
     @rotas.post("/painel/api/lista/conferir")
     async def conferir(dados: Dia, quem: dict[str, Any] = Depends(usuario)) -> dict[str, Any]:

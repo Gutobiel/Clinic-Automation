@@ -990,6 +990,23 @@ class MaidaGdfConnector:
             )
         return ""
 
+    async def _choose_requester(self, doctor_name: str, doctor_crm: str) -> str:
+        """Solicitante da consulta: quem atende, como a equipe faz (Lucas, 30/12/2026). Sem CRM, ou fora da lista do GDF, o Dr. Marcondes."""
+        both = [(doctor_name, _digits(doctor_crm)), (DEFAULT_REQUESTER_DOCTOR, DEFAULT_REQUESTER_CRM)]
+        people = [(name, crm) for name, crm in both if name and crm]
+        for position, (name, crm) in enumerate(people, 1):
+            try:
+                return await self._choose(
+                    "Profissional solicitante", name,
+                    lambda option, name=name, crm=crm: gdf_professional_matches(option, name) and _digits(option.partition(" - ")[0]) == crm,
+                    searches=[t for t in dict.fromkeys([crm, *build_gdf_doctor_search_terms(_doctor(name))]) if t],
+                )
+            except MaidaLookupError as exc:
+                if position == len(people):
+                    raise
+                logger.info("GDF: %s Vai o solicitante de sempre.", exc)
+        raise MaidaLookupError("Sem médico solicitante para a guia do GDF.")
+
     async def _fill_consultation_form(
         self,
         *,
@@ -1001,16 +1018,10 @@ class MaidaGdfConnector:
         appointment_type: str,
         tuss_code: str,
         cid: str,
-        requester_doctor: str = DEFAULT_REQUESTER_DOCTOR,
     ) -> None:
         # 1. Contratado solicitante: só o médico certo e só o CBO exato, como na guia com pedido.
         # Antes pegava o primeiro da lista quando não achava, e deixava o CBO vazio se a lista ainda não tinha chegado.
-        crm = DEFAULT_REQUESTER_CRM if _norm(requester_doctor) == _norm(DEFAULT_REQUESTER_DOCTOR) else ""
-        await self._choose(
-            "Profissional solicitante", requester_doctor,
-            lambda option: gdf_professional_matches(option, requester_doctor) and _digits(crm) in ("", _digits(option.partition(" - ")[0])),
-            searches=[t for t in dict.fromkeys([_digits(crm), *build_gdf_doctor_search_terms(_doctor(requester_doctor))]) if t],
-        )
+        await self._choose_requester(doctor_name, doctor_crm)
         await asyncio.sleep(1)  # a lista de CBO depende do profissional
         await self._choose("Código CBO", "999999", lambda option: _norm(option.partition(" - ")[0]) == "999999")
 

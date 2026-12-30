@@ -75,10 +75,12 @@ Uma regra só vale quando explica **todas** as palavras do agendamento. Palavra 
   - obstetra ou pré-natal: só triagem (nas guias de 2026: 95 de 103 consultas no GDF e 32 de 37 no Saúde Caixa);
   - **não acrescenta** se a equipe já marcou a triagem ou a coleta naquele dia, inclusive como "Procedimento - Ambulatório"; se é retorno; se a **equipe** já autorizou a consulta. Quando foi este sistema que pediu a guia da consulta, ele acrescenta a triagem e a coleta que faltam;
   - **não acrescenta a coleta** de gestante, de menor de 18 anos nem de quem já fez duas em 365 dias (o convênio nega a terceira);
+  - **exceção, Dra. Ellen (obstetra):** ela também pede a coleta, mesmo em gestante, se a paciente não teve outra nos últimos 30 dias (30/12/2026). O programa olha a agenda e o código 41301099 em Códigos e Guia; se não conseguir ler, não acrescenta. O limite de duas em 365 dias continua. Fica em `medical_orders.json` (`acrescenta_na_lista.coleta.obstetras`);
   - se o histórico da paciente não abriu, não acrescenta e avisa.
   - Desligar: `consulta.acrescenta_na_lista`, em `tenants/nova-gesta/medical_orders.json`. Nos outros convênios, continua valendo só o que está na agenda.
 - **Triagem na consulta:** não é pedida em Postal, Amil, Fascal, Bombeiros (CBMDF), Plenum, TST, BRB, PMDF e TRT, porque a equipe não pede nesses convênios (1.510 consultas, de 01/10 a 23/12/2026). Se a agenda escrever Triagem ou Oximetria, o pedido é feito.
 - **MAPA:** não existe na lista de exames do iGUT, por isso vira CONFERIR. O médico o pede por escrito, na aba Relatório.
+- **Nutrição, fono, fisioterapia e psicologia: vai só o relatório** (regra da clínica, 30/12/2026). Ele precisa ter o **nome do procedimento** e o **CID**. Se faltar um dos dois, no modelo do iGUT ou no PDF assinado, o programa para.
 - **Sessões:** o número é lido no texto do relatório (fisioterapia 4, psicologia 10). Os modelos de nutrição e fono não dizem um número.
 - **Não precisam de pedido:** retorno, consulta online, encaminhamento a especialista, receita, vacina, reembolso, rotina de pediatria, laboratório e rotinas de laboratório, o que é só particular (acupuntura, laser), o que a clínica não faz (pilates, drenagem, hidroginástica) e o que ela não autoriza (folículos, cariótipo, câmara hiperbárica, Implanon).
 - **Só o médico faz:** atestado, liberação e relatório de viagem ou trabalho.
@@ -215,7 +217,7 @@ Nas guias que a equipe já autorizou, a consulta vai sozinha, e a triagem, a col
   - Saúde Caixa, consulta ou pedido: o programa lê **todas as páginas** da lista (20 por página, da mais antiga para a mais nova) e só confia nela quando mostra a busca desta paciente (ou "Nenhum registro foi encontrado"). Cada guia dos últimos 10 dias (ou desde o pedido, se for mais antigo) é aberta na aba Resumo: se tiver o mesmo código (na consulta, qualquer código de consulta 1.01.01.xxx), **para tudo** e chama uma pessoa. Guia que não abre também para.
   - GDF com pedido: guia com o mesmo código nos últimos 10 dias (ou desde o pedido) para tudo. A consulta do GDF já fazia isso.
 - Saúde Caixa com pedido: O PDF tem de ter até 3 MB. O tipo de atendimento vem do código (`tipo_atendimento_com_pedido` em `portals.json`: exames → "Exames", nutrição → "Consulta"); código fora da tabela, CID ou código que não aparece exatamente na pesquisa do portal: para, sem enviar. Nunca escolhe "o primeiro da lista".
-- Solicitante: quem assinou o pedido. Executante: o médico da agenda.
+- Solicitante, na guia com pedido: quem assinou o pedido. Na consulta do GDF: o médico da agenda, se o CRM dele estiver na lista do portal; se não estiver, o Dr. Marcondes. Executante: o médico da agenda.
 - Nos outros convênios, é preciso ter a chave da OpenAI ou do Gemini no `.env`.
 - O GDF aceita até 4 códigos por guia. O COMBO tem mais, e o sistema pede **duas guias**, divididas como a equipe sempre fez (histórico do GDF, set a dez/2026; regra em `tenants/nova-gesta/portals.json`, `guias_divididas`):
   - guia 1: transvaginal, mamas, doppler colorido e, com carótidas, doppler dos vasos cervicais;

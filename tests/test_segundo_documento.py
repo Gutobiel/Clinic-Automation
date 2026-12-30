@@ -1,10 +1,9 @@
-"""Terapia e nutrição precisam de dois documentos: o relatório e um pedido com CID em Exames (documento único de 29/12/2026, 4.4).
+"""Terapia e nutrição vão só com o Relatório, desde que ele traga o nome do procedimento e o CID (resposta da equipe em 30/12/2026).
 
-O modelo desse pedido não existe no iGUT. Até o médico conferir o texto, o sistema não pede a guia só com o relatório.
+Antes o sistema esperava um segundo documento em Exames e deixava todas com uma pessoa.
 """
 from __future__ import annotations
 
-import copy
 from datetime import date, timedelta
 
 import pytest
@@ -12,43 +11,34 @@ from test_medical_orders import EM_USO, appt
 from test_pedido_ate_autorizacao import programa
 
 from core.config.settings import AppSettings
-from core.domain.medical_order_catalog import CONFERIR, PREPARAR, MedicalOrderCatalog
+from core.domain.medical_order_catalog import PREPARAR
 
 DOIS = pytest.mark.parametrize("convenio", ["INAS - GDF", "SAUDE CAIXA"])
-TERAPIAS = pytest.mark.parametrize(("tipo", "especialidade", "nome"), [
-    ("Consulta 30 MIN", "Nutricionista", "Nutrição"), ("SESSAO DE FONOAUDIOLOGIA", "Fonoaudiólogo", "Fonoaudiologia"),
-    ("FISIOTERAPIA PELVICA", "Fisioterapeuta", "Fisioterapia"), ("PSICOTERAPIA", "Psicólogo", "Psicologia"),
+# Trechos dos relatórios que o médico já assinou e os dois convênios autorizaram (out. a dez/2026), sem dados de ninguém.
+TERAPIAS = pytest.mark.parametrize(("tipo", "especialidade", "textos"), [
+    ("Consulta 30 MIN", "Nutricionista", ["SOLICITO: - Acompanhamento Nutricional - Avaliação da Composição Corporal por Bioimpedância CID: E63.9"]),
+    ("SESSAO DE FONOAUDIOLOGIA", "Fonoaudiólogo", ["SOLICITO: -ACOMPANHAMENTO COM FONOAUDIOLOGIA -LASER POR SESSÃO 04 Sessões CID: P925 , N 640",
+                                                   "SOLICITO: - 4 Sessão Individual Ambulatorial De Fonoaudiologia CID: P925 , N 640"]),
+    ("FISIOTERAPIA PELVICA", "Fisioterapeuta", ["Justifica-se a realização dos seguintes procedimentos: Avaliação de RPG/Fisioterapia: avaliação funcional.",
+                                                "A consulta ambulatorial em fisioterapia é necessária. A eletroestimulação é utilizada como recurso."]),
+    ("PSICOTERAPIA", "Psicólogo", ["Encaminho paciente para acompanhamento com psicólogo 1- Sessão de terapia ------ 4 sessões CID: F41", "- 4 Sessão de psicologia CID: F41"]),
 ])
-
-
-def conferido(sim: bool) -> MedicalOrderCatalog:
-    dados = copy.deepcopy(EM_USO.data)
-    dados["segundo_documento"]["conferido_pelo_medico"] = sim
-    return MedicalOrderCatalog(dados)
 
 
 @DOIS
 @TERAPIAS
-def test_sem_o_modelo_conferido_diz_o_que_falta(convenio: str, tipo: str, especialidade: str, nome: str) -> None:
+def test_relatorio_com_o_procedimento_basta(convenio: str, tipo: str, especialidade: str, textos: list[str]) -> None:
     plan = EM_USO.plan(appt(tipo, esp=especialidade, conv=convenio))
-    motivo = conferido(False).second_document(plan)
-    assert motivo.startswith(nome) and "dois documentos" in motivo and "médico confere" in motivo
-    assert conferido(True).second_document(plan) == ""
+    assert plan.decisao == PREPARAR and plan.relatorio and plan.relatorio.procedimento
+    assert [plan.relatorio.sem_procedimento(t) for t in textos] == [""] * len(textos)
+    assert "nome do procedimento" in plan.relatorio.sem_procedimento("Encaminho a paciente para acompanhamento. CID: F41")
 
 
 @DOIS
-@pytest.mark.parametrize(("tipo", "especialidade"), [("TRIAGEM", "Ginecologista"), ("US Transvaginal", "Ginecologista"), ("Consulta - 20 min", "Ginecologista")])
-def test_exame_triagem_e_consulta_medica_nao_mudam(convenio: str, tipo: str, especialidade: str) -> None:
-    assert conferido(False).second_document(EM_USO.plan(appt(tipo, esp=especialidade, conv=convenio))) == ""
-
-
-@DOIS
-@pytest.mark.parametrize(("sim", "estado", "decisao"), [
-    (False, "", CONFERIR), (True, "", PREPARAR), (False, "Autorizado", PREPARAR), (False, "Em Análise", PREPARAR)])
-async def test_na_lista_do_dia(monkeypatch, convenio: str, sim: bool, estado: str, decisao: str) -> None:
-    """Guia que a equipe já pediu segue: o sistema só confere ou acompanha. A nova espera o segundo documento."""
+@TERAPIAS
+async def test_na_lista_do_dia_o_sistema_faz(monkeypatch, convenio: str, tipo: str, especialidade: str, textos: list[str]) -> None:
     dia = (date.today() + timedelta(days=5)).isoformat()
-    slot = {**appt("Consulta 30 MIN", esp="Nutricionista", conv=convenio), "date": dia, "status_avulso": estado}
+    slot = {**appt(tipo, esp=especialidade, conv=convenio), "date": dia, "status_avulso": ""}
 
     async def agenda(*_):
         return [slot]
@@ -56,11 +46,11 @@ async def test_na_lista_do_dia(monkeypatch, convenio: str, sim: bool, estado: st
     async def nada(*_):
         return None
 
-    monkeypatch.setattr(programa.MedicalOrderCatalog, "load", staticmethod(lambda *_: conferido(sim)))
+    monkeypatch.setattr(programa.MedicalOrderCatalog, "load", staticmethod(lambda *_: EM_USO))
     monkeypatch.setattr(programa.IgutApiConnector, "is_configured", lambda _: True)
     monkeypatch.setattr(programa, "load_agenda", agenda)
+    monkeypatch.setattr(programa, "cdp_ready", lambda: False)
     for nome in ("read_codes", "learned_codes", "monthly_packages", "follow_last_guides", "mark_returns"):
         monkeypatch.setattr(programa, nome, nada)
     [plan] = await programa.plans_of_day(AppSettings(), dia)
-    assert plan.decisao == decisao, plan.motivo
-    assert ("dois documentos" in plan.motivo) is (decisao == CONFERIR)
+    assert plan.decisao == PREPARAR, plan.motivo

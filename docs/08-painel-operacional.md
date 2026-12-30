@@ -22,6 +22,7 @@ O painel é a tela onde a equipe carrega a agenda do dia, o médico aprova os pe
 2. Se quiser, clique em **Conferir sem gravar**. O painel diz, em cada linha, o que faria: se já existe guia, se falta código, se falta o login do portal… Nada é gravado nem enviado.
 3. **Tire da lista** quem não deve ser feito (botão *Tirar* na linha). Dá para devolver depois.
 4. O **médico** entra e clica em **Aprovar pedidos**. A aprovação vale 30 dias, só para aqueles pedidos: se um pedido mudar depois, ele não é feito sem nova aprovação.
+   - **Aprovar tudo por 30 dias**: o médico aprova de uma vez todos os pedidos que o programa conseguir montar nesse prazo, sem olhar um por um. Só o perfil do médico liga, e ele pode encerrar quando quiser. O que está em "uma pessoa confere" continua parado. Fica registrado quem ligou, quando e até que dia vale.
 5. Abra o iGUT: clique no selo **iGUT** no alto da tela. Se o Chrome do iGUT estiver fechado, o painel abre. Entre com o login do médico. O selo fica **iGUT: pronto**.
 6. Clique em **Iniciar**. A automação faz uma paciente por vez: pedido assinado no iGUT, PDF no Drive, guia no convênio, PDF da guia no Drive e número no iGUT.
 
@@ -128,7 +129,7 @@ Vão para a aba **Problemas**, com o motivo: guia negada, documento faltando, PD
 
 ## O que o sistema nunca faz
 
-- Assinar pedido sem a aprovação do médico daquele dia.
+- Assinar pedido sem a aprovação do médico, do dia ou a geral de 30 dias.
 - Pedir guia de novo quando o iGUT ou o portal já têm uma (válida, em análise ou enviada). Se o envio foi interrompido, ele procura no portal antes de qualquer coisa.
 - Anexar pedido de outra paciente: o PDF é conferido (nome e CPF) antes de ir para o convênio.
 - Emitir atestado, liberação ou relatório de viagem ou trabalho.

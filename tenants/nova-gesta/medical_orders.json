@@ -206,7 +206,8 @@
     "aceita": ["PRIMEIRA", "1", "1A", "GINECO", "OBSTETR", "PRENATAL", "GESTANTE", "CONSULTORIO", "SEMANAL", "TRIAGEM", "OXIMETRIA", "NAO", "INVASIVA"],
     "acrescentar": false,
     "_acrescenta_na_lista": "O agendamento marca só a consulta; quem autoriza acrescenta a triagem e a coleta (Lucas, 30/12/2026). Conferido nas guias do GDF de jul. a dez/2026 e na agenda do Saúde Caixa de nov. e dez/2026: triagem em toda consulta de ginecologia e obstetrícia; coleta só com ginecologista, nunca em pré-natal. O GDF autoriza 2 coletas em 365 dias: com 2, negou 66 de 67. Menor de idade: a coleta não entra sozinha.",
-    "acrescenta_na_lista": {"convenios": ["GDF", "CAIXA"], "coleta": {"maximo": 2, "em_dias": 365, "idade_minima": 18}},
+    "acrescenta_na_lista": {"convenios": ["GDF", "CAIXA"], "coleta": {"maximo": 2, "em_dias": 365, "idade_minima": 18,
+      "obstetras": {"ELLEN TIEKO TSUGAMI DALLA COSTA": 30}, "_obstetras": "Obstetra que também pede a coleta, mesmo em gestante, se não houve outra neste número de dias (Dra. Ellen, pelo Lucas, 30/12/2026). O máximo do ano continua valendo."}},
     "sem_triagem": ["POSTAL", "AMIL", "FASCAL", "CBMDF", "PLENUM", "TST", "BRB", "PMDF", "TRT", "CAESAN", "CONAB"],
     "coleta_talvez": {"dias_sem_consulta": 180, "nunca_convenio": ["AMIL", "PLENUM", "CBMDF", "BRB", "CAESAN", "CONAB"], "nunca_profissional": ["MARCONDES CARNEIRO LEITE JUNIOR"]}
   },
@@ -241,24 +242,15 @@
     {"id": "doppler_carotidas", "tuss": ["40901360"], "termos": ["DOPPLER", "CAROTIDA"], "aceita": ["CARDIOLOGIA", "COLORIDO", "ARTERIAS"], "grupo": "Cardiologia", "subgrupo": "CARDIOLÓGICOS", "marcar": ["DOPPLER COLORIDO DAS ARETRIAS E CAROTIDAS"], "cid": "I10"},
     {"id": "triagem", "guia": "triagem", "termos": [["TRIAGEM", "OXIMETRIA"]], "aceita": ["NAO", "INVASIVA"], "grupo": "Ecografia", "subgrupo": "SEM CATEGORIA", "marcar": ["TRIAGEM", "OXIMETRIA NÃO INVASIVA"], "no_pdf": ["OXIMETRIA NÃO INVASIVA"], "cid": "R06.0"}
   ],
+  "_procedimento": "Terapias e nutrição vão só com o Relatório, desde que ele traga o nome do procedimento e o CID (resposta da equipe em 30/12/2026). Os nomes são os dos relatórios assinados e autorizados de set. a dez/2026, nos dois convênios. Sem um deles, o sistema para e diz o que falta.",
   "relatorios": [
-    {"id": "nutricao", "sempre_junto": ["GDF", "CAIXA"], "tuss": ["50000560"], "fora_da_tabela": ["CAIXA"], "_fora_da_tabela": "O 50000560 não está na tabela do Saúde Caixa no iGUT, mas está nas 4 guias de nutrição autorizadas que foram lidas (out. a dez/2026).", "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"],
+    {"id": "nutricao", "sempre_junto": ["GDF", "CAIXA"], "tuss": ["50000560"], "fora_da_tabela": ["CAIXA"], "_fora_da_tabela": "O 50000560 não está na tabela do Saúde Caixa no iGUT, mas está nas 4 guias de nutrição autorizadas que foram lidas (out. a dez/2026).", "termos": ["NUTRI"], "aceita": ["COMPOSICAO", "CORPORAL", "ANTROPOMETRIA", "BIOIMPEDANCIA"], "filtro": "pedido nutri", "modelo": "Pedido nutri", "repetido_igual": true, "cids": ["E63.9"], "procedimento": ["ACOMPANHAMENTO NUTRICIONAL", "CONSULTA AMBULATORIAL EM NUTRICAO", "COMPOSICAO CORPORAL", "BIOIMPED", "SESSAO DE NUTRICAO"],
      "codigos_junto": ["20101090", "20101104", "41301048"],
      "_codigos_junto": "Nutrição vai sempre com antropometria (20101090) e bioimpedância (20101104 e 41301048), nos dois convênios (documento único de 29/12/2026, 4.3; nas guias antigas, 3 de 4 do Saúde Caixa e 2 de 3 do GDF têm os três)."},
-    {"id": "fonoaudiologia", "tuss": ["50000616"], "_tuss": "50000616 Sessão Individual Ambulatorial de Fonoaudiologia: na aba -TIPO- dos Códigos do iGUT (Saúde Caixa) e na tabela do GDF, como o Lucas mostrou. O modelo do pedido é SESSÃO FONO.", "termos": ["FONO"], "filtro": "sessão fono", "modelo": "SESSÃO FONO", "cids": ["P92.5", "N64.0"]},
-    {"id": "fisioterapia", "termos": ["FISIO"], "aceita": ["PELVICA"], "filtro": "relatório clínico fisio", "modelo": "Relatório Clínico Fisioterapeutico", "cids": ["R10.2", "N80.0"], "_cids": "R10.2 primeiro: é o CID das guias de fisioterapia da equipe no GDF (out e nov/2026); a guia leva o primeiro que estiver no PDF.", "cids_modo": "qualquer", "aviso": "O modelo traz justificativa de assoalho pélvico e 4 sessões. Confirme que é o caso."},
-    {"id": "psicologia", "termos": [["PSICOLOG", "PSICOTERAP"]], "filtro": "psicólogo", "modelo": "Encaminho paciente para acompanhamento com psicólogo", "cids": ["F41"], "aviso": "O modelo traz CID F41 (ansiedade) e 10 sessões. Confirme que é o caso."}
+    {"id": "fonoaudiologia", "tuss": ["50000616"], "_tuss": "50000616 Sessão Individual Ambulatorial de Fonoaudiologia: na aba -TIPO- dos Códigos do iGUT (Saúde Caixa) e na tabela do GDF, como o Lucas mostrou. O modelo do pedido é SESSÃO FONO.", "termos": ["FONO"], "filtro": "sessão fono", "modelo": "SESSÃO FONO", "cids": ["P92.5", "N64.0"], "procedimento": ["FONOAUDIOLOGIA"]},
+    {"id": "fisioterapia", "termos": ["FISIO"], "aceita": ["PELVICA"], "filtro": "relatório clínico fisio", "modelo": "Relatório Clínico Fisioterapeutico", "cids": ["R10.2", "N80.0"], "procedimento": ["ELETROESTIMULACAO", "AVALIACAO DE FISIOTERAPIA", "AVALIACAO DE RPG", "AMBULATORIAL EM FISIOTERAPIA", "ATIVIDADE REFLEXA", "BIOFEEDBACK", "SESSAO DE FISIOTERAPIA"], "_cids": "R10.2 primeiro: é o CID das guias de fisioterapia da equipe no GDF (out e nov/2026); a guia leva o primeiro que estiver no PDF.", "cids_modo": "qualquer", "aviso": "O modelo traz justificativa de assoalho pélvico e 4 sessões. Confirme que é o caso."},
+    {"id": "psicologia", "termos": [["PSICOLOG", "PSICOTERAP"]], "filtro": "psicólogo", "modelo": "Encaminho paciente para acompanhamento com psicólogo", "cids": ["F41"], "procedimento": ["SESSAO DE TERAPIA", "SESSOES DE TERAPIA", "SESSAO DE PSICOLOGIA", "SESSOES DE PSICOLOGIA", "PSICOTERAPIA"], "aviso": "O modelo traz CID F41 (ansiedade) e 10 sessões. Confirme que é o caso."}
   ],
-  "segundo_documento": {
-    "_": "Terapias e nutrição (documento único de 29/12/2026, 4.4): relatório + pedido com CID em Exames. O modelo ainda não existe na aba Exames do iGUT (conferido em 29/12/2026). Os textos são os que a equipe escreveu à mão em 02/10/2026 (nutrição e fono); os CIDs são os do documento da clínica. Fisioterapia e psicologia: não há pedido antigo em Exames, o médico escreve. conferido_pelo_medico: só ligar depois que ele conferir e os modelos existirem.",
-    "conferido_pelo_medico": false,
-    "modelos": {
-      "nutricao": {"nome": "Nutrição", "texto": ["Acompanhamento Nutricional", "Avaliação da Composição Corporal por Bioimpedância/ Antropometria"], "cids": ["E63.9"]},
-      "fonoaudiologia": {"nome": "Fonoaudiologia", "texto": ["SESSÃO FONOAUDIOLOGIA"], "cids": ["P92.5", "N64.0"]},
-      "fisioterapia": {"nome": "Fisioterapia", "texto": [], "cids": ["N80.0", "R10.2"]},
-      "psicologia": {"nome": "Psicologia", "texto": [], "cids": ["F41"]}
-    }
-  },
   "terapias_aceitam": ["SEMANAL", "SESSAO", "SESSOES", "CONSULTA", "AVALIACAO", "TERAPIA", "ATENDIMENTO", "ACOMPANHAMENTO", "ENCAMINHAMENTO", "PRIMEIRA", "1", "1A", "INDIVIDUAL", "CONSULTORIO"],
   "nao_medicos": ["ENFERM", "TECNIC", "NUTRI", "FONO", "FISIO", "PSICOLOG", "PSICOTERAP"],
   "modelos_proibidos": [

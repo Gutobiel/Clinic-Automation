@@ -84,7 +84,7 @@ function abrir() {
   $("entrada").hidden = true;
   $("app").hidden = false;
   $("quem").textContent = `${estado.eu.nome} · ${estado.eu.perfil === "medico" ? "Médico" : "Equipe"}`;
-  $("aprovar").hidden = estado.eu.perfil !== "medico";
+  $("aprovar").hidden = $("aprovar-geral").hidden = estado.eu.perfil !== "medico";
   $("modo-demo").hidden = estado.eu.modo !== "SHADOW";  // computador de demonstração: não faz pedidos nem envia guias
   if (!estado.dia) escolher(amanha(), amanha(), false);  // amanhã já vem escolhido; o primeiro clique começa outra escolha
   $("hoje").textContent = maiuscula(new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }));
@@ -153,7 +153,10 @@ function desenharEstado(d) {
   const faltam = cob.faltam.length;
   $("aprovar").disabled = !livre || semConferir > 0 || faltam === 0;
   $("aprovar").textContent = semConferir ? "Confira antes de aprovar" : faltam ? `Aprovar ${faltam} pedido(s)` : (cob.total ? "Pedidos aprovados" : "Nenhum pedido para aprovar");
-  $("aprovacao").textContent = semConferir || !cob.total ? "" : `${cob.aprovados} de ${cob.total} pedidos aprovados`
+  const geral = d.aprovacao_geral;  // o médico aprovou de uma vez os pedidos dos próximos 30 dias
+  $("aprovar-geral").textContent = geral ? "Encerrar aprovação geral" : "Aprovar tudo por 30 dias";
+  $("aprovacao").textContent = geral ? `Todos os pedidos aprovados até ${curta(geral.ate)} · ${geral.por}, ${dataHora(geral.em)}`
+    : semConferir || !cob.total ? "" : `${cob.aprovados} de ${cob.total} pedidos aprovados`
     + (d.aprovacao ? ` · ${d.aprovacao.por}, ${dataHora(d.aprovacao.em)}` : "");
   desenharCobertura(semConferir ? null : cob);
   desenharPassos(d, { semConferir, faltam, livre });
@@ -211,7 +214,7 @@ function desenharPassos(d, { semConferir, faltam, livre }) {
     1: "Escolha o dia (ou vários) no calendário e clique em Carregar lista. O painel lê a agenda no iGUT e já confere quem tem guia, sem gravar nada (leva alguns minutos por dia).",
     2: "Clique em Conferir sem gravar. Cada linha vai mostrar o que o sistema faria. Nada é salvo nem enviado.",
     3: medico ? `Confira a lista e clique em "Aprovar ${faltam} pedido(s)". O sistema assina com o seu certificado os que precisarem de pedido novo.`
-      : `Faltam ${faltam} pedido(s) para aprovar. O médico precisa entrar no painel (botão Sair > perfil Médico) e clicar em Aprovar.`,
+      : `Faltam ${faltam} pedido(s) para aprovar. O médico precisa entrar no painel (botão Sair > perfil Médico) e clicar em Aprovar (ou em "Aprovar tudo por 30 dias", que vale para as próximas listas).`,
     4: "Clique no selo iGUT, lá em cima. Se o Chrome do iGUT estiver fechado, o painel abre; entre nele com o login do médico e clique no selo de novo.",
     5: d.estado === "rodando" ? "Trabalhando. Acompanhe à direita. Pausar e Parar esperam a paciente atual terminar."
       : d.aviso_igut ? `${d.aviso_igut} A fila está esperando e continua sozinha quando o iGUT voltar.`
@@ -467,6 +470,14 @@ $("aprovar").addEventListener("click", (e) => {
     + (outros ? `\n${outros} devem usar um pedido que já está assinado no iGUT. Se ele não servir, o programa faz um novo, também com a sua assinatura.` : ""))) return;
   acao(e.target, () => api("lista/aprovar", { dias: estado.dias }), (r) => `${r.total - r.faltam.length} de ${r.total} pedidos aprovados.`
     + (r.faltam.length ? ` Faltam ${r.faltam.length}: veja quais em cima da lista.` : ""));
+});
+$("aprovar-geral").addEventListener("click", (e) => {
+  const ligar = !(estado.dados && estado.dados.aprovacao_geral);
+  if (!confirm(ligar
+    ? "Aprovar todos os pedidos médicos dos próximos 30 dias?\n\nO programa vai salvar cada um no iGUT com a sua assinatura digital, sem perguntar de novo. "
+      + "Só entram os pedidos que o programa sabe fazer; os que têm dúvida continuam indo para uma pessoa.\n\nVocê pode encerrar quando quiser, neste mesmo botão."
+    : "Encerrar a aprovação geral? Os próximos pedidos voltam a esperar a sua aprovação.")) return;
+  acao(e.target, () => api("aprovacao-geral", { ligar }), (r) => r.ate ? `Aprovado até ${curta(r.ate)}.` : "Aprovação geral encerrada.");
 });
 $("iniciar").addEventListener("click", (e) => {
   const est = estado.dados && estado.dados.estimativa;
@@ -1007,6 +1018,7 @@ const DICAS = {
   carregar: "Carregar lista|Lê no iGUT a agenda dos dias escolhidos no calendário e monta a lista dos atendimentos de convênio. Logo em seguida confere sozinho quem já tem guia ou pedido. Só lê: nada é gravado no iGUT nem enviado ao convênio.",
   conferir: "Conferir sem gravar|Olha, para cada atendimento da lista, se o iGUT ou o portal já têm guia ou pedido médico, e escreve na linha o que o sistema faria: fazer o pedido, só pedir a guia ou deixar para uma pessoa. Não grava nem envia nada. Use depois de mexer na agenda ou de tirar alguém da lista.",
   aprovar: "Aprovar pedidos (só o médico)|Autoriza o sistema a salvar no iGUT, com o certificado digital do médico, todos os pedidos médicos da lista, de todos os dias escolhidos: os novos e os que devem usar um pedido já assinado (se ele não servir, o sistema faz um novo). Mudar o horário ou o texto da agenda não derruba a aprovação. Mudar a paciente, o exame, o código, a quantidade ou o CID, sim: a tela diz o que mudou. Vale 30 dias.",
+  "aprovar-geral": "Aprovar tudo por 30 dias (só o médico)|O médico aprova de uma vez todos os pedidos que o sistema sabe fazer, por 30 dias, sem precisar aprovar cada lista. Fica registrado quem aprovou e quando. Pedido com dúvida continua indo para uma pessoa. O mesmo botão encerra.",
   iniciar: "Iniciar|Começa a fazer a lista: uma paciente por vez, do começo ao fim (pedido assinado, PDF no Drive, guia no convênio, PDF da guia no Drive e no iGUT). Com vários dias, faz um dia depois do outro. Quem já tem guia é pulado.",
   pausar: "Pausar|Termina a paciente atual e espera. Nunca para no meio de um salvamento no iGUT nem de um envio ao convênio.",
   retomar: "Retomar|Continua de onde parou, sem refazer quem já foi feito.",

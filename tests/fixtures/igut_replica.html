@@ -67,7 +67,7 @@ const T = {'Todos Exames':{},
 const NUTRI = 'SOLICITO:\n- Acompanhamento Nutricional\n- Avaliação da Composição Corporal por Bioimpedância\nCID: E63.9';
 const M = [['Pedido nutri',NUTRI],['Pedido nutri',NUTRI],['PEDIDO NUTRI (PLENUM)','OUTRO CONVÊNIO CID: E63.9'],['Rotina para nutricionista','LISTA DE EXAMES'],
  ['SESSÃO FONO','SOLICITO:\n-Sessão Individual Ambulatorial De Fonoaudiologia\nCID: P925   , N 640' + (liga('cidextra') ? ' , F41' : '')],['Consulta fono','CONSULTA'],['Relatório fono','NOME DE OUTRA PESSOA'],
- ['Relatório Clínico Fisioterapeutico','Justificativa clínica: assoalho pélvico.\nPaciente realizará 4 sessões.\nCID: N80.0 / R10.2'],['Relatório clínico – fisioterapia pélvica','NOME DE OUTRA PESSOA'],['Fisioterapia pélvica','NOME DE OUTRA PESSOA'],
+ ['Relatório Clínico Fisioterapeutico','Justificativa clínica: assoalho pélvico.\n' + (liga('semnome') ? '' : 'Eletroestimulação do Assoalho Pélvico: recurso terapêutico.\n') + 'Paciente realizará 4 sessões.\nCID: N80.0 / R10.2'],['Relatório clínico – fisioterapia pélvica','NOME DE OUTRA PESSOA'],['Fisioterapia pélvica','NOME DE OUTRA PESSOA'],
  ['Encaminho paciente para acompanhamento com psicólogo','Encaminho paciente para acompanhamento com psicólogo\n1- Sessão de terapia ——— 10 sessões' + (liga('lacuna') ? '\nInício em ____/____' : '') + '\nCID: F41'],
  ['ECOGRAFIA TRANSVAGINAL','OUTRO'],['LIBERAÇÃO PARA ATIVIDADE FÍSICA NA GESTAÇÃO','PROIBIDO']];
 if (liga('fonodobrado')) M.push(['SESSÃO FONO','OUTRO TEXTO CID: P925 , N 640']);

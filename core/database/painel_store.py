@@ -86,6 +86,13 @@ class PainelStore:
                     conteudo_json TEXT NOT NULL,
                     PRIMARY KEY (dia, chave)
                 );
+                CREATE TABLE IF NOT EXISTS painel_aprovacao_geral (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    por TEXT NOT NULL,
+                    em TEXT NOT NULL,
+                    encerrada_por TEXT NOT NULL DEFAULT '',
+                    encerrada_em TEXT NOT NULL DEFAULT ''
+                );
                 CREATE TABLE IF NOT EXISTS painel_problemas (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     dia TEXT NOT NULL,
@@ -245,6 +252,22 @@ class PainelStore:
             return None
         return {"por": rows[-1]["por"], "em": rows[-1]["em"], "chaves": [r["chave"] for r in rows],
                 "conteudos": {r["chave"]: json.loads(r["conteudo_json"]) for r in rows}, "horas": {r["chave"]: r["em"] for r in rows}}
+
+    # A aprovação geral do médico: uma linha por vez que ele aprovou, nunca apagada, para sempre dar para saber quem liberou e quando.
+
+    def aprovar_geral(self, por: str, em: str) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT INTO painel_aprovacao_geral (por, em) VALUES (?, ?)", (por, em))
+
+    def aprovacao_geral(self) -> dict[str, str] | None:
+        """A última, se o médico não a encerrou. Quem usa confere o prazo."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT por, em, encerrada_em FROM painel_aprovacao_geral ORDER BY id DESC LIMIT 1").fetchone()
+        return {"por": row["por"], "em": row["em"]} if row and not row["encerrada_em"] else None
+
+    def encerrar_geral(self, por: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE painel_aprovacao_geral SET encerrada_por = ?, encerrada_em = ? WHERE encerrada_em = ''", (por, agora()))
 
     def desfazer_aprovacao(self, dia: str) -> None:
         with self._connect() as conn:

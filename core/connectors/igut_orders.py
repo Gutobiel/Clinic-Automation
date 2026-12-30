@@ -829,6 +829,8 @@ class IgutOrderAssistant:
         missing = [c for c in item.cids if _alnum(c) not in found]
         if missing and (item.cids_modo != "qualquer" or len(missing) == len(item.cids)):
             raise OrderPreparationError(f"O modelo '{item.modelo}' não trouxe o CID esperado ({', '.join(item.cids)}).")
+        if no_name := item.sem_procedimento(text):
+            raise OrderPreparationError(f"Modelo '{item.modelo}': {no_name}. Só com isso o convênio aceita o relatório sozinho.")
 
         avisos, confirmar = [], []
         if before:

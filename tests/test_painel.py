@@ -608,3 +608,49 @@ def test_o_que_parou_por_defeito_do_programa_volta_ao_carregar(tmp_path, mensage
     store.salvar_lista(AMANHA, [item])
     [depois] = store.itens(AMANHA)
     assert (depois["etapa"], depois["situacao"]) == (("na_lista", "Aguardando") if volta else ("concluido", "Precisa de alguém"))
+
+
+def test_medico_aprova_tudo_por_30_dias_uma_vez_so(painel) -> None:
+    """O médico não quer aprovar um por um (Lucas, 30/12/2026): aprova uma vez, por 30 dias, com o login dele, e pode encerrar."""
+    cliente, falsa, _ = painel
+    entrar(cliente)
+    cliente.post("/painel/api/lista/carregar", json={"dia": AMANHA})
+    cliente.post("/painel/api/lista/conferir", json={"dia": AMANHA})
+    negado = cliente.post("/painel/api/aprovacao-geral", json={"ligar": True})
+    assert negado.status_code == 403 and "Só o médico" in negado.json()["detail"]
+    assert situacao(cliente)["aprovacao_geral"] is None and situacao(cliente)["cobertura"]["aprovados"] == 0
+    entrar(cliente, "medico")
+    ate = cliente.post("/painel/api/aprovacao-geral", json={"ligar": True}).json()["ate"]
+    assert ate == (date.today() + timedelta(days=30)).isoformat()
+    dados = situacao(cliente)
+    assert dados["aprovacao_geral"]["por"] == "DR. FICTICIO" and dados["aprovacao_geral"]["ate"] == ate
+    assert dados["cobertura"]["aprovados"] == dados["cobertura"]["total"] == 5
+    entrar(cliente)  # a equipe inicia; o que o médico liberou vale
+    falsa.segurar.set()
+    cliente.post("/painel/api/execucao/iniciar", json={"dia": AMANHA})
+    esperar(cliente, lambda d: d["estado"] == "parada" and falsa.feitos)
+    assert falsa.aprovacoes and True in falsa.aprovacoes
+    entrar(cliente, "medico")
+    assert cliente.post("/painel/api/aprovacao-geral", json={"ligar": False}).json() == {"ate": ""}
+    assert situacao(cliente)["aprovacao_geral"] is None
+
+
+def test_aprovacao_geral_vence_e_nao_cobre_o_que_e_para_uma_pessoa(tmp_path) -> None:
+    from datetime import datetime
+
+    from core.database.painel_store import PainelStore
+    from core.domain.medical_order_catalog import CONFERIR, PREPARAR, OrderPlan
+    from core.domain.order_approval import DailyApproval
+
+    hoje = date.today()
+    sabe, duvida = OrderPlan(PREPARAR), OrderPlan(CONFERIR)
+    geral = DailyApproval("DR. FICTICIO", datetime.now(), geral=True)
+    assert geral.covers(sabe, hoje) and geral.covers(sabe, hoje + timedelta(days=30))
+    assert not geral.covers(sabe, hoje + timedelta(days=31)) and not geral.covers(duvida, hoje)
+    assert not DailyApproval("", datetime.now(), geral=True).covers(sabe, hoje)  # sem o nome de quem aprovou, não vale
+    store = PainelStore(str(tmp_path / "p.db"))
+    assert store.aprovacao_geral() is None
+    store.aprovar_geral("DR. FICTICIO", "2026-12-30T10:00:00")
+    assert store.aprovacao_geral() == {"por": "DR. FICTICIO", "em": "2026-12-30T10:00:00"}
+    store.encerrar_geral("DR. FICTICIO")
+    assert store.aprovacao_geral() is None
