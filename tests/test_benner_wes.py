@@ -686,3 +686,30 @@ async def test_so_diz_autorizada_depois_de_ver_cada_codigo_no_resumo(monkeypatch
     r = await b._confirm_answer(dito)
     assert (r["status"], r["validity_date"], r["guide_number"]) == (esperado, "29/04/2027", "95000001")
     assert await b._confirm_answer({**dito, "status": "DENIED"}) == {**dito, "status": "DENIED"}  # só a "autorizada" precisa de prova
+
+
+async def test_busca_lenta_espera_e_avisa_sem_pausar_o_convenio(monkeypatch) -> None:
+    """Caso real (30/12/2026): a busca de guias passou de 30 segundos, e a tela mostrava o erro interno do navegador."""
+    from types import SimpleNamespace
+
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    from core.connectors.benner_wes import BennerPortalInstabilityError
+
+    esperas: list[int] = []
+
+    class Campo:
+        async def fill(self, _term: str) -> None:
+            return None
+
+        async def press(self, _key: str, timeout: int = 30_000) -> None:
+            esperas.append(timeout)
+            raise PlaywrightTimeout("Locator.press: Timeout exceeded.\nCall log:")
+
+    b = BennerWesConnector(dry_run=False, username="u", password="p")
+    b._benner = SimpleNamespace(locator=lambda _s: SimpleNamespace(first=Campo()))
+    monkeypatch.setattr(b, "_wait", _nada)
+    with pytest.raises(BennerWesError, match="Tente de novo em alguns minutos") as erro:
+        await b._search_guia_list("ANA FICTICIA")
+    assert esperas == [90_000] and "Call log" not in str(erro.value)
+    assert not isinstance(erro.value, BennerPortalInstabilityError)  # esse pausaria o convênio inteiro por horas

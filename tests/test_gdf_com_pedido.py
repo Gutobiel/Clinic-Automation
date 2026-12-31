@@ -438,3 +438,58 @@ async def test_diu_vai_com_o_dispositivo_na_tabela_dele(conector, tmp_path) -> N
     r = await pede(conector, portal, tmp_path, codes=("31303293", "0000064078"), cid="Z01.4")
     assert r["status"] == "AUTHORIZED", r
     assert [i[0] for i in portal.enviados[0]["itens"]] == ["31303293", "0000064078"]
+
+
+@pytest.mark.parametrize("falhas", [2, 3])
+async def test_portal_lento_tenta_de_novo_e_nao_mostra_a_chave(falhas: int, caplog) -> None:
+    """Caso real (30/12/2026): o tempo do GDF esgotou, e o aviso trazia o "authorization: Bearer" da sessão."""
+    from types import SimpleNamespace
+
+    from playwright.async_api import Error as PlaywrightError
+
+    from core.connectors.maida_gdf import MaidaGdfConnector, MaidaGdfError
+
+    pedidos: list[str] = []
+
+    async def get(url: str, **_):
+        pedidos.append(url)
+        if len(pedidos) <= falhas:
+            raise PlaywrightError("Timeout 20000ms exceeded.\nCall log:\n  - authorization: Bearer segredo")
+        return "resposta"
+
+    gdf = MaidaGdfConnector.__new__(MaidaGdfConnector)
+    gdf._context, gdf._history = SimpleNamespace(request=SimpleNamespace(get=get)), {"headers": {"authorization": "Bearer segredo"}}
+    caplog.set_level("DEBUG")
+    if falhas < 3:
+        assert await gdf._get("x") == "resposta"
+    else:
+        with pytest.raises(MaidaGdfError, match="3 tentativas") as erro:
+            await gdf._get("x")
+        assert "segredo" not in str(erro.value)
+    assert len(pedidos) == 3 and "segredo" not in caplog.text
+
+
+@pytest.mark.parametrize(("no_historico", "passa"), [
+    ({"cpfBeneficiario": CPF}, True),  # o histórico prova: mesmo CPF e mesma carteirinha com o nome curto
+    ({"cpfBeneficiario": ""}, False),  # sem o CPF na guia antiga, não dá para provar que é ela
+    ({"cpfBeneficiario": CPF, "codBeneficiario": "0099999999"}, False),  # outra carteirinha
+])
+async def test_nome_curto_no_gdf_so_com_cpf_e_carteirinha_iguais(conector, tmp_path, no_historico: dict, passa: bool) -> None:
+    """Caso real (30/12/2026): o GDF guarda só o primeiro nome e um sobrenome; o iGUT, o nome inteiro."""
+    portal = Portal(nome="PACIENTE SILVA")
+    antiga = portal.guia("40901300", "EXECUTADA", dia="2026-11-10")
+    antiga.update(nomeBeneficiario="PACIENTE SILVA", **no_historico)
+    r = await pede(conector, portal, tmp_path)
+    if passa:
+        assert r["status"] == "AUTHORIZED" and len(portal.enviados) == 1, r
+    else:
+        assert r["status"] == "NEEDS_PERSON" and "não mostrou este nome" in r["denial_reason"] and portal.enviados == [], r
+
+
+@pytest.mark.parametrize(("completo", "curto", "serve"), [
+    ("ANA LIMA COSTA DE SOUZA", "ANA LIMA", True), ("ANA LIMA COSTA DE SOUZA", "ANA SOUZA", True),
+    ("ANA LIMA COSTA", "ANA COSTA LIMA", False), ("ANA LIMA COSTA", "ANA LIMA COSTA", False), ("ANA LIMA COSTA", "ANA", False),
+    ("ANA LIMA COSTA", "ANA PEREIRA", False), ("ANA LIMA COSTA", "MARIA LIMA", False), ("ANA LIMA COSTA", "", False),
+])
+def test_nome_abreviado(completo: str, curto: str, serve: bool) -> None:
+    assert maida_gdf.nome_abreviado(completo, curto) is serve

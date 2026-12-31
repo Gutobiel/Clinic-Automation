@@ -41,7 +41,7 @@ class LeitorDosPortais:
                 await conector.start()
                 await conector.abrir_para_ler((date.today() - timedelta(days=GUIAS_ANTES_DIAS)).isoformat())
             except Exception as exc:  # noqa: BLE001 - sem o portal, a conferência segue com o iGUT e diz isso
-                logger.warning("Conferência: o portal %s não abriu: %s", portal, exc)
+                logger.warning("Conferência: o portal %s não abriu: %s", portal, str(exc).splitlines()[0] if str(exc) else type(exc).__name__)
                 self.falhou[portal] = str(exc).splitlines()[0]
                 await conector.stop()
                 return None

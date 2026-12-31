@@ -263,6 +263,15 @@ def gdf_beneficiary_matches(row: str, *, name: str, card: str, cpf: str) -> bool
     return bool(number) and number in numbers and bool(_norm(name)) and _norm(name) in _norm(row)
 
 
+def nome_abreviado(completo: str, no_portal: str) -> bool:
+    """O portal guarda o mesmo nome com menos sobrenomes ("ANA LIMA" para "ANA LIMA COSTA DE SOUZA"). Sobrenome diferente não serve."""
+    todos, curto = _norm(completo).split(), _norm(no_portal).split()
+    if not 2 <= len(curto) < len(todos) or curto[0] != todos[0]:
+        return False
+    resto = iter(todos)
+    return all(palavra in resto for palavra in curto)  # na mesma ordem
+
+
 def parse_sp_sadt_summary(body: str) -> dict[str, list[str]]:
     """Lê "Resumo - Solicitação de SP/SADT", em que cada título numerado vem seguido do valor."""
     lines = [line.strip() for line in (body or "").splitlines() if line.strip()]
@@ -276,8 +285,8 @@ def parse_sp_sadt_summary(body: str) -> dict[str, list[str]]:
     return found
 
 
-def check_sp_sadt_summary(body: str, request: SpSadtRequest, rules: dict[str, str]) -> list[str]:
-    """O que está diferente entre o resumo do portal e o pedido. Lista vazia libera o envio."""
+def check_sp_sadt_summary(body: str, request: SpSadtRequest, rules: dict[str, str], *, portal_name: str = "") -> list[str]:
+    """O que está diferente entre o resumo do portal e o pedido. Lista vazia libera o envio. `portal_name`: o nome curto já provado."""
     seen = parse_sp_sadt_summary(body)
 
     def first(title: str) -> str:
@@ -286,7 +295,7 @@ def check_sp_sadt_summary(body: str, request: SpSadtRequest, rules: dict[str, st
     wrong = []
     if _digits(first("NUMERO DA CARTEIRA")) != _digits(request.card_number):
         wrong.append("a carteirinha")
-    if _norm(first("NOME")) != _norm(request.patient_name):
+    if _norm(first("NOME")) not in {_norm(request.patient_name), _norm(portal_name)} - {""}:
         wrong.append("o nome da paciente")
     if _norm(first("NOME DO PROFISSIONAL SOLICITANTE")) not in (_doctor(request.requester_name), _doctor(request.requester_name)[:40].strip()):
         wrong.append("o profissional solicitante")
@@ -480,6 +489,7 @@ class MaidaGdfConnector:
         self.in_analysis_poll_interval_seconds = max(1, int(in_analysis_poll_interval_seconds))
 
         self._pw: Any = None
+        self._names: dict[tuple[str, str], set[str]] = {}  # (carteirinha, CPF) -> nomes que o GDF guarda para ela
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
@@ -712,6 +722,13 @@ class MaidaGdfConnector:
         return pool.map(el => (el.innerText || '').trim());
     }"""
 
+    def _short_name(self, name: str, card_number: str, patient_cpf: str) -> str:
+        """O nome com menos sobrenomes que o GDF guarda, só quando uma guia do histórico prova o mesmo CPF e a mesma carteirinha.
+
+        Caso real (30/12/2026): no GDF, só o primeiro nome e um sobrenome; no iGUT, o nome inteiro. A busca parava em "não mostrou este nome"."""
+        seen = self._names.get((_digits(card_number), _digits(patient_cpf)), set())
+        return next((n for n in sorted(seen) if nome_abreviado(name, n)), "")
+
     async def _select_beneficiary(
         self,
         *,
@@ -737,6 +754,7 @@ class MaidaGdfConnector:
         search_input = self._p.locator('input[placeholder*="benefici" i]').first
         other_name = False
 
+        names = [n for n in (patient_name, self._short_name(patient_name, card_number, patient_cpf)) if n]
         for label, term in attempts:
             await search_input.click()
             await search_input.fill("")
@@ -749,13 +767,14 @@ class MaidaGdfConnector:
                 rows = await self._p.evaluate(self._ROWS)
                 good = [
                     i for i, row in enumerate(rows)
-                    if gdf_beneficiary_matches(row, name=patient_name, card=card_number if label == "carteirinha" else "", cpf=patient_cpf)
+                    if any(gdf_beneficiary_matches(row, name=n, card=card_number if label == "carteirinha" else "", cpf=patient_cpf) for n in names)
                 ]
                 if good:
                     break
             other_name = other_name or bool(rows and not good)
             if len(good) != 1:
                 continue
+            patient_name = next(n for n in names if _norm(n) in _norm(rows[good[0]]))  # como está escrito no portal
             hit = await self._p.evaluate(
                 """i => {
                     const target = window.__linhas[i].querySelector('button, a') || window.__linhas[i];
@@ -1786,7 +1805,7 @@ class MaidaGdfConnector:
         else:
             missing = "falta um campo obrigatório" if "PREENCHA ESTE CAMPO" in _norm(body) else "o resumo não abriu"
             raise MaidaLookupError(f"O GDF não aceitou o preenchimento: {missing}.")
-        wrong = check_sp_sadt_summary(body, request, rules)
+        wrong = check_sp_sadt_summary(body, request, rules, portal_name=self._short_name(request.patient_name, request.card_number, request.patient_cpf))
         if wrong:
             raise MaidaNeedsPersonError(f"No resumo do GDF está diferente do pedido: {', '.join(wrong)}. Nada foi enviado.")
 
@@ -1827,13 +1846,22 @@ class MaidaGdfConnector:
             raise MaidaGdfError("O histórico de guias do GDF não abriu, em 3 tentativas. Nada foi pedido. Tente de novo mais tarde.")
         self._history = found
 
+    async def _get(self, url: str) -> Any:
+        """Só leitura: com o portal lento, tenta de novo. O erro sai sem o texto do Playwright, que mostra a chave da sessão."""
+        for _ in range(3):
+            try:
+                return await self._context.request.get(url, headers=self._history["headers"], timeout=20_000)  # type: ignore[union-attr]
+            except PlaywrightError as exc:
+                logger.info("GDF: a leitura das guias não respondeu (%s).", type(exc).__name__)
+        raise MaidaGdfError("O GDF não respondeu ao ler as guias, em 3 tentativas. Tente de novo em alguns minutos.")
+
     async def _read(self, url: str) -> dict[str, Any]:
         for retry in (not self._form_open, False):
             if not self._history:
                 if self._form_open:  # abrir o histórico agora tiraria a guia preenchida da tela
                     raise MaidaGdfError("O GDF não deixou conferir o histórico logo antes do envio. Nada foi enviado.")
                 await self._open_history()
-            answer = await self._context.request.get(url, headers=self._history["headers"], timeout=20_000)  # type: ignore[union-attr]
+            answer = await self._get(url)
             if answer.ok:
                 return await answer.json()
             if answer.status != 401 or not retry:
@@ -1846,6 +1874,10 @@ class MaidaGdfConnector:
         card, cpf = _digits(card_number), _digits(patient_cpf)
 
         def dela(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            if card and len(cpf) == 11:
+                self._names.setdefault((card, cpf), set()).update(
+                    str(g.get("nomeBeneficiario") or "") for g in rows
+                    if _digits(g.get("codBeneficiario")) == card and _digits(g.get("cpfBeneficiario")) == cpf)
             return [g for g in rows if str(g.get("data") or "")[:10] >= since
                     and ((card and _digits(g.get("codBeneficiario")) == card) or (cpf and _digits(g.get("cpfBeneficiario")) == cpf))]
 

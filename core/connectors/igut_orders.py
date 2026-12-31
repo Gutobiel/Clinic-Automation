@@ -402,12 +402,15 @@ class IgutOrderAssistant:
     async def _open_consultation(self, plan: OrderPlan, unidade: str) -> None:
         """Abre a consulta de hoje. Na lista automática, finaliza antes a que ficou aberta de um dia anterior."""
         await self._hold_autosave(False)
+        start = self.page.url
         try:
             await self._enter_consultation(plan, unidade)
         except OldConsultation as old:
             if not self.finaliza_antiga or old.dia >= self.today:
                 raise
             await self._finish_old(plan, old)
+            # Depois de finalizar, o iGUT fica na ficha da paciente, sem a busca (caso real, 30/12/2026): abre a página de novo.
+            await self.page.goto(start)
             await self._enter_consultation(plan, unidade)  # agora sem consulta aberta; se ainda houver outra, para
 
     async def _finish_old(self, plan: OrderPlan, old: OldConsultation) -> None:

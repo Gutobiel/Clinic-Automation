@@ -72,7 +72,8 @@ const M = [['Pedido nutri',NUTRI],['Pedido nutri',NUTRI],['PEDIDO NUTRI (PLENUM)
  ['ECOGRAFIA TRANSVAGINAL','OUTRO'],['LIBERAÇÃO PARA ATIVIDADE FÍSICA NA GESTAÇÃO','PROIBIDO']];
 if (liga('fonodobrado')) M.push(['SESSÃO FONO','OUTRO TEXTO CID: P925 , N 640']);
 
-const tela = id => ['inicio','emerg','ficha','cons'].forEach(x => el(x).hidden = x !== id);
+// Visto no iGUT real em 30/12/2026: depois de finalizar, a tela fica na ficha da paciente, e o menu Emergência não volta para a busca até a página ser aberta de novo.
+const tela = id => ['inicio','emerg','ficha','cons'].forEach(x => el(x).hidden = x !== (window.presa && id === 'emerg' ? 'ficha' : id));
 const strip = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const novo = (pai, tag, texto, f) => { const x = document.createElement(tag); x.textContent = texto; if (f) x.onclick = f; pai.append(x); return x; };
 const hoje = new Date(), dois = n => String(n).padStart(2,'0'), HOJE = `${dois(hoje.getDate())}/${dois(hoje.getMonth()+1)}/${hoje.getFullYear()}`;
@@ -117,7 +118,7 @@ function finalizar() { window.finalizou = (window.finalizou || 0) + 1; const per
   ['Encaminhar paciente? Selecione a agenda para encaminhamento.', 'Encaminhar', 'Não encaminhar']);
  if (liga('avisofinal')) perguntas.push(['Paciente com pendência no caixa', 'Cancelar', 'Finalizar']);
  const proxima = () => { const p = perguntas.shift(); if (p) return perguntar(p, proxima);
-  manda('/consultas/finalizaratendimento/9').then(r => { if (r.ok) { delete sessionStorage.aberta; sessionStorage.fechou = 1; tela('inicio'); } else novo(document.body, 'div', 'Opa! Algo esta errado'); }); };
+  manda('/consultas/finalizaratendimento/9').then(r => { if (r.ok) { delete sessionStorage.aberta; sessionStorage.fechou = 1; window.presa = 1; tela('ficha'); } else novo(document.body, 'div', 'Opa! Algo esta errado'); }); };
  proxima(); }
 function perguntar([texto, nao, sim], depois) { const j = novo(document.body, 'div', ''); j.className = 'jconfirm jconfirm-open'; novo(j, 'p', texto);
  novo(j, 'button', nao, () => window.emitiu = 1); novo(j, 'button', sim, () => { setTimeout(() => j.remove(), 400); depois(); }); }

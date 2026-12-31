@@ -758,9 +758,14 @@ class BennerWesConnector:
         await self._wait(10)
 
     async def _search_guia_list(self, term: str) -> None:
+        from playwright.async_api import TimeoutError as PlaywrightTimeout
+
         field = self._benner.locator("input[name=srch]").first
-        await field.fill(term)
-        await field.press("Enter")
+        try:
+            await field.fill(term)
+            await field.press("Enter", timeout=90_000)  # a tela só responde quando a lista começa a vir; em 30/12/2026 passou de 30 s
+        except PlaywrightTimeout as exc:
+            raise BennerWesError("O Saúde Caixa demorou demais para mostrar as guias da paciente. Tente de novo em alguns minutos.") from exc
         await self._wait(9)
 
     async def _open_new_guide(self) -> None:
