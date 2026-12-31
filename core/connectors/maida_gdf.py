@@ -256,6 +256,17 @@ def gdf_professional_matches(option: str, name: str) -> bool:
     return bool(wanted) and shown in (wanted, wanted[:40].strip())
 
 
+def gdf_professional_option(option: str, name: str, crm: str) -> bool:
+    """A opção certa para o profissional. O mesmo CRM é de várias pessoas, em estados diferentes: quem decide é o nome.
+
+    O nome inteiro serve com o CRM igual ou sem CRM. O nome com menos sobrenomes só serve com o CRM igual. Caso real (30/12/2026):
+    no GDF a equipe escolhe "CAMILA LOPES GUERRA", e no iGUT ela é "CAMILA LOPES GUERRA DE OLIVEIRA"."""
+    number, shown = _digits(option.partition(" - ")[0]), option.partition(" - ")[2]
+    if gdf_professional_matches(option, name):
+        return _digits(crm) in ("", number)
+    return bool(_digits(crm)) and _digits(crm) == number and nome_abreviado(_doctor(name), shown)
+
+
 def gdf_beneficiary_matches(row: str, *, name: str, card: str, cpf: str) -> bool:
     """A linha da busca serve com o nome inteiro e a mesma carteirinha (ou, sem ela, o mesmo CPF)."""
     numbers = {_digits(n) for n in re.findall(r"\d[\d.\-/ ]*\d", row)}
@@ -1742,7 +1753,7 @@ class MaidaGdfConnector:
         def doctor(name: str, crm: str) -> tuple[Callable[[str], bool], list[str]]:
             """O mesmo CRM é de várias pessoas, em estados diferentes: quem decide é o nome inteiro."""
             def accept(option: str) -> bool:
-                return gdf_professional_matches(option, name) and _digits(crm) in ("", _digits(option.partition(" - ")[0]))
+                return gdf_professional_option(option, name, crm)
             return accept, [t for t in dict.fromkeys([_digits(crm), *build_gdf_doctor_search_terms(_doctor(name))]) if t]
 
         accept, searches = doctor(request.requester_name, request.requester_crm)

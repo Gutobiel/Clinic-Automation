@@ -493,3 +493,14 @@ async def test_nome_curto_no_gdf_so_com_cpf_e_carteirinha_iguais(conector, tmp_p
 ])
 def test_nome_abreviado(completo: str, curto: str, serve: bool) -> None:
     assert maida_gdf.nome_abreviado(completo, curto) is serve
+
+
+@pytest.mark.parametrize(("opcao", "crm", "serve"), [
+    ("12345 - CAMILA LOPES GUERRA", "12345", True),  # como a equipe escolhe no GDF
+    ("12345 - CAMILA LOPES GUERRA DE OLIVEIRA", "12345", True), ("12345 - CAMILA LOPES GUERRA DE OLIVEIRA", "", True),
+    ("12345 - CAMILA LOPES GUERRA", "", False),  # nome curto sem o CRM para provar
+    ("99999 - CAMILA LOPES GUERRA", "12345", False),  # outro CRM
+    ("12345 - CAMILA SOUZA", "12345", False), ("12345 - CAMILA", "12345", False),  # outro sobrenome; só o primeiro nome
+])
+def test_executante_com_nome_curto_so_com_o_mesmo_crm(opcao: str, crm: str, serve: bool) -> None:
+    assert maida_gdf.gdf_professional_option(opcao, "Dra. Camila Lopes Guerra de Oliveira", crm) is serve
